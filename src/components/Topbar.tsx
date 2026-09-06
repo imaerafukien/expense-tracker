@@ -1,0 +1,122 @@
+import { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { LogOut, Bell, Sparkles, Search, CheckCircle2 } from 'lucide-react';
+import AiChatDrawer from './AiChatDrawer';
+import './Topbar.css';
+
+export default function Topbar() {
+    const { user, logout } = useAuth();
+    const navigate = useNavigate();
+    const [isAiOpen, setIsAiOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+    const [hasUnreadNotifications, setHasUnreadNotifications] = useState(true);
+    const notificationRef = useRef<HTMLDivElement | null>(null);
+
+    // Close notifications when clicking outside
+    useEffect(() => {
+        const handleClickOutside = (e: MouseEvent) => {
+            if (notificationRef.current && !notificationRef.current.contains(e.target as Node)) {
+                setIsNotificationsOpen(false);
+            }
+        };
+
+        document.addEventListener('mousedown', handleClickOutside);
+        return () => document.removeEventListener('mousedown', handleClickOutside);
+    }, []);
+
+    const handleSearch = (e: React.FormEvent) => {
+        e.preventDefault();
+        if (searchQuery.trim()) {
+            navigate(`/transactions?q=${encodeURIComponent(searchQuery.trim())}`);
+        }
+    };
+
+    const toggleNotifications = () => {
+        setIsNotificationsOpen(!isNotificationsOpen);
+        if (hasUnreadNotifications) {
+            setHasUnreadNotifications(false);
+        }
+    };
+
+    return (
+        <>
+            <header className="topbar">
+                <form className="topbar-search" onSubmit={handleSearch}>
+                    <Search size={16} className="topbar-search-icon" />
+                    <input
+                        type="text"
+                        className="topbar-search-input"
+                        placeholder="Search transactions (press Enter)..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                    />
+                </form>
+
+                <div className="topbar-actions">
+                    <button
+                        className="btn-secondary"
+                        onClick={() => setIsAiOpen(true)}
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.4rem',
+                            padding: '0.4rem 0.75rem',
+                            fontSize: '0.85rem',
+                            color: 'var(--accent-primary)',
+                            borderColor: 'rgba(59, 130, 246, 0.3)',
+                            background: 'rgba(59, 130, 246, 0.1)'
+                        }}
+                    >
+                        <Sparkles size={16} />
+                        <span>AI Co-Pilot</span>
+                    </button>
+
+                    <div className="notification-wrapper" ref={notificationRef}>
+                        <button
+                            className="icon-btn"
+                            onClick={toggleNotifications}
+                            aria-label="Notifications"
+                        >
+                            <Bell size={20} />
+                            {hasUnreadNotifications && <span className="notification-badge" />}
+                        </button>
+
+                        {isNotificationsOpen && (
+                            <div className="notification-dropdown">
+                                <div className="notification-header">
+                                    <span>Notifications</span>
+                                    <span style={{ fontSize: '0.75rem', color: 'var(--accent-primary)', cursor: 'pointer' }} onClick={() => setIsNotificationsOpen(false)}>Close</span>
+                                </div>
+                                <div className="notification-item">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 500, color: 'var(--text-primary)' }}>
+                                        <CheckCircle2 size={12} color="#10B981" /> Gemini 3.8 Flash Online
+                                    </div>
+                                    <div>AI receipt OCR and interactive financial co-pilot ready.</div>
+                                </div>
+                                <div className="notification-item">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 500, color: 'var(--text-primary)' }}>
+                                        <CheckCircle2 size={12} color="#10B981" /> Proportional Scaling
+                                    </div>
+                                    <div>Tax & service charge bill proration enabled.</div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="user-profile">
+                        <img src={user?.photoURL || 'https://via.placeholder.com/32'} alt="Profile" className="avatar" />
+                        <span className="user-name">{user?.displayName?.split(' ')[0] || 'User'}</span>
+                    </div>
+
+                    <button onClick={logout} className="logout-btn" title="Logout">
+                        <LogOut size={18} />
+                    </button>
+                </div>
+            </header>
+
+            <AiChatDrawer isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
+        </>
+    );
+}

@@ -1,0 +1,315 @@
+import express, { Response } from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
+import {
+    CallToolRequestSchema,
+    ListToolsRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
+import { authenticateToken, AuthenticatedRequest } from './middleware/auth.js';
+import {
+    GetCategoriesSchema,
+    GetAccountsSchema,
+    AddTransactionSchema,
+    GetUsageSchema,
+    handleGetCategories,
+    handleGetAccounts,
+    handleAddTransaction,
+    handleGetUsage
+} from './tools/index.js';
+import { getUserUsageSummary } from './usage.js';
+import { parseReceiptWithGemini, runAgentChat } from './services/gemini.js';
+
+dotenv.config();
+
+const app = express();
+const PORT = process.env.PORT || 8080;
+
+app.use(cors({ origin: '*' }));
+app.use(express.json({ limit: '25mb' }));
+
+// -----------------------------------------------------------------------------
+// 1. HEALTH CHECK ENDPOINT (For Cloud Run Liveness & Readiness Probes)
+// -----------------------------------------------------------------------------
+app.get('/health', (_req, res) => {
+    res.status(200).json({ status: 'ok', service: 'expense-tracker-mcp', timestamp: new Date().toISOString() });
+});
+
+// Map of active SSE transports keyed by session/connection
+const transports = new Map<string, { transport: SSEServerTransport; userId: string }>();
+
+/**
+ * Creates and configures an MCP Server instance scoped to a specific authenticated user.
+ */
+function createMcpServerForUser(userId: string) {
+    const server = new Server(
+        {
+            name: 'expense-tracker-mcp',
+            version: '1.0.0',
+        },
+        {
+            capabilities: {
+                tools: {},
+            },
+        }
+    );
+
+    // Register ListTools handler
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+        return {
+            tools: [
+                {
+                    name: 'get_categories',
+                    description: 'Retrieve all available spending and income categories for the authenticated user.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            type: {
+                                type: 'string',
+                                enum: ['income', 'expense', 'all'],
+                                description: 'Filter categories by type. Default is all.'
+                            }
+                        }
+                    }
+                },
+                {
+                    name: 'get_accounts',
+                    description: 'Retrieve all financial accounts, digital wallets, and cards configured for the authenticated user.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {}
+                    }
+                },
+                {
+                    name: 'add_transaction',
+                    description: 'Create and persist a new financial transaction in Firestore for the authenticated user.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            type: { type: 'string', enum: ['income', 'expense', 'transfer'] },
+                            amount: { type: 'number', description: 'Monetary amount in PHP' },
+                            category: { type: 'string', description: 'Category name (e.g. Food & Dining)' },
+                            categoryId: { type: 'string', description: 'Category ID' },
+                            account: { type: 'string', description: 'Account name (e.g. BPI, GCash)' },
+                            accountId: { type: 'string', description: 'Account ID' },
+                            date: { type: 'string', description: 'ISO Date YYYY-MM-DD' },
+                            merchant: { type: 'string', description: 'Store/Merchant name' },
+                            note: { type: 'string', description: 'Optional notes' },
+                            receiptUrl: { type: 'string', description: 'Storage URL of receipt' }
+                        },
+                        required: ['type', 'amount', 'date']
+                    }
+                },
+                {
+                    name: 'get_usage',
+                    description: 'Retrieve current week AI usage stats (tokens, receipt scans, agent calls) for the authenticated user.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {}
+                    }
+                }
+            ]
+        };
+    });
+
+    // Register CallTool handler
+    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+        const { name, arguments: args } = request.params;
+
+        try {
+            switch (name) {
+                case 'get_categories': {
+                    const parsed = GetCategoriesSchema.parse(args || {});
+                    const result = await handleGetCategories(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'get_accounts': {
+                    GetAccountsSchema.parse(args || {});
+                    const result = await handleGetAccounts(userId);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'add_transaction': {
+                    const parsed = AddTransactionSchema.parse(args);
+                    const result = await handleAddTransaction(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'get_usage': {
+                    GetUsageSchema.parse(args || {});
+                    const result = await handleGetUsage(userId);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                default:
+                    throw new Error(`Unknown tool name: ${name}`);
+            }
+        } catch (error: any) {
+            console.error(`Error executing tool ${name}:`, error);
+            return {
+                isError: true,
+                content: [{ type: 'text', text: `Tool Error: ${error?.message || 'Unknown error'}` }]
+            };
+        }
+    });
+
+    return server;
+}
+
+// -----------------------------------------------------------------------------
+// 2. MCP SERVER-SENT EVENTS (SSE) ENDPOINT
+// -----------------------------------------------------------------------------
+app.get('/sse', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    console.log(`Starting MCP SSE session for user: ${userId}`);
+
+    const transport = new SSEServerTransport('/messages', res);
+    const server = createMcpServerForUser(userId);
+
+    const sessionId = transport.sessionId;
+    transports.set(sessionId, { transport, userId });
+
+    req.on('close', () => {
+        console.log(`MCP SSE session closed: ${sessionId}`);
+        transports.delete(sessionId);
+    });
+
+    await server.connect(transport);
+});
+
+// -----------------------------------------------------------------------------
+// 3. MCP MESSAGES POST ENDPOINT
+// -----------------------------------------------------------------------------
+app.post('/messages', async (req, res) => {
+    const sessionId = req.query.sessionId as string;
+    const session = transports.get(sessionId);
+
+    if (!session) {
+        res.status(404).json({ error: 'Session not found or expired.' });
+        return;
+    }
+
+    await session.transport.handlePostMessage(req, res);
+});
+
+// -----------------------------------------------------------------------------
+// 4. DIRECT HTTP TOOL EXECUTION ENDPOINT (Alternative REST / JSON-RPC calling)
+// -----------------------------------------------------------------------------
+app.post('/tools/:toolName', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    const { toolName } = req.params;
+
+    try {
+        switch (toolName) {
+            case 'get_categories': {
+                const parsed = GetCategoriesSchema.parse(req.body || {});
+                const result = await handleGetCategories(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'get_accounts': {
+                GetAccountsSchema.parse(req.body || {});
+                const result = await handleGetAccounts(userId);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'add_transaction': {
+                const parsed = AddTransactionSchema.parse(req.body);
+                const result = await handleAddTransaction(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'get_usage': {
+                GetUsageSchema.parse(req.body || {});
+                const result = await handleGetUsage(userId);
+                res.json({ success: true, result });
+                break;
+            }
+            default:
+                res.status(404).json({ error: `Tool '${toolName}' not found.` });
+        }
+    } catch (error: any) {
+        res.status(400).json({ error: error?.message || 'Invalid tool arguments.' });
+    }
+});
+
+// -----------------------------------------------------------------------------
+// 5. USAGE SUMMARY REST ENDPOINT (For Settings UI)
+// -----------------------------------------------------------------------------
+app.get('/usage', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    try {
+        const summary = await getUserUsageSummary(userId);
+        res.json({
+            success: true,
+            summary: {
+                ...summary,
+                lastUpdated: summary.lastUpdated ? summary.lastUpdated.toDate().toISOString() : new Date().toISOString()
+            }
+        });
+    } catch (error: any) {
+        res.status(500).json({ error: error?.message || 'Failed to fetch usage summary' });
+    }
+});
+
+// -----------------------------------------------------------------------------
+// 6. AI AGENT RECEIPT INGESTION ENDPOINT
+// -----------------------------------------------------------------------------
+app.post('/api/parse-receipt', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    const { imageBase64, mimeType, userCategories } = req.body;
+
+    if (!imageBase64) {
+        res.status(400).json({ error: 'Missing required field: imageBase64' });
+        return;
+    }
+
+    try {
+        const breakdown = await parseReceiptWithGemini(
+            userId,
+            imageBase64,
+            mimeType || 'image/jpeg',
+            userCategories || []
+        );
+        res.json({ success: true, breakdown });
+    } catch (error: any) {
+        console.error('Error parsing receipt with Gemini:', error);
+        res.status(500).json({ error: error?.message || 'Failed to parse receipt.' });
+    }
+});
+
+// -----------------------------------------------------------------------------
+// 7. AI AGENT CHAT CO-PILOT ENDPOINT
+// -----------------------------------------------------------------------------
+app.post('/api/chat', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    const { history, message } = req.body;
+
+    if (!message || typeof message !== 'string') {
+        res.status(400).json({ error: 'Missing required string field: message' });
+        return;
+    }
+
+    try {
+        const result = await runAgentChat(userId, history || [], message);
+        res.json({ success: true, ...result });
+    } catch (error: any) {
+        console.error('Error in agent chat:', error);
+        res.status(500).json({ error: error?.message || 'Failed to run chat co-pilot.' });
+    }
+});
+
+// -----------------------------------------------------------------------------
+// START SERVER
+// -----------------------------------------------------------------------------
+app.listen(PORT, () => {
+    console.log(`🚀 Expense Tracker MCP Server listening on port ${PORT}`);
+    console.log(`   Health Check: http://localhost:${PORT}/health`);
+    console.log(`   SSE Endpoint: http://localhost:${PORT}/sse`);
+});

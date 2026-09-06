@@ -1,0 +1,33 @@
+import { initializeApp, getApps, cert } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+// Initialize Firebase Admin SDK
+// On Google Cloud Run, it automatically picks up Application Default Credentials (ADC)
+// In local development, it can use serviceAccountKey.json or GOOGLE_APPLICATION_CREDENTIALS
+if (getApps().length === 0) {
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
+        try {
+            const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+            initializeApp({
+                credential: cert(serviceAccount),
+                projectId: process.env.GOOGLE_CLOUD_PROJECT || serviceAccount.project_id
+            });
+        } catch (e) {
+            console.warn("Could not parse FIREBASE_SERVICE_ACCOUNT_KEY JSON, falling back to default credentials.", e);
+            initializeApp({
+                projectId: process.env.GOOGLE_CLOUD_PROJECT
+            });
+        }
+    } else {
+        initializeApp({
+            projectId: process.env.GOOGLE_CLOUD_PROJECT
+        });
+    }
+}
+
+export const adminAuth = getAuth();
+export const adminDb = getFirestore();

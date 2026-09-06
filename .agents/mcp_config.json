@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "google-cloud": {
+      "command": "npx",
+      "args": ["-y", "@google-cloud/gcloud-mcp"],
+      "env": {
+        "GOOGLE_CLOUD_PROJECT": "expense-tracker"
+      }
+    }
+  }
+}

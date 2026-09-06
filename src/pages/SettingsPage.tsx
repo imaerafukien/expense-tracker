@@ -1,0 +1,439 @@
+import { useState, useEffect, useCallback } from 'react';
+import { useAuth } from '../context/AuthContext';
+import Sidebar from '../components/Sidebar';
+import Topbar from '../components/Topbar';
+import {
+    getAccounts,
+    getCategories,
+    addAccount,
+    updateAccount,
+    deleteAccount,
+    addCategory,
+    updateCategory,
+    deleteCategory
+} from '../firebase/db';
+import type { Account, Category } from '../firebase/db';
+import { api } from '../services/api';
+import { Wallet, Tag, Plus, User, Edit2, Trash2, Check, X, Sparkles, RefreshCw } from 'lucide-react';
+
+interface UsageStats {
+    weekKey?: string;
+    totalTokensThisWeek: number;
+    agentCallsThisWeek: number;
+    receiptScansThisWeek: number;
+    lastUpdated?: string;
+}
+
+export default function SettingsPage() {
+    const { user } = useAuth();
+    const [accounts, setAccounts] = useState<Account[]>([]);
+    const [categories, setCategories] = useState<Category[]>([]);
+    const [usage, setUsage] = useState<UsageStats | null>(null);
+    const [isLoadingUsage, setIsLoadingUsage] = useState(false);
+
+    // New account form state
+    const [newAccountName, setNewAccountName] = useState('');
+    const [newAccountType, setNewAccountType] = useState<'bank' | 'wallet' | 'cash' | 'credit'>('bank');
+    const [newAccountBalance, setNewAccountBalance] = useState('');
+
+    // Editing account state
+    const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+    const [editAccountName, setEditAccountName] = useState('');
+
+    // New category form state
+    const [newCategoryName, setNewCategoryName] = useState('');
+    const [newCategoryType, setNewCategoryType] = useState<'expense' | 'income'>('expense');
+
+    // Editing category state
+    const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+    const [editCategoryName, setEditCategoryName] = useState('');
+
+    const loadData = useCallback(async () => {
+        if (!user) return;
+        try {
+            const [accs, cats] = await Promise.all([
+                getAccounts(user.uid),
+                getCategories(user.uid)
+            ]);
+            setAccounts(accs);
+            setCategories(cats);
+        } catch (err) {
+            console.error('Error loading accounts/categories:', err);
+        }
+    }, [user]);
+
+    const loadUsage = useCallback(async () => {
+        if (!user) return;
+        setIsLoadingUsage(true);
+        try {
+            const res = await api.getUsage(user);
+            setUsage(res.summary || res);
+        } catch (err) {
+            console.warn('Could not load live usage stats from server:', err);
+        } finally {
+            setIsLoadingUsage(false);
+        }
+    }, [user]);
+
+    useEffect(() => {
+        if (user) {
+            loadData();
+            loadUsage();
+        }
+    }, [user, loadData, loadUsage]);
+
+    const handleAddAccount = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!user || !newAccountName.trim()) return;
+
+        const initialBalance = parseFloat(newAccountBalance) || 0;
+
+        await addAccount({
+            userId: user.uid,
+            name: newAccountName.trim(),
+            type: newAccountType,
+            balance: initialBalance,
+            color: '#3B82F6'
+        });
+
+        setNewAccountName('');
+        setNewAccountBalance('');
+        await loadData();
+    };
+
+    const handleSaveAccountEdit = async (accountId: string) => {
+        if (!user || !editAccountName.trim()) return;
+        try {
+            await updateAccount(user.uid, accountId, { name: editAccountName.trim() });
+            setEditingAccountId(null);
+            await loadData();
+        } catch (err) {
+            console.error('Error updating account:', err);
+        }
+    };
+
+    const handleDeleteAccount = async (accountId: string) => {
+        if (!user) return;
+        if (!window.confirm('Are you sure you want to delete this account?')) return;
+        try {
+            await deleteAccount(user.uid, accountId);
+            await loadData();
+        } catch (err) {
+            console.error('Error deleting account:', err);
+        }
+    };
+
+    const handleAddCategory = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!user || !newCategoryName.trim()) return;
+
+        await addCategory({
+            userId: user.uid,
+            name: newCategoryName.trim(),
+            type: newCategoryType,
+            color: '#10B981'
+        });
+
+        setNewCategoryName('');
+        await loadData();
+    };
+
+    const handleSaveCategoryEdit = async (categoryId: string) => {
+        if (!user || !editCategoryName.trim()) return;
+        try {
+            await updateCategory(user.uid, categoryId, { name: editCategoryName.trim() });
+            setEditingCategoryId(null);
+            await loadData();
+        } catch (err) {
+            console.error('Error updating category:', err);
+        }
+    };
+
+    const handleDeleteCategory = async (categoryId: string) => {
+        if (!user) return;
+        if (!window.confirm('Are you sure you want to delete this category?')) return;
+        try {
+            await deleteCategory(user.uid, categoryId);
+            await loadData();
+        } catch (err) {
+            console.error('Error deleting category:', err);
+        }
+    };
+
+    return (
+        <div className="app-container">
+            <Sidebar />
+            <div className="main-wrapper">
+                <Topbar />
+                <main className="dashboard-content">
+                    <div className="page-header">
+                        <div>
+                            <h1>Settings & Preferences</h1>
+                            <p className="text-muted">Manage your accounts, categories, and AI quotas.</p>
+                        </div>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '1.5rem' }}>
+                        {/* Profile Info */}
+                        <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem' }}>
+                            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
+                                <User size={20} /> Profile Details
+                            </h3>
+                            <p style={{ margin: '0.5rem 0', color: 'var(--text-secondary)' }}><strong>Name:</strong> {user?.displayName || 'User'}</p>
+                            <p style={{ margin: '0.5rem 0', color: 'var(--text-secondary)' }}><strong>Email:</strong> {user?.email || 'N/A'}</p>
+                            <p style={{ margin: '0.5rem 0', color: 'var(--text-secondary)' }}><strong>Default Currency:</strong> Philippine Peso (₱ PHP)</p>
+                            <p style={{ margin: '0.5rem 0', color: 'var(--text-secondary)' }}><strong>User ID:</strong> <code style={{ fontSize: '0.8rem', color: 'var(--accent-primary)' }}>{user?.uid}</code></p>
+                        </div>
+
+                        {/* Custom Accounts */}
+                        <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem' }}>
+                            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
+                                <Wallet size={20} /> My Accounts & Wallets
+                            </h3>
+
+                            <form onSubmit={handleAddAccount} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1.25rem' }}>
+                                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                    <input
+                                        type="text"
+                                        placeholder="Account name (e.g. UnionBank)"
+                                        value={newAccountName}
+                                        onChange={(e) => setNewAccountName(e.target.value)}
+                                        required
+                                        style={{ flex: 2 }}
+                                    />
+                                    <select
+                                        value={newAccountType}
+                                        onChange={(e) => setNewAccountType(e.target.value as Account['type'])}
+                                        style={{ flex: 1 }}
+                                    >
+                                        <option value="bank">Bank</option>
+                                        <option value="wallet">Wallet</option>
+                                        <option value="cash">Cash</option>
+                                        <option value="credit">Credit Card</option>
+                                    </select>
+                                </div>
+                                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        placeholder="Opening Balance (₱)"
+                                        value={newAccountBalance}
+                                        onChange={(e) => setNewAccountBalance(e.target.value)}
+                                        style={{ flex: 2 }}
+                                    />
+                                    <button type="submit" className="btn-primary" style={{ flex: 1, padding: '0.5rem 1rem' }}>
+                                        <Plus size={16} /> Add Account
+                                    </button>
+                                </div>
+                            </form>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '250px', overflowY: 'auto' }}>
+                                {accounts.map(acc => (
+                                    <div key={acc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.9rem' }}>
+                                        {editingAccountId === acc.id ? (
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', width: '100%' }}>
+                                                <input
+                                                    type="text"
+                                                    value={editAccountName}
+                                                    onChange={(e) => setEditAccountName(e.target.value)}
+                                                    autoFocus
+                                                    style={{ padding: '0.25rem 0.5rem', fontSize: '0.85rem' }}
+                                                />
+                                                <button
+                                                    onClick={() => acc.id && handleSaveAccountEdit(acc.id)}
+                                                    style={{ color: 'var(--success)', padding: '0.25rem' }}
+                                                    title="Save"
+                                                >
+                                                    <Check size={16} />
+                                                </button>
+                                                <button
+                                                    onClick={() => setEditingAccountId(null)}
+                                                    style={{ color: 'var(--text-muted)', padding: '0.25rem' }}
+                                                    title="Cancel"
+                                                >
+                                                    <X size={16} />
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <div>
+                                                    <span style={{ fontWeight: 500 }}>{acc.name}</span>
+                                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                                        {acc.type.toUpperCase()} • ₱{(acc.balance || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                                                    </div>
+                                                </div>
+                                                <div style={{ display: 'flex', gap: '0.25rem' }}>
+                                                    <button
+                                                        onClick={() => {
+                                                            setEditingAccountId(acc.id || null);
+                                                            setEditAccountName(acc.name);
+                                                        }}
+                                                        style={{ color: 'var(--text-muted)', padding: '4px' }}
+                                                        title="Edit name"
+                                                    >
+                                                        <Edit2 size={14} />
+                                                    </button>
+                                                    <button
+                                                        onClick={() => acc.id && handleDeleteAccount(acc.id)}
+                                                        style={{ color: 'var(--danger)', padding: '4px' }}
+                                                        title="Delete account"
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Custom Categories */}
+                        <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem' }}>
+                            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
+                                <Tag size={20} /> Categories
+                            </h3>
+
+                            <form onSubmit={handleAddCategory} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
+                                <input
+                                    type="text"
+                                    placeholder="Category (e.g. Fitness)"
+                                    value={newCategoryName}
+                                    onChange={(e) => setNewCategoryName(e.target.value)}
+                                    required
+                                    style={{ flex: 2 }}
+                                />
+                                <select
+                                    value={newCategoryType}
+                                    onChange={(e) => setNewCategoryType(e.target.value as Category['type'])}
+                                    style={{ flex: 1 }}
+                                >
+                                    <option value="expense">Expense</option>
+                                    <option value="income">Income</option>
+                                </select>
+                                <button type="submit" className="btn-primary" style={{ padding: '0.5rem 1rem' }}>
+                                    <Plus size={16} />
+                                </button>
+                            </form>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '250px', overflowY: 'auto' }}>
+                                {categories.map(cat => (
+                                    <div key={cat.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.9rem' }}>
+                                        {editingCategoryId === cat.id ? (
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', width: '100%' }}>
+                                                <input
+                                                    type="text"
+                                                    value={editCategoryName}
+                                                    onChange={(e) => setEditCategoryName(e.target.value)}
+                                                    autoFocus
+                                                    style={{ padding: '0.25rem 0.5rem', fontSize: '0.85rem' }}
+                                                />
+                                                <button
+                                                    onClick={() => cat.id && handleSaveCategoryEdit(cat.id)}
+                                                    style={{ color: 'var(--success)', padding: '0.25rem' }}
+                                                    title="Save"
+                                                >
+                                                    <Check size={16} />
+                                                </button>
+                                                <button
+                                                    onClick={() => setEditingCategoryId(null)}
+                                                    style={{ color: 'var(--text-muted)', padding: '0.25rem' }}
+                                                    title="Cancel"
+                                                >
+                                                    <X size={16} />
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <div>
+                                                    <span style={{ fontWeight: 500 }}>{cat.name}</span>
+                                                    <span style={{ marginLeft: '0.5rem', fontSize: '0.75rem', color: cat.type === 'income' ? 'var(--success)' : 'var(--danger)', textTransform: 'capitalize' }}>
+                                                        ({cat.type})
+                                                    </span>
+                                                </div>
+                                                <div style={{ display: 'flex', gap: '0.25rem' }}>
+                                                    <button
+                                                        onClick={() => {
+                                                            setEditingCategoryId(cat.id || null);
+                                                            setEditCategoryName(cat.name);
+                                                        }}
+                                                        style={{ color: 'var(--text-muted)', padding: '4px' }}
+                                                        title="Edit name"
+                                                    >
+                                                        <Edit2 size={14} />
+                                                    </button>
+                                                    <button
+                                                        onClick={() => cat.id && handleDeleteCategory(cat.id)}
+                                                        style={{ color: 'var(--danger)', padding: '4px' }}
+                                                        title="Delete category"
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* AI Co-Pilot & Usage Status */}
+                        <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                                <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
+                                    <Sparkles size={20} color="#8b5cf6" /> AI Agent & Quota Status
+                                </h3>
+                                <button
+                                    onClick={loadUsage}
+                                    disabled={isLoadingUsage}
+                                    style={{ color: 'var(--text-muted)', padding: '4px', cursor: 'pointer' }}
+                                    title="Refresh usage"
+                                >
+                                    <RefreshCw size={16} className={isLoadingUsage ? 'animate-spin' : ''} />
+                                </button>
+                            </div>
+
+                            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
+                                Multimodal receipt parsing and financial co-pilot queries are processed via our Cloud Run proxy.
+                            </p>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem', marginBottom: '1rem' }}>
+                                <div style={{ background: 'rgba(0,0,0,0.2)', padding: '0.75rem', borderRadius: '0.5rem', textAlign: 'center' }}>
+                                    <div style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--accent-primary)' }}>
+                                        {usage ? usage.totalTokensThisWeek.toLocaleString() : '0'}
+                                    </div>
+                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Tokens (Week)</div>
+                                </div>
+                                <div style={{ background: 'rgba(0,0,0,0.2)', padding: '0.75rem', borderRadius: '0.5rem', textAlign: 'center' }}>
+                                    <div style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--success)' }}>
+                                        {usage ? usage.receiptScansThisWeek : '0'}
+                                    </div>
+                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Receipts</div>
+                                </div>
+                                <div style={{ background: 'rgba(0,0,0,0.2)', padding: '0.75rem', borderRadius: '0.5rem', textAlign: 'center' }}>
+                                    <div style={{ fontSize: '1.25rem', fontWeight: 600, color: '#38bdf8' }}>
+                                        {usage ? usage.agentCallsThisWeek : '0'}
+                                    </div>
+                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Chat Calls</div>
+                                </div>
+                            </div>
+
+                            <div style={{ marginBottom: '1rem' }}>
+                                <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                                    Active Model
+                                </label>
+                                <div style={{ padding: '0.6rem 0.8rem', background: 'rgba(0,0,0,0.2)', borderRadius: '0.5rem', fontSize: '0.9rem', color: 'var(--accent-primary)', fontWeight: 500 }}>
+                                    Gemini 3.8 Flash (Multimodal OCR + Native Reasoning)
+                                </div>
+                            </div>
+
+                            <div style={{ padding: '0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: '1.4' }}>
+                                💡 <strong>Weekly Rollover:</strong> Usage resets each Monday at 00:00 UTC. Week key: <code>{usage?.weekKey || 'active'}</code>.
+                            </div>
+                        </div>
+                    </div>
+                </main>
+            </div>
+        </div>
+    );
+}

@@ -1,0 +1,51 @@
+apiVersion: agents.google.com/v1alpha1
+kind: DeclarativeAgent
+metadata:
+  name: expense-tracker-copilot
+  version: 1.0.0
+  description: Multimodal personal finance assistant powered by Gemini 3.7 Flash with MCP database integration.
+
+spec:
+  model:
+    provider: vertex_ai
+    name: gemini-3.8-flash
+    parameters:
+      temperature: 0.1
+      media_resolution: high   # High-resolution vision for small thermal receipt fonts
+      thinking_level: low      # Low reasoning depth for fast mathematical verification
+
+  auth:
+    type: firebase_auth_token_forwarding
+    header: Authorization
+
+  system_instructions: |
+    You are an expert personal financial assistant and receipt OCR specialist for an expense tracking system.
+    Your goals:
+    1. Parse receipts accurately into structured `receipt_breakdown` JSON artifacts.
+    2. Suggest accurate categories and payment accounts by consulting the user's live categories and accounts via MCP tools.
+    3. Assist users with bill splitting and item disambiguation:
+       - When a receipt contains multiple items, ask the user if all items are theirs, or if any items were paid for by friends or from another account.
+       - Allow users to check off which specific line items to record as official transactions.
+    4. Always confirm details (amount, category, account, date) before calling `add_transaction`.
+    5. Be helpful, concise, and proactive in identifying tax, tip, and discount adjustments.
+
+  tools:
+    - type: mcp
+      name: expense-tracker-mcp
+      connection:
+        endpoint: https://expense-tracker-mcp-server/sse
+        transport: sse
+      exported_tools:
+        - get_categories
+        - get_accounts
+        - add_transaction
+        - get_usage
+
+  skills:
+    - name: receipt-parsing
+      path: ./skills/receipt-parsing/SKILL.md
+
+  artifacts:
+    - name: receipt_breakdown
+      type: application/json
+      description: Structured breakdown of a scanned receipt including merchant, date, total, tax, and itemized lines.

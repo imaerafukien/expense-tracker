@@ -1,0 +1,131 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { useAuth } from '../context/AuthContext';
+import { api } from '../services/api';
+import { Sparkles, X, Send, Bot, Database } from 'lucide-react';
+import './AiChatDrawer.css';
+
+interface Message {
+    role: 'user' | 'model';
+    text: string;
+    toolsExecuted?: string[];
+}
+
+interface AiChatDrawerProps {
+    isOpen: boolean;
+    onClose: () => void;
+}
+
+export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
+    const { user } = useAuth();
+    const [messages, setMessages] = useState<Message[]>([
+        {
+            role: 'model',
+            text: 'Hello! I am your Expense Tracker AI Co-Pilot powered by Gemini 3.8 Flash. You can ask me about your accounts, spending categories, or recent transactions.'
+        }
+    ]);
+    const [input, setInput] = useState('');
+    const [isLoading, setIsLoading] = useState(false);
+    const messagesEndRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }, [messages, isLoading]);
+
+    if (!isOpen) return null;
+
+    const handleSend = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const userText = input.trim();
+        if (!userText || isLoading) return;
+
+        const updatedMessages: Message[] = [...messages, { role: 'user', text: userText }];
+        setMessages(updatedMessages);
+        setInput('');
+        setIsLoading(true);
+
+        try {
+            // Prepare history payload
+            const historyPayload = messages.map(m => ({
+                role: m.role,
+                text: m.text
+            }));
+
+            // Send to centralized API client with Bearer auth token
+            const data = await api.chat({
+                history: historyPayload,
+                message: userText
+            }, user);
+
+            const replyText = data.reply || 'Action processed.';
+            const tools = data.toolCallsExecuted || [];
+
+            setMessages([...updatedMessages, { role: 'model', text: replyText, toolsExecuted: tools }]);
+        } catch (error: unknown) {
+            console.error('Chat error:', error);
+            const errText = error instanceof Error
+                ? error.message
+                : 'Sorry, I encountered an issue connecting to the AI co-pilot service.';
+            setMessages([...updatedMessages, { role: 'model', text: `⚠️ ${errText}` }]);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+
+    return (
+        <div className="ai-drawer-backdrop" onClick={onClose}>
+            <div className="ai-drawer-container" onClick={(e) => e.stopPropagation()}>
+                <div className="ai-drawer-header">
+                    <h3>
+                        <Sparkles size={18} color="var(--accent-primary)" />
+                        AI Financial Co-Pilot
+                    </h3>
+                    <button className="receipt-modal-close" onClick={onClose}>
+                        <X size={18} />
+                    </button>
+                </div>
+
+                <div className="ai-drawer-messages">
+                    {messages.map((msg, index) => (
+                        <div key={index} className={`ai-message ${msg.role}`}>
+                            <div className="ai-message-bubble">
+                                {msg.text}
+                            </div>
+                            {msg.toolsExecuted && msg.toolsExecuted.length > 0 && (
+                                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                                    {msg.toolsExecuted.map(t => (
+                                        <span key={t} className="ai-tool-pill">
+                                            <Database size={10} />
+                                            MCP: {t}
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    ))}
+                    {isLoading && (
+                        <div className="ai-message model">
+                            <div className="ai-message-bubble" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <Bot size={16} className="receipt-spinner" />
+                                <span>Gemini 3.8 Flash is thinking...</span>
+                            </div>
+                        </div>
+                    )}
+                    <div ref={messagesEndRef} />
+                </div>
+
+                <form className="ai-drawer-input-form" onSubmit={handleSend}>
+                    <input
+                        type="text"
+                        placeholder="Ask co-pilot about spending or accounts..."
+                        value={input}
+                        onChange={(e) => setInput(e.target.value)}
+                    />
+                    <button type="submit" disabled={isLoading || !input.trim()}>
+                        <Send size={16} />
+                    </button>
+                </form>
+            </div>
+        </div>
+    );
+}

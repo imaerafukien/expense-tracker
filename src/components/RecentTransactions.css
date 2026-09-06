@@ -1,0 +1,187 @@
+.transactions-container {
+    background: var(--glass-bg);
+    border: var(--glass-border);
+    border-radius: 1rem;
+    padding: var(--space-6);
+    display: flex;
+    flex-direction: column;
+}
+
+.transactions-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: var(--space-4);
+}
+
+.transactions-title {
+    font-size: 1.1rem;
+    color: var(--text-primary);
+}
+
+.view-all-btn {
+    color: var(--accent-primary);
+    font-size: 0.85rem;
+    font-weight: 500;
+    padding: var(--space-1) var(--space-3);
+    border-radius: 0.5rem;
+    transition: background 0.2s;
+}
+
+.view-all-btn:hover {
+    background: rgba(99, 102, 241, 0.1);
+}
+
+.transactions-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+}
+
+.transaction-item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-3);
+    border-radius: 0.75rem;
+    transition: background 0.2s;
+}
+
+.transaction-item:hover {
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.tx-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.icon-income {
+    background: var(--success-bg);
+    color: var(--success);
+}
+
+.icon-expense {
+    background: var(--danger-bg);
+    color: var(--text-primary);
+}
+
+.icon-transfer {
+    background: rgba(59, 130, 246, 0.15);
+    color: #60a5fa;
+}
+
+.tx-details {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+
+.tx-name {
+    font-weight: 500;
+    color: var(--text-primary);
+    font-size: 0.95rem;
+}
+
+.tx-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.dot-separator {
+    font-size: 0.6rem;
+}
+
+.tx-trailing {
+    text-align: right;
+}
+
+.tx-amount {
+    font-weight: 600;
+    color: var(--text-primary);
+    font-size: 1rem;
+}
+
+.tx-amount.text-success {
+    color: var(--success);
+}
+
+.tx-date {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.tx-action {
+    color: var(--text-muted);
+    padding: var(--space-1);
+    border-radius: 0.25rem;
+    background: transparent;
+    cursor: pointer;
+}
+
+.tx-action:hover {
+    color: var(--text-primary);
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.tx-action-wrapper {
+    position: relative;
+}
+
+.tx-dropdown-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 4px);
+    background: var(--bg-surface-elevated, #1e293b);
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+    border-radius: 0.5rem;
+    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
+    z-index: 40;
+    min-width: 120px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.dropdown-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 6px 10px;
+    font-size: 0.85rem;
+    color: var(--text-primary);
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.15s ease;
+}
+
+.dropdown-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.dropdown-item.text-danger {
+    color: var(--danger, #ef4444);
+}
+
+.dropdown-item.text-danger:hover {
+    background: rgba(239, 68, 68, 0.15);
+}
+
+.tx-note-snippet {
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-style: italic;
+    opacity: 0.8;
+}

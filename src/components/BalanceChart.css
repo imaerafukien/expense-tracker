@@ -1,0 +1,41 @@
+.chart-container {
+    background: var(--glass-bg);
+    border: var(--glass-border);
+    border-radius: 1rem;
+    padding: var(--space-6);
+    display: flex;
+    flex-direction: column;
+    height: 400px;
+}
+
+.chart-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: var(--space-6);
+}
+
+.chart-title {
+    font-size: 1.1rem;
+    color: var(--text-primary);
+}
+
+.chart-filter {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    padding: var(--space-1) var(--space-3);
+    border-radius: 0.5rem;
+    font-size: 0.85rem;
+    outline: none;
+    cursor: pointer;
+}
+
+.chart-filter:focus {
+    border-color: var(--accent-primary);
+}
+
+.chart-body {
+    flex: 1;
+    width: 100%;
+}
