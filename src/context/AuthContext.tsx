@@ -7,8 +7,34 @@ import { initializeUserData } from '../firebase/db';
 interface AuthContextType {
     user: User | null;
     loading: boolean;
+    isDevMock: boolean;
     loginWithGoogle: () => Promise<void>;
+    loginWithDevMock: () => void;
     logout: () => Promise<void>;
+}
+
+const DEV_MOCK_STORAGE_KEY = 'expense_tracker_dev_mock_auth';
+
+function createMockUser(): User {
+    return {
+        uid: 'dev-test-user-001',
+        email: 'dev@expensetracker.local',
+        displayName: 'Dev Tester',
+        photoURL: 'https://api.dicebear.com/7.x/bottts/svg?seed=dev',
+        emailVerified: true,
+        isAnonymous: false,
+        metadata: {} as any,
+        providerData: [],
+        refreshToken: '',
+        tenantId: null,
+        delete: async () => {},
+        getIdToken: async () => 'mock-dev-token',
+        getIdTokenResult: async () => ({} as any),
+        reload: async () => {},
+        toJSON: () => ({}),
+        phoneNumber: null,
+        providerId: 'dev-mock',
+    } as unknown as User;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -16,10 +42,24 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [user, setUser] = useState<User | null>(null);
     const [loading, setLoading] = useState(true);
+    const [isDevMock, setIsDevMock] = useState(false);
 
     useEffect(() => {
+        // Fast-path for local development testing
+        if (import.meta.env.DEV && localStorage.getItem(DEV_MOCK_STORAGE_KEY) === 'true') {
+            const mock = createMockUser();
+            setUser(mock);
+            setIsDevMock(true);
+            setLoading(false);
+            initializeUserData(mock.uid).catch((err) => {
+                console.warn('Non-blocking dev user init warning:', err);
+            });
+            return;
+        }
+
         const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
             setUser(currentUser);
+            setIsDevMock(false);
             if (currentUser) {
                 // Ensure default accounts and categories are provisioned asynchronously
                 initializeUserData(currentUser.uid).catch((err) => {
@@ -32,6 +72,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return () => unsubscribe();
     }, []);
 
+    const loginWithDevMock = () => {
+        if (!import.meta.env.DEV) return;
+        localStorage.setItem(DEV_MOCK_STORAGE_KEY, 'true');
+        const mock = createMockUser();
+        setUser(mock);
+        setIsDevMock(true);
+        setLoading(false);
+        initializeUserData(mock.uid).catch((err) => {
+            console.warn('Non-blocking dev user init warning:', err);
+        });
+    };
+
     const loginWithGoogle = async () => {
         try {
             await signInWithPopup(auth, googleProvider);
@@ -42,6 +94,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const logout = async () => {
+        if (import.meta.env.DEV && isDevMock) {
+            localStorage.removeItem(DEV_MOCK_STORAGE_KEY);
+            setUser(null);
+            setIsDevMock(false);
+            return;
+        }
         try {
             await signOut(auth);
         } catch (error) {
@@ -50,7 +108,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     return (
-        <AuthContext.Provider value={{ user, loading, loginWithGoogle, logout }}>
+        <AuthContext.Provider value={{ user, loading, isDevMock, loginWithGoogle, loginWithDevMock, logout }}>
             {loading ? (
                 <div className="loading-screen">
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
