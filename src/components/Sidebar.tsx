@@ -1,11 +1,13 @@
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, Receipt, Settings, PieChart } from 'lucide-react';
+import { LayoutDashboard, Receipt, Settings, PieChart, Users, TrendingUp } from 'lucide-react';
 import './Sidebar.css';
 
 export default function Sidebar() {
     const navItems = [
         { name: 'Dashboard', path: '/', icon: LayoutDashboard },
         { name: 'Transactions', path: '/transactions', icon: Receipt },
+        { name: 'Debts & Receivables', path: '/debts', icon: Users },
+        { name: 'Investments', path: '/investments', icon: TrendingUp },
         { name: 'Insights', path: '/insights', icon: PieChart },
         { name: 'Settings', path: '/settings', icon: Settings },
     ];

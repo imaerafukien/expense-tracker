@@ -3,12 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { LogOut, Bell, Sparkles, Search, CheckCircle2 } from 'lucide-react';
 import AiChatDrawer from './AiChatDrawer';
+import DevControlsModal from './DevControlsModal';
 import './Topbar.css';
 
 export default function Topbar() {
-    const { user, logout } = useAuth();
+    const { user, logout, isDevMock } = useAuth();
     const navigate = useNavigate();
     const [isAiOpen, setIsAiOpen] = useState(false);
+    const [isDevControlsOpen, setIsDevControlsOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
     const [hasUnreadNotifications, setHasUnreadNotifications] = useState(true);
@@ -105,6 +107,39 @@ export default function Topbar() {
                         )}
                     </div>
 
+                    {isDevMock && (
+                        <button
+                            type="button"
+                            onClick={() => setIsDevControlsOpen(true)}
+                            title="Click to open Dev Mock Store controls (re-seed, reset, add quick transactions)"
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '0.3rem 0.65rem',
+                                borderRadius: '9999px',
+                                background: 'rgba(245, 158, 11, 0.15)',
+                                border: '1px solid rgba(245, 158, 11, 0.45)',
+                                color: '#fbbf24',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                letterSpacing: '0.04em',
+                                cursor: 'pointer',
+                                transition: 'all 0.2s ease'
+                            }}
+                            onMouseEnter={(e) => {
+                                e.currentTarget.style.background = 'rgba(245, 158, 11, 0.25)';
+                                e.currentTarget.style.borderColor = '#fbbf24';
+                            }}
+                            onMouseLeave={(e) => {
+                                e.currentTarget.style.background = 'rgba(245, 158, 11, 0.15)';
+                                e.currentTarget.style.borderColor = 'rgba(245, 158, 11, 0.45)';
+                            }}
+                        >
+                            🧪 DEV MOCK ▾
+                        </button>
+                    )}
+
                     <div className="user-profile">
                         <img src={user?.photoURL || 'https://via.placeholder.com/32'} alt="Profile" className="avatar" />
                         <span className="user-name">{user?.displayName?.split(' ')[0] || 'User'}</span>
@@ -117,6 +152,7 @@ export default function Topbar() {
             </header>
 
             <AiChatDrawer isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
+            <DevControlsModal isOpen={isDevControlsOpen} onClose={() => setIsDevControlsOpen(false)} />
         </>
     );
 }
