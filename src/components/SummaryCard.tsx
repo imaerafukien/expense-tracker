@@ -9,7 +9,7 @@ interface SummaryCardProps {
         value: number;
         isPositive: boolean;
     };
-    color?: 'primary' | 'success' | 'danger';
+    color?: 'primary' | 'success' | 'danger' | 'warning';
 }
 
 export default function SummaryCard({ title, amount, icon, trend, color = 'primary' }: SummaryCardProps) {

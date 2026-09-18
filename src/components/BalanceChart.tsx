@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { format, isSameYear, isSameMonth, getMonth, subMonths, startOfMonth } from 'date-fns';
+import { usePeriod } from '../context/PeriodContext';
 import type { Transaction } from '../firebase/db';
 import './BalanceChart.css';
 
@@ -9,11 +10,13 @@ interface BalanceChartProps {
 }
 
 export default function BalanceChart({ transactions }: BalanceChartProps) {
+    const { selectedYear } = usePeriod();
     const [timeRange, setTimeRange] = useState<'year' | '6m' | 'all'>('year');
+    const currentYear = new Date().getFullYear();
+    const targetYear = selectedYear || currentYear;
 
     const chartData = useMemo(() => {
         const now = new Date();
-        const currentYear = now.getFullYear();
 
         // Sort ascending by date to calculate running balance over time properly
         const sorted = [...transactions].sort((a, b) => a.date.getTime() - b.date.getTime());
@@ -113,14 +116,14 @@ export default function BalanceChart({ transactions }: BalanceChartProps) {
             return buckets;
         }
 
-        // Default: 'year' (Jan - Dec of current year)
+        // Default: 'year' (Jan - Dec of targetYear)
         const buckets = Array.from({ length: 12 }, (_, i) => ({
-            name: format(new Date(currentYear, i, 1), 'MMM'),
-            date: new Date(currentYear, i, 1),
+            name: format(new Date(targetYear, i, 1), 'MMM'),
+            date: new Date(targetYear, i, 1),
             balance: 0
         }));
 
-        const yearStart = new Date(currentYear, 0, 1);
+        const yearStart = new Date(targetYear, 0, 1);
         let startBalance = 0;
 
         sorted.forEach(tx => {
@@ -154,7 +157,7 @@ export default function BalanceChart({ transactions }: BalanceChartProps) {
         }
 
         return buckets;
-    }, [transactions, timeRange]);
+    }, [transactions, timeRange, targetYear]);
 
     return (
         <div className="chart-container">
@@ -166,7 +169,7 @@ export default function BalanceChart({ transactions }: BalanceChartProps) {
                     onChange={(e) => setTimeRange(e.target.value as 'year' | '6m' | 'all')}
                     aria-label="Filter chart time range"
                 >
-                    <option value="year">This Year</option>
+                    <option value="year">{targetYear === currentYear ? 'This Year' : `Year ${targetYear}`}</option>
                     <option value="6m">Last 6 Months</option>
                     <option value="all">All Time</option>
                 </select>
@@ -174,7 +177,7 @@ export default function BalanceChart({ transactions }: BalanceChartProps) {
 
             <div className="chart-body">
                 <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
-                    <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                    <AreaChart data={chartData} margin={{ top: 10, right: 15, left: 10, bottom: 0 }}>
                         <defs>
                             <linearGradient id="colorBalance" x1="0" y1="0" x2="0" y2="1">
                                 <stop offset="5%" stopColor="var(--accent-primary)" stopOpacity={0.3} />
@@ -190,10 +193,15 @@ export default function BalanceChart({ transactions }: BalanceChartProps) {
                             dy={10}
                         />
                         <YAxis
+                            width={65}
                             axisLine={false}
                             tickLine={false}
                             tick={{ fill: 'var(--text-secondary)', fontSize: 12 }}
-                            tickFormatter={(value) => `₱${value}`}
+                            tickFormatter={(val: number) => {
+                                if (Math.abs(val) >= 1_000_000) return `₱${(val / 1_000_000).toFixed(1)}M`;
+                                if (Math.abs(val) >= 1_000) return `₱${(val / 1_000).toFixed(0)}k`;
+                                return `₱${val}`;
+                            }}
                         />
                         <Tooltip
                             contentStyle={{
@@ -203,6 +211,10 @@ export default function BalanceChart({ transactions }: BalanceChartProps) {
                                 color: 'var(--text-primary)'
                             }}
                             itemStyle={{ color: 'var(--accent-primary)' }}
+                            formatter={(value: any) => [
+                                `₱${Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+                                'Balance'
+                            ]}
                         />
                         <Area
                             type="monotone"
