@@ -6,7 +6,8 @@
  */
 
 import type { Account, Category, Transaction, Contact, DebtRecord, DebtPayment, InvestmentHolding, InvestmentCategory, InvestmentLog } from '../firebase/db';
-import { setDevStore, getDevStore } from '../firebase/db';
+import { doc, writeBatch, Timestamp } from 'firebase/firestore';
+import { db } from '../firebase/config';
 
 // -----------------------------------------------------------------------------
 // 1. ACCOUNTS FIXTURES
@@ -779,56 +780,115 @@ export function generate2026Transactions(userId: string): Transaction[] {
 }
 
 // -----------------------------------------------------------------------------
-// 6. MASTER SEEDER ORCHESTRATION
+// 6. MASTER SEEDER ORCHESTRATION FOR FIRESTORE EMULATOR
 // -----------------------------------------------------------------------------
 
 export interface SeedOptions {
     include2025?: boolean; // Default: true
     include2026?: boolean; // Default: true
-    clearFirst?: boolean;
 }
 
 /**
- * Seeds all dev mock data into browser localStorage.
- * Dispatches 'dev_store_change' event so all active React listeners refresh immediately.
+ * Seeds sample financial data directly into Firestore (for Local Emulator testing).
+ * Uses batched writes for fast, atomic database seeding.
  */
-export function seedAllDevData(userId: string, options: SeedOptions = {}): {
+export async function seedFirestoreUserData(userId: string, options: SeedOptions = {}): Promise<{
     transactionCount: number;
     accountCount: number;
     contactCount: number;
     debtCount: number;
     investmentCount: number;
-} {
-    const { include2025 = true, include2026 = true, clearFirst = false } = options;
+}> {
+    const { include2025 = true, include2026 = true } = options;
 
-    if (clearFirst) {
-        clearAllDevData(userId);
+    const batch = writeBatch(db);
+
+    // 1. User doc
+    const userRef = doc(db, 'users', userId);
+    batch.set(userRef, { uid: userId, defaultCurrency: 'PHP', updatedAt: Timestamp.now() }, { merge: true });
+
+    // 2. Accounts
+    const accounts = generateDevAccounts(userId);
+    for (const acc of accounts) {
+        const accRef = doc(db, 'users', userId, 'accounts', acc.id!);
+        batch.set(accRef, {
+            ...acc,
+            createdAt: acc.createdAt ? Timestamp.fromDate(acc.createdAt) : Timestamp.now()
+        });
     }
 
-    // 1. Accounts
-    const accounts = generateDevAccounts(userId);
-    setDevStore(`accounts_${userId}`, accounts);
-
-    // 2. Categories
+    // 3. Categories
     const categories = generateDevCategories(userId);
-    setDevStore(`categories_${userId}`, categories);
+    for (const cat of categories) {
+        const catRef = doc(db, 'users', userId, 'categories', cat.id!);
+        batch.set(catRef, {
+            ...cat,
+            createdAt: cat.createdAt ? Timestamp.fromDate(cat.createdAt) : Timestamp.now()
+        });
+    }
 
-    // 3. Contacts
+    // 4. Contacts
     const contacts = generateDevContacts(userId);
-    setDevStore(`contacts_${userId}`, contacts);
+    for (const c of contacts) {
+        const cRef = doc(db, 'users', userId, 'contacts', c.id!);
+        batch.set(cRef, {
+            ...c,
+            createdAt: c.createdAt ? Timestamp.fromDate(c.createdAt) : Timestamp.now(),
+            updatedAt: c.updatedAt ? Timestamp.fromDate(c.updatedAt) : Timestamp.now()
+        });
+    }
 
-    // 4. Debts & Payments
+    // 5. Debts & Payments
     const { debts, payments } = generateDevDebts(userId);
-    setDevStore(`debts_${userId}`, debts);
-    setDevStore(`debt_payments_${userId}`, payments);
+    for (const d of debts) {
+        const dRef = doc(db, 'users', userId, 'debt_records', d.id!);
+        batch.set(dRef, {
+            ...d,
+            dueDate: d.dueDate ? Timestamp.fromDate(d.dueDate) : null,
+            settledAt: d.settledAt ? Timestamp.fromDate(d.settledAt) : null,
+            createdAt: d.createdAt ? Timestamp.fromDate(d.createdAt) : Timestamp.now(),
+            updatedAt: d.updatedAt ? Timestamp.fromDate(d.updatedAt) : Timestamp.now()
+        });
+    }
+    for (const p of payments) {
+        const pRef = doc(db, 'users', userId, 'debt_payments', p.id!);
+        batch.set(pRef, {
+            ...p,
+            date: Timestamp.fromDate(p.date),
+            createdAt: p.createdAt ? Timestamp.fromDate(p.createdAt) : Timestamp.now()
+        });
+    }
 
-    // 5. Investments
+    // 6. Investments
     const { categories: invCats, holdings, logs } = generateDevInvestments(userId);
-    setDevStore(`investment_categories_${userId}`, invCats);
-    setDevStore(`investments_${userId}`, holdings);
-    setDevStore(`investment_logs_${userId}`, logs);
+    for (const ic of invCats) {
+        const icRef = doc(db, 'users', userId, 'investment_categories', ic.id!);
+        batch.set(icRef, {
+            ...ic,
+            createdAt: ic.createdAt ? Timestamp.fromDate(ic.createdAt) : Timestamp.now()
+        });
+    }
+    for (const h of holdings) {
+        const hRef = doc(db, 'users', userId, 'investments', h.id!);
+        batch.set(hRef, {
+            ...h,
+            createdAt: h.createdAt ? Timestamp.fromDate(h.createdAt) : Timestamp.now(),
+            updatedAt: h.updatedAt ? Timestamp.fromDate(h.updatedAt) : Timestamp.now()
+        });
+    }
+    for (const l of logs) {
+        const lRef = doc(db, 'users', userId, 'investment_logs', l.id!);
+        batch.set(lRef, {
+            ...l,
+            date: Timestamp.fromDate(l.date),
+            createdAt: l.createdAt ? Timestamp.fromDate(l.createdAt) : Timestamp.now()
+        });
+    }
 
-    // 6. Transactions
+    // Commit definitions first (batch limit 500)
+    await batch.commit();
+
+    // 7. Transactions (commit in chunks of 400)
     let allTransactions: Transaction[] = [];
     if (include2025) {
         allTransactions = allTransactions.concat(generate2025Transactions(userId));
@@ -837,13 +897,21 @@ export function seedAllDevData(userId: string, options: SeedOptions = {}): {
         allTransactions = allTransactions.concat(generate2026Transactions(userId));
     }
 
-    // Sort descending by date
     allTransactions.sort((a, b) => b.date.getTime() - a.date.getTime());
-    setDevStore(`transactions_${userId}`, allTransactions);
 
-    // Dispatch global events so UI updates reactively without full page reload
-    if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('dev_store_change', { detail: { key: 'all' } }));
+    const chunkSize = 400;
+    for (let i = 0; i < allTransactions.length; i += chunkSize) {
+        const txBatch = writeBatch(db);
+        const chunk = allTransactions.slice(i, i + chunkSize);
+        for (const tx of chunk) {
+            const txRef = doc(db, 'transactions', tx.id!);
+            txBatch.set(txRef, {
+                ...tx,
+                date: Timestamp.fromDate(tx.date),
+                createdAt: tx.createdAt ? Timestamp.fromDate(tx.createdAt) : Timestamp.now()
+            });
+        }
+        await txBatch.commit();
     }
 
     return {
@@ -855,69 +923,3 @@ export function seedAllDevData(userId: string, options: SeedOptions = {}): {
     };
 }
 
-/**
- * Clears all dev mock keys from localStorage for the given userId.
- */
-export function clearAllDevData(userId: string): void {
-    const keys = [
-        `accounts_${userId}`,
-        `categories_${userId}`,
-        `contacts_${userId}`,
-        `debts_${userId}`,
-        `debt_payments_${userId}`,
-        `investment_categories_${userId}`,
-        `investments_${userId}`,
-        `investment_logs_${userId}`,
-        `transactions_${userId}`
-    ];
-
-    keys.forEach(k => {
-        try {
-            localStorage.removeItem(`dev_mock_${k}`);
-        } catch (e) {
-            void e; // Ignore storage exceptions in sandboxes
-        }
-    });
-
-    if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('dev_store_change', { detail: { key: 'cleared' } }));
-    }
-}
-
-/**
- * Helper to add an instant transaction today for quick reactivity testing.
- */
-export function addQuickDevTransaction(userId: string): Transaction {
-    const txs = getDevStore<Transaction[]>(`transactions_${userId}`, []);
-    const accounts = getDevStore<Account[]>(`accounts_${userId}`, []);
-    const gcash = accounts.find(a => a.id === 'dev-acc-gcash') || accounts[0];
-
-    const newTx: Transaction = {
-        id: `tx-quick-${Date.now()}`,
-        userId,
-        type: 'expense',
-        amount: Math.floor(Math.random() * 400) + 100, // ₱100 - ₱500
-        category: 'Food & Dining',
-        categoryId: 'dev-cat-food',
-        account: gcash ? gcash.name : 'GCash Wallet',
-        accountId: gcash ? gcash.id : 'dev-acc-gcash',
-        date: new Date(),
-        merchant: '7-Eleven Snacks & Drinks',
-        note: 'Quick dev test transaction',
-        createdAt: new Date()
-    };
-
-    txs.unshift(newTx);
-    setDevStore(`transactions_${userId}`, txs);
-
-    if (gcash) {
-        gcash.balance = (gcash.balance || 0) - newTx.amount;
-        setDevStore(`accounts_${userId}`, accounts);
-    }
-
-    if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('dev_store_change', { detail: { key: 'transactions' } }));
-    }
-
-    return newTx;
-}

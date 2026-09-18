@@ -3,14 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { LogOut, Bell, Sparkles, Search, CheckCircle2 } from 'lucide-react';
 import AiChatDrawer from './AiChatDrawer';
-import DevControlsModal from './DevControlsModal';
+import { seedFirestoreUserData } from '../utils/devMockData';
 import './Topbar.css';
 
 export default function Topbar() {
-    const { user, logout, isDevMock } = useAuth();
+    const { user, logout } = useAuth();
     const navigate = useNavigate();
     const [isAiOpen, setIsAiOpen] = useState(false);
-    const [isDevControlsOpen, setIsDevControlsOpen] = useState(false);
+    const [isSeeding, setIsSeeding] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
     const [hasUnreadNotifications, setHasUnreadNotifications] = useState(true);
@@ -39,6 +39,20 @@ export default function Topbar() {
         setIsNotificationsOpen(!isNotificationsOpen);
         if (hasUnreadNotifications) {
             setHasUnreadNotifications(false);
+        }
+    };
+
+    const handleSeedEmulator = async () => {
+        if (!user || isSeeding) return;
+        setIsSeeding(true);
+        try {
+            const res = await seedFirestoreUserData(user.uid);
+            alert(`✓ Successfully seeded ${res.transactionCount} transactions across 2025-2026 into Firestore Emulator!`);
+        } catch (err: unknown) {
+            console.error('Failed to seed emulator:', err);
+            alert('Failed to seed emulator: ' + (err instanceof Error ? err.message : String(err)));
+        } finally {
+            setIsSeeding(false);
         }
     };
 
@@ -107,36 +121,29 @@ export default function Topbar() {
                         )}
                     </div>
 
-                    {isDevMock && (
+                    {import.meta.env.DEV && (
                         <button
                             type="button"
-                            onClick={() => setIsDevControlsOpen(true)}
-                            title="Click to open Dev Mock Store controls (re-seed, reset, add quick transactions)"
+                            onClick={handleSeedEmulator}
+                            disabled={isSeeding}
+                            title="Click to seed multi-year sample transactions & accounts into Firestore Emulator"
                             style={{
                                 display: 'flex',
                                 alignItems: 'center',
                                 gap: '4px',
                                 padding: '0.3rem 0.65rem',
                                 borderRadius: '9999px',
-                                background: 'rgba(245, 158, 11, 0.15)',
-                                border: '1px solid rgba(245, 158, 11, 0.45)',
-                                color: '#fbbf24',
+                                background: 'rgba(56, 189, 248, 0.15)',
+                                border: '1px solid rgba(56, 189, 248, 0.45)',
+                                color: '#38bdf8',
                                 fontSize: '0.72rem',
                                 fontWeight: 700,
                                 letterSpacing: '0.04em',
-                                cursor: 'pointer',
+                                cursor: isSeeding ? 'wait' : 'pointer',
                                 transition: 'all 0.2s ease'
                             }}
-                            onMouseEnter={(e) => {
-                                e.currentTarget.style.background = 'rgba(245, 158, 11, 0.25)';
-                                e.currentTarget.style.borderColor = '#fbbf24';
-                            }}
-                            onMouseLeave={(e) => {
-                                e.currentTarget.style.background = 'rgba(245, 158, 11, 0.15)';
-                                e.currentTarget.style.borderColor = 'rgba(245, 158, 11, 0.45)';
-                            }}
                         >
-                            🧪 DEV MOCK ▾
+                            {isSeeding ? '⏳ SEEDING...' : '⚡ SEED EMULATOR'}
                         </button>
                     )}
 
@@ -152,7 +159,6 @@ export default function Topbar() {
             </header>
 
             <AiChatDrawer isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
-            <DevControlsModal isOpen={isDevControlsOpen} onClose={() => setIsDevControlsOpen(false)} />
         </>
     );
 }
