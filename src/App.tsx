@@ -2,10 +2,14 @@ import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 
+import { PeriodProvider } from './context/PeriodContext';
+
 const Login = lazy(() => import('./pages/Login'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const TransactionsPage = lazy(() => import('./pages/TransactionsPage'));
 const InsightsPage = lazy(() => import('./pages/InsightsPage'));
+const DebtTrackerPage = lazy(() => import('./pages/DebtTrackerPage'));
+const InvestmentsPage = lazy(() => import('./pages/InvestmentsPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -14,7 +18,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   if (loading) return <div className="loading-screen">Loading...</div>;
   if (!user) return <Navigate to="/login" replace />;
 
-  return <>{children}</>;
+  return <PeriodProvider>{children}</PeriodProvider>;
 }
 
 function App() {
@@ -30,6 +34,8 @@ function App() {
                 <Routes>
                   <Route path="/" element={<Dashboard />} />
                   <Route path="/transactions" element={<TransactionsPage />} />
+                  <Route path="/debts" element={<DebtTrackerPage />} />
+                  <Route path="/investments" element={<InvestmentsPage />} />
                   <Route path="/insights" element={<InsightsPage />} />
                   <Route path="/settings" element={<SettingsPage />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
