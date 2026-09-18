@@ -1,0 +1,624 @@
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useAuth } from '../context/AuthContext';
+import Sidebar from '../components/Sidebar';
+import Topbar from '../components/Topbar';
+import SummaryCard from '../components/SummaryCard';
+import {
+    getContacts,
+    addContact,
+    getDebtRecords,
+    addDebtRecord,
+    recordDebtPayment,
+    getAccounts,
+    type Contact,
+    type DebtRecord,
+    type Account
+} from '../firebase/db';
+import {
+    Users,
+    UserPlus,
+    PlusCircle,
+    ArrowDownLeft,
+    ArrowUpRight,
+    Scale,
+    CheckCircle2,
+    Clock,
+    X,
+    Receipt,
+    Wallet
+} from 'lucide-react';
+import './DebtTrackerPage.css';
+
+export default function DebtTrackerPage() {
+    const { user } = useAuth();
+    const [contacts, setContacts] = useState<Contact[]>([]);
+    const [debts, setDebts] = useState<DebtRecord[]>([]);
+    const [accounts, setAccounts] = useState<Account[]>([]);
+    const [activeTab, setActiveTab] = useState<'contacts' | 'records'>('contacts');
+
+    // Modals
+    const [isAddContactOpen, setIsAddContactOpen] = useState(false);
+    const [isAddDebtOpen, setIsAddDebtOpen] = useState(false);
+    const [settlingDebt, setSettlingDebt] = useState<DebtRecord | null>(null);
+
+    // Form States
+    const [contactName, setContactName] = useState('');
+    const [contactEmail, setContactEmail] = useState('');
+    const [contactPhone, setContactPhone] = useState('');
+    const [contactNotes, setContactNotes] = useState('');
+
+    const [debtContactId, setDebtContactId] = useState('');
+    const [debtType, setDebtType] = useState<'receivable' | 'payable'>('receivable');
+    const [debtAmount, setDebtAmount] = useState('');
+    const [debtNotes, setDebtNotes] = useState('');
+
+    const [paymentAmount, setPaymentAmount] = useState('');
+    const [paymentAccountId, setPaymentAccountId] = useState('');
+    const [paymentNote, setPaymentNote] = useState('');
+
+    const [isSubmitting, setIsSubmitting] = useState(false);
+
+    const loadData = useCallback(async () => {
+        if (!user) return;
+        try {
+            const [c, d, a] = await Promise.all([
+                getContacts(user.uid),
+                getDebtRecords(user.uid),
+                getAccounts(user.uid)
+            ]);
+            setContacts(c);
+            setDebts(d);
+            setAccounts(a);
+            if (a.length > 0 && !paymentAccountId) {
+                const defaultAcc = a.find(acc => acc.type === 'wallet') || a[0];
+                setPaymentAccountId(defaultAcc.id || '');
+            }
+        } catch (error) {
+            console.error('Error loading debt tracker data:', error);
+        }
+    }, [user, paymentAccountId]);
+
+    useEffect(() => {
+        loadData();
+    }, [loadData]);
+
+    // Financial Metrics
+    const metrics = useMemo(() => {
+        let totalReceivables = 0;
+        let totalPayables = 0;
+
+        debts.forEach((d) => {
+            if (d.status !== 'settled') {
+                const remaining = d.remainingAmount !== undefined ? d.remainingAmount : d.amount;
+                if (d.type === 'receivable') {
+                    totalReceivables += remaining;
+                } else {
+                    totalPayables += remaining;
+                }
+            }
+        });
+
+        return {
+            totalReceivables,
+            totalPayables,
+            netBalance: totalReceivables - totalPayables,
+            activeCount: contacts.filter(c => Math.abs(c.currentBalance || 0) > 0.01).length
+        };
+    }, [debts, contacts]);
+
+    // Format currency
+    const formatAmount = (amount: number) => {
+        return new Intl.NumberFormat('en-PH', {
+            style: 'currency',
+            currency: 'PHP',
+        }).format(amount);
+    };
+
+    // Actions
+    const handleCreateContact = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!user || !contactName.trim()) return;
+
+        setIsSubmitting(true);
+        try {
+            await addContact({
+                userId: user.uid,
+                name: contactName.trim(),
+                email: contactEmail.trim() || undefined,
+                phone: contactPhone.trim() || undefined,
+                notes: contactNotes.trim() || undefined,
+                currentBalance: 0
+            });
+
+            setContactName('');
+            setContactEmail('');
+            setContactPhone('');
+            setContactNotes('');
+            setIsAddContactOpen(false);
+            await loadData();
+        } catch (err) {
+            console.error('Error adding contact:', err);
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    const handleCreateDebt = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!user || !debtContactId || !debtAmount) return;
+
+        const parsedAmount = parseFloat(debtAmount);
+        if (isNaN(parsedAmount) || parsedAmount <= 0) return;
+
+        const targetContact = contacts.find(c => c.id === debtContactId);
+        if (!targetContact) return;
+
+        setIsSubmitting(true);
+        try {
+            await addDebtRecord({
+                userId: user.uid,
+                contactId: debtContactId,
+                contactName: targetContact.name,
+                type: debtType,
+                amount: parsedAmount,
+                amountSettled: 0,
+                remainingAmount: parsedAmount,
+                status: 'pending',
+                notes: debtNotes.trim() || undefined,
+                createdAt: new Date()
+            });
+
+            setDebtAmount('');
+            setDebtNotes('');
+            setIsAddDebtOpen(false);
+            await loadData();
+        } catch (err) {
+            console.error('Error adding debt record:', err);
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    const handleOpenSettle = (record: DebtRecord) => {
+        setSettlingDebt(record);
+        setPaymentAmount((record.remainingAmount || record.amount).toString());
+        setPaymentNote('');
+    };
+
+    const handleConfirmSettle = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!user || !settlingDebt) return;
+
+        const pAmount = parseFloat(paymentAmount);
+        if (isNaN(pAmount) || pAmount <= 0) return;
+
+        setIsSubmitting(true);
+        try {
+            const chosenAccount = accounts.find(a => a.id === paymentAccountId);
+            await recordDebtPayment(user.uid, {
+                debtRecordId: settlingDebt.id!,
+                contactId: settlingDebt.contactId,
+                amount: pAmount,
+                paymentAccountId: paymentAccountId || undefined,
+                paymentAccountName: chosenAccount?.name,
+                note: paymentNote
+            });
+
+            setSettlingDebt(null);
+            await loadData();
+        } catch (err) {
+            console.error('Error settling debt:', err);
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    return (
+        <div className="app-container">
+            <Sidebar />
+            <div className="main-wrapper">
+                <Topbar />
+                <main className="dashboard-content">
+                    <div className="page-header header-with-action">
+                        <div>
+                            <h1>Debt & Receivables Tracker</h1>
+                            <p className="text-muted">
+                                Track who owes you money for shared bills, manage loans, and record settlements.
+                            </p>
+                        </div>
+                        <div style={{ display: 'flex', gap: '0.75rem' }}>
+                            <button
+                                className="btn-secondary flex-center"
+                                onClick={() => setIsAddContactOpen(true)}
+                            >
+                                <UserPlus size={18} className="mr-2" /> Add Contact
+                            </button>
+                            <button
+                                className="btn-primary flex-center"
+                                onClick={() => {
+                                    if (contacts.length > 0) setDebtContactId(contacts[0].id || '');
+                                    setIsAddDebtOpen(true);
+                                }}
+                            >
+                                <PlusCircle size={18} className="mr-2" /> Record Debt
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Summary Cards */}
+                    <div className="debt-grid">
+                        <SummaryCard
+                            title="Owed to You (Receivables)"
+                            amount={metrics.totalReceivables}
+                            icon={<ArrowDownLeft size={20} />}
+                            color="success"
+                        />
+                        <SummaryCard
+                            title="You Owe (Payables)"
+                            amount={metrics.totalPayables}
+                            icon={<ArrowUpRight size={20} />}
+                            color="danger"
+                        />
+                        <SummaryCard
+                            title="Net Position"
+                            amount={metrics.netBalance}
+                            icon={<Scale size={20} />}
+                            color="primary"
+                        />
+                    </div>
+
+                    {/* Navigation Tabs */}
+                    <div className="debt-nav-tabs">
+                        <button
+                            className={`debt-nav-btn ${activeTab === 'contacts' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('contacts')}
+                        >
+                            <Users size={16} /> Contacts Overview ({contacts.length})
+                        </button>
+                        <button
+                            className={`debt-nav-btn ${activeTab === 'records' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('records')}
+                        >
+                            <Receipt size={16} /> Debt Records & Logs ({debts.length})
+                        </button>
+                    </div>
+
+                    {/* View 1: Contacts Grid */}
+                    {activeTab === 'contacts' && (
+                        <div>
+                            {contacts.length === 0 ? (
+                                <div className="card empty-state" style={{ padding: '3rem', textAlign: 'center' }}>
+                                    <Users size={48} style={{ color: 'var(--text-muted)', marginBottom: '1rem' }} />
+                                    <h3>No contacts added yet</h3>
+                                    <p className="text-muted" style={{ maxWidth: '400px', margin: '0 auto 1.5rem auto' }}>
+                                        Add friends, family, or colleagues you frequently split expenses with.
+                                    </p>
+                                    <button className="btn-primary" onClick={() => setIsAddContactOpen(true)}>
+                                        <UserPlus size={16} className="mr-2" /> Add Your First Contact
+                                    </button>
+                                </div>
+                            ) : (
+                                <div className="contacts-grid">
+                                    {contacts.map((contact) => {
+                                        const bal = contact.currentBalance || 0;
+                                        const isOwed = bal > 0.01;
+                                        const owes = bal < -0.01;
+                                        const initials = contact.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
+
+                                        return (
+                                            <div key={contact.id} className="contact-card">
+                                                <div>
+                                                    <div className="contact-header">
+                                                        <div className="contact-info">
+                                                            <div className="contact-avatar">{initials}</div>
+                                                            <div>
+                                                                <div className="contact-name">{contact.name}</div>
+                                                                <div className="contact-meta">
+                                                                    {contact.phone || contact.email || 'No contact info'}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    <div className={`contact-balance-box ${isOwed ? 'positive' : owes ? 'negative' : 'zero'}`}>
+                                                        <span className="contact-balance-label">
+                                                            {isOwed ? 'Owes You' : owes ? 'You Owe' : 'All Settled'}
+                                                        </span>
+                                                        <span className="contact-balance-amount">
+                                                            {formatAmount(Math.abs(bal))}
+                                                        </span>
+                                                    </div>
+
+                                                    {contact.notes && (
+                                                        <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>
+                                                            {contact.notes}
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                <div className="contact-actions">
+                                                    <button
+                                                        className="btn-secondary"
+                                                        style={{ flex: 1, padding: '0.4rem', fontSize: '0.85rem' }}
+                                                        onClick={() => {
+                                                            setDebtContactId(contact.id!);
+                                                            setDebtType('receivable');
+                                                            setIsAddDebtOpen(true);
+                                                        }}
+                                                    >
+                                                        + Record Debt
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* View 2: Debt Records Table */}
+                    {activeTab === 'records' && (
+                        <div className="debt-table-wrapper">
+                            {debts.length === 0 ? (
+                                <div style={{ padding: '3rem', textAlign: 'center' }}>
+                                    <Receipt size={48} style={{ color: 'var(--text-muted)', marginBottom: '1rem' }} />
+                                    <h3>No debt records recorded yet</h3>
+                                    <p className="text-muted">When you split receipts or record debts, they will appear here.</p>
+                                </div>
+                            ) : (
+                                <table className="debt-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Date</th>
+                                            <th>Contact</th>
+                                            <th>Description</th>
+                                            <th>Type</th>
+                                            <th>Total</th>
+                                            <th>Remaining</th>
+                                            <th>Status</th>
+                                            <th>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {debts.map((record) => {
+                                            const remaining = record.remainingAmount !== undefined ? record.remainingAmount : record.amount;
+                                            const dateStr = record.createdAt ? new Date(record.createdAt).toLocaleDateString() : 'Recent';
+
+                                            return (
+                                                <tr key={record.id}>
+                                                    <td style={{ whiteSpace: 'nowrap', color: 'var(--text-muted)' }}>{dateStr}</td>
+                                                    <td style={{ fontWeight: 600 }}>{record.contactName}</td>
+                                                    <td>{record.notes || 'Shared Bill / Item'}</td>
+                                                    <td>
+                                                        <span style={{
+                                                            fontSize: '0.8rem',
+                                                            color: record.type === 'receivable' ? 'var(--success)' : 'var(--danger)',
+                                                            fontWeight: 600
+                                                        }}>
+                                                            {record.type === 'receivable' ? 'Receivable' : 'Payable'}
+                                                        </span>
+                                                    </td>
+                                                    <td>{formatAmount(record.amount)}</td>
+                                                    <td style={{ fontWeight: 700, color: remaining > 0 ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                                                        {formatAmount(remaining)}
+                                                    </td>
+                                                    <td>
+                                                        <span className={`status-pill ${record.status}`}>
+                                                            {record.status === 'settled' ? <CheckCircle2 size={12} /> : <Clock size={12} />}
+                                                            {record.status}
+                                                        </span>
+                                                    </td>
+                                                    <td>
+                                                        {record.status !== 'settled' && (
+                                                            <button
+                                                                className="btn-settle-mini"
+                                                                onClick={() => handleOpenSettle(record)}
+                                                            >
+                                                                Settle
+                                                            </button>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            )}
+                        </div>
+                    )}
+                </main>
+            </div>
+
+            {/* MODAL 1: ADD CONTACT */}
+            {isAddContactOpen && (
+                <div className="modal-backdrop" onClick={() => setIsAddContactOpen(false)}>
+                    <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+                        <div className="modal-header">
+                            <h3><UserPlus size={18} color="var(--accent-primary)" /> New Contact</h3>
+                            <button className="modal-close-btn" onClick={() => setIsAddContactOpen(false)}><X size={18} /></button>
+                        </div>
+                        <form onSubmit={handleCreateContact}>
+                            <div className="modal-body">
+                                <div className="form-group">
+                                    <label>Full Name *</label>
+                                    <input
+                                        type="text"
+                                        placeholder="e.g. Marven Manzano"
+                                        value={contactName}
+                                        onChange={(e) => setContactName(e.target.value)}
+                                        required
+                                    />
+                                </div>
+                                <div className="form-group">
+                                    <label>Phone Number (Optional)</label>
+                                    <input
+                                        type="tel"
+                                        placeholder="e.g. 0917 123 4567"
+                                        value={contactPhone}
+                                        onChange={(e) => setContactPhone(e.target.value)}
+                                    />
+                                </div>
+                                <div className="form-group">
+                                    <label>Email (Optional)</label>
+                                    <input
+                                        type="email"
+                                        placeholder="e.g. friend@example.com"
+                                        value={contactEmail}
+                                        onChange={(e) => setContactEmail(e.target.value)}
+                                    />
+                                </div>
+                                <div className="form-group">
+                                    <label>Notes</label>
+                                    <input
+                                        type="text"
+                                        placeholder="e.g. Colleague, roommate"
+                                        value={contactNotes}
+                                        onChange={(e) => setContactNotes(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+                            <div className="modal-footer">
+                                <button type="button" className="btn-secondary" onClick={() => setIsAddContactOpen(false)}>Cancel</button>
+                                <button type="submit" className="btn-primary" disabled={isSubmitting || !contactName.trim()}>
+                                    {isSubmitting ? 'Saving...' : 'Save Contact'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* MODAL 2: ADD MANUAL DEBT */}
+            {isAddDebtOpen && (
+                <div className="modal-backdrop" onClick={() => setIsAddDebtOpen(false)}>
+                    <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+                        <div className="modal-header">
+                            <h3><PlusCircle size={18} color="var(--accent-primary)" /> Record Debt / Receivable</h3>
+                            <button className="modal-close-btn" onClick={() => setIsAddDebtOpen(false)}><X size={18} /></button>
+                        </div>
+                        <form onSubmit={handleCreateDebt}>
+                            <div className="modal-body">
+                                <div className="form-group">
+                                    <label>Contact *</label>
+                                    <select
+                                        value={debtContactId}
+                                        onChange={(e) => setDebtContactId(e.target.value)}
+                                        required
+                                    >
+                                        <option value="" disabled>Select a contact</option>
+                                        {contacts.map((c) => (
+                                            <option key={c.id} value={c.id}>{c.name}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div className="form-group">
+                                    <label>Direction</label>
+                                    <select
+                                        value={debtType}
+                                        onChange={(e) => setDebtType(e.target.value as 'receivable' | 'payable')}
+                                    >
+                                        <option value="receivable">They owe me (Receivable)</option>
+                                        <option value="payable">I owe them (Payable)</option>
+                                    </select>
+                                </div>
+                                <div className="form-group">
+                                    <label>Amount (PHP) *</label>
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        placeholder="0.00"
+                                        value={debtAmount}
+                                        onChange={(e) => setDebtAmount(e.target.value)}
+                                        required
+                                    />
+                                </div>
+                                <div className="form-group">
+                                    <label>Description / Notes</label>
+                                    <input
+                                        type="text"
+                                        placeholder="e.g. Dinner share, parking, loan"
+                                        value={debtNotes}
+                                        onChange={(e) => setDebtNotes(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+                            <div className="modal-footer">
+                                <button type="button" className="btn-secondary" onClick={() => setIsAddDebtOpen(false)}>Cancel</button>
+                                <button type="submit" className="btn-primary" disabled={isSubmitting || !debtAmount}>
+                                    {isSubmitting ? 'Saving...' : 'Record'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* MODAL 3: SETTLE DEBT / RECORD REPAYMENT */}
+            {settlingDebt && (
+                <div className="modal-backdrop" onClick={() => setSettlingDebt(null)}>
+                    <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+                        <div className="modal-header">
+                            <h3><Wallet size={18} color="var(--success)" /> Record Settlement</h3>
+                            <button className="modal-close-btn" onClick={() => setSettlingDebt(null)}><X size={18} /></button>
+                        </div>
+                        <form onSubmit={handleConfirmSettle}>
+                            <div className="modal-body">
+                                <div style={{ marginBottom: '1rem', padding: '0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px' }}>
+                                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Contact</div>
+                                    <div style={{ fontWeight: 600, fontSize: '1rem' }}>{settlingDebt.contactName}</div>
+                                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                                        Remaining: <strong>{formatAmount(settlingDebt.remainingAmount || settlingDebt.amount)}</strong>
+                                    </div>
+                                </div>
+
+                                <div className="form-group">
+                                    <label>Payment Amount (PHP) *</label>
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        value={paymentAmount}
+                                        onChange={(e) => setPaymentAmount(e.target.value)}
+                                        required
+                                    />
+                                </div>
+
+                                <div className="form-group">
+                                    <label>Deposit into Account (Optional)</label>
+                                    <select
+                                        value={paymentAccountId}
+                                        onChange={(e) => setPaymentAccountId(e.target.value)}
+                                    >
+                                        <option value="">Do not record bank deposit</option>
+                                        {accounts.map((acc) => (
+                                            <option key={acc.id} value={acc.id}>{acc.name} ({acc.type})</option>
+                                        ))}
+                                    </select>
+                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                                        Selecting an account will automatically increment your account balance.
+                                    </div>
+                                </div>
+
+                                <div className="form-group">
+                                    <label>Note</label>
+                                    <input
+                                        type="text"
+                                        placeholder="e.g. Paid via GCash transfer"
+                                        value={paymentNote}
+                                        onChange={(e) => setPaymentNote(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+                            <div className="modal-footer">
+                                <button type="button" className="btn-secondary" onClick={() => setSettlingDebt(null)}>Cancel</button>
+                                <button type="submit" className="btn-primary" disabled={isSubmitting || !paymentAmount}>
+                                    {isSubmitting ? 'Processing...' : 'Confirm Settlement'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}

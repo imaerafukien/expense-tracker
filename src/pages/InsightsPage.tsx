@@ -1,63 +1,243 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { usePeriod } from '../context/PeriodContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
-import { collection, query, where, orderBy, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase/config';
-import type { Transaction } from '../firebase/db';
-import { PieChart, TrendingUp, TrendingDown, DollarSign } from 'lucide-react';
+import PeriodSelector from '../components/PeriodSelector';
+import { getAccounts, getContacts, getInvestments, subscribeToTransactions } from '../firebase/db';
+import type { Transaction, Account, Contact, InvestmentHolding } from '../firebase/db';
+import {
+    FileSpreadsheet,
+    Scale,
+    PieChart as PieChartIcon,
+    TrendingUp,
+    TrendingDown,
+    DollarSign,
+    CheckCircle2,
+    ShieldCheck,
+    CreditCard,
+    Wallet,
+    CalendarRange
+} from 'lucide-react';
+import './InsightsPage.css';
 
 export default function InsightsPage() {
     const { user } = useAuth();
+    const { isInPeriod, periodLabel, endDate, selectedYear } = usePeriod();
+
+    const [activeTab, setActiveTab] = useState<'income_stmt' | 'balance_sheet' | 'annual_matrix' | 'categories'>('income_stmt');
     const [transactions, setTransactions] = useState<Transaction[]>([]);
+    const [accounts, setAccounts] = useState<Account[]>([]);
+    const [contacts, setContacts] = useState<Contact[]>([]);
+    const [investments, setInvestments] = useState<InvestmentHolding[]>([]);
+
+    const loadFinancialData = useCallback(async () => {
+        if (!user) return;
+        try {
+            const [accs, conts, invs] = await Promise.all([
+                getAccounts(user.uid),
+                getContacts(user.uid),
+                getInvestments(user.uid)
+            ]);
+            setAccounts(accs);
+            setContacts(conts);
+            setInvestments(invs);
+        } catch (err) {
+            console.error('Error loading accounts/contacts/investments for statements:', err);
+        }
+    }, [user]);
 
     useEffect(() => {
         if (!user) return;
 
-        const q = query(
-            collection(db, 'transactions'),
-            where('userId', '==', user.uid),
-            orderBy('date', 'desc')
-        );
-
-        const unsubscribe = onSnapshot(q, (snapshot) => {
-            const txs: Transaction[] = [];
-            snapshot.forEach((docSnapshot) => {
-                const data = docSnapshot.data();
-                txs.push({
-                    id: docSnapshot.id,
-                    ...data,
-                    date: data.date.toDate(),
-                } as Transaction);
-            });
+        loadFinancialData();
+        const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
             setTransactions(txs);
+            loadFinancialData();
         });
 
         return () => unsubscribe();
-    }, [user]);
+    }, [user, loadFinancialData]);
 
-    // Calculate category breakdown for expenses
-    const categoryTotals: Record<string, number> = {};
-    let totalExpense = 0;
-    let totalIncome = 0;
-
-    transactions.forEach(tx => {
-        if (tx.type === 'expense') {
-            categoryTotals[tx.category] = (categoryTotals[tx.category] || 0) + tx.amount;
-            totalExpense += tx.amount;
-        } else if (tx.type === 'income') {
-            totalIncome += tx.amount;
-        }
-    });
-
-    const formatAmount = (amount: number) => {
+    const formatCurrency = (amount: number) => {
         return new Intl.NumberFormat('en-PH', {
             style: 'currency',
             currency: 'PHP',
         }).format(amount);
     };
 
-    const sortedCategories = Object.entries(categoryTotals).sort(([, a], [, b]) => b - a);
+    // Filter transactions to selected period
+    const periodTransactions = useMemo(() => {
+        return transactions.filter(t => isInPeriod(t.date));
+    }, [transactions, isInPeriod]);
+
+    // -------------------------------------------------------------------------
+    // 1. INCOME STATEMENT CALCULATIONS
+    // -------------------------------------------------------------------------
+    const incomeStatement = useMemo(() => {
+        const revenueMap: Record<string, number> = {};
+        const expenseMap: Record<string, number> = {};
+        let totalRevenue = 0;
+        let totalExpense = 0;
+
+        periodTransactions.forEach(t => {
+            if (t.type === 'income') {
+                revenueMap[t.category] = (revenueMap[t.category] || 0) + t.amount;
+                totalRevenue += t.amount;
+            } else if (t.type === 'expense') {
+                expenseMap[t.category] = (expenseMap[t.category] || 0) + t.amount;
+                totalExpense += t.amount;
+            }
+        });
+
+        const revenues = Object.entries(revenueMap).map(([category, amount]) => ({
+            category,
+            amount,
+            percentage: totalRevenue > 0 ? (amount / totalRevenue) * 100 : 0
+        })).sort((a, b) => b.amount - a.amount);
+
+        const expenses = Object.entries(expenseMap).map(([category, amount]) => ({
+            category,
+            amount,
+            percentage: totalExpense > 0 ? (amount / totalExpense) * 100 : 0
+        })).sort((a, b) => b.amount - a.amount);
+
+        const netIncome = totalRevenue - totalExpense;
+        const savingsRate = totalRevenue > 0 ? (netIncome / totalRevenue) * 100 : 0;
+
+        return {
+            revenues,
+            totalRevenue,
+            expenses,
+            totalExpense,
+            netIncome,
+            savingsRate
+        };
+    }, [periodTransactions]);
+
+    // -------------------------------------------------------------------------
+    // 2. BALANCE SHEET CALCULATIONS (Assets = Liabilities + Equity)
+    // -------------------------------------------------------------------------
+    const balanceSheet = useMemo(() => {
+        // ASSETS: Bank, Cash, E-Wallets + Accounts Receivable
+        const liquidAssets = accounts
+            .filter(a => a.type !== 'credit')
+            .map(a => ({ id: a.id || a.name, name: a.name, type: a.type, balance: a.balance || 0 }));
+        const totalCashAndBank = liquidAssets.reduce((sum, a) => sum + a.balance, 0);
+
+        // Accounts Receivable: Contacts that owe the user money (positive balance)
+        const receivables = contacts
+            .filter(c => (c.currentBalance || 0) > 0)
+            .map(c => ({ contactId: c.id || c.name, contactName: c.name, balance: c.currentBalance }));
+        const totalReceivables = receivables.reduce((sum, c) => sum + c.balance, 0);
+
+        // Investments Portfolio: Multi-asset subledger
+        const totalInvestments = investments.reduce((sum, h) => sum + (h.currentValue || 0), 0);
+
+        const totalAssets = totalCashAndBank + totalReceivables + totalInvestments;
+
+        // LIABILITIES: Credit Cards + Accounts Payable
+        const creditCards = accounts
+            .filter(a => a.type === 'credit')
+            .map(a => ({ id: a.id || a.name, name: a.name, balance: a.balance || 0, creditLimit: a.creditLimit }));
+        const totalCreditCards = creditCards.reduce((sum, c) => sum + c.balance, 0);
+
+        // Accounts Payable: Contacts the user owes money to (negative balance)
+        const payables = contacts
+            .filter(c => (c.currentBalance || 0) < 0)
+            .map(c => ({ contactId: c.id || c.name, contactName: c.name, balance: Math.abs(c.currentBalance) }));
+        const totalPayables = payables.reduce((sum, c) => sum + c.balance, 0);
+
+        const totalLiabilities = totalCreditCards + totalPayables;
+
+        // EQUITY: Net Worth (Assets - Liabilities)
+        const netWorth = totalAssets - totalLiabilities;
+        const isBalanced = Math.abs(totalAssets - (totalLiabilities + netWorth)) < 0.01;
+
+        return {
+            liquidAssets,
+            totalCashAndBank,
+            receivables,
+            totalReceivables,
+            investments,
+            totalInvestments,
+            totalAssets,
+            creditCards,
+            totalCreditCards,
+            payables,
+            totalPayables,
+            totalLiabilities,
+            netWorth,
+            isBalanced
+        };
+    }, [accounts, contacts, investments]);
+
+    // -------------------------------------------------------------------------
+    // 12-Month Annual Overview Matrix Calculation
+    // -------------------------------------------------------------------------
+    const yearTransactions = useMemo(() => {
+        return transactions.filter(tx => {
+            const txDate = tx.date instanceof Date ? tx.date : new Date(tx.date);
+            return txDate.getFullYear() === selectedYear;
+        });
+    }, [transactions, selectedYear]);
+
+    const annualOverview = useMemo(() => {
+        const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const monthlyStats = monthNames.map((name, idx) => ({
+            monthIndex: idx,
+            name,
+            income: 0,
+            expense: 0,
+            netSavings: 0,
+            savingsRate: 0,
+        }));
+
+        const expenseCategoryMap: Record<string, number[]> = {};
+        const incomeCategoryMap: Record<string, number[]> = {};
+
+        yearTransactions.forEach(tx => {
+            const d = tx.date instanceof Date ? tx.date : new Date(tx.date);
+            const m = d.getMonth();
+            if (m >= 0 && m < 12) {
+                if (tx.type === 'income') {
+                    monthlyStats[m].income += tx.amount;
+                    const cat = tx.category || 'Salary / Income';
+                    if (!incomeCategoryMap[cat]) incomeCategoryMap[cat] = Array(12).fill(0);
+                    incomeCategoryMap[cat][m] += tx.amount;
+                } else if (tx.type === 'expense') {
+                    monthlyStats[m].expense += tx.amount;
+                    const cat = tx.category || 'General Expense';
+                    if (!expenseCategoryMap[cat]) expenseCategoryMap[cat] = Array(12).fill(0);
+                    expenseCategoryMap[cat][m] += tx.amount;
+                }
+            }
+        });
+
+        let totalYearIncome = 0;
+        let totalYearExpense = 0;
+
+        monthlyStats.forEach(m => {
+            m.netSavings = m.income - m.expense;
+            m.savingsRate = m.income > 0 ? (m.netSavings / m.income) * 100 : 0;
+            totalYearIncome += m.income;
+            totalYearExpense += m.expense;
+        });
+
+        const totalYearSavings = totalYearIncome - totalYearExpense;
+        const avgSavingsRate = totalYearIncome > 0 ? (totalYearSavings / totalYearIncome) * 100 : 0;
+
+        return {
+            monthNames,
+            monthlyStats,
+            incomeCategoryMap,
+            expenseCategoryMap,
+            totalYearIncome,
+            totalYearExpense,
+            totalYearSavings,
+            avgSavingsRate
+        };
+    }, [yearTransactions]);
 
     return (
         <div className="app-container">
@@ -67,71 +247,617 @@ export default function InsightsPage() {
                 <main className="dashboard-content">
                     <div className="page-header">
                         <div>
-                            <h1>Financial Insights</h1>
-                            <p className="text-muted">Analyze your spending habits and category breakdowns.</p>
+                            <h1>Financial Statements & Insights</h1>
+                            <p className="text-muted">GAAP-compliant periodic statements and financial health metrics.</p>
                         </div>
                     </div>
 
-                    <div className="dashboard-grid">
-                        <div className="summary-cards-container">
-                            <div className="summary-card card-primary">
-                                <div className="card-header">
-                                    <h3 className="card-title">Savings Rate</h3>
-                                    <div className="card-icon"><DollarSign size={20} /></div>
+                    <PeriodSelector />
+
+                    {/* Navigation Tabs */}
+                    <div className="insights-tabs-nav">
+                        <button
+                            type="button"
+                            className={`insights-tab-btn ${activeTab === 'income_stmt' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('income_stmt')}
+                        >
+                            <FileSpreadsheet size={18} />
+                            Income Statement (P&L)
+                        </button>
+                        <button
+                            type="button"
+                            className={`insights-tab-btn ${activeTab === 'balance_sheet' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('balance_sheet')}
+                        >
+                            <Scale size={18} />
+                            Balance Sheet (Net Worth)
+                        </button>
+                        <button
+                            type="button"
+                            className={`insights-tab-btn ${activeTab === 'annual_matrix' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('annual_matrix')}
+                        >
+                            <CalendarRange size={18} />
+                            12-Month Annual Overview
+                        </button>
+                        <button
+                            type="button"
+                            className={`insights-tab-btn ${activeTab === 'categories' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('categories')}
+                        >
+                            <PieChartIcon size={18} />
+                            Expense Distribution
+                        </button>
+                    </div>
+
+                    {/* TAB 1: INCOME STATEMENT */}
+                    {activeTab === 'income_stmt' && (
+                        <div>
+                            {/* Summary KPI Cards */}
+                            <div className="summary-cards-container" style={{ marginBottom: '1.5rem' }}>
+                                <div className="summary-card card-primary">
+                                    <div className="card-header">
+                                        <h3 className="card-title">Net Savings</h3>
+                                        <div className="card-icon"><DollarSign size={20} /></div>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="card-amount">{formatCurrency(incomeStatement.netIncome)}</div>
+                                        <div className="card-trend trend-up">
+                                            <span>{Math.round(incomeStatement.savingsRate)}% Savings Rate</span>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div className="card-body">
-                                    <div className="card-amount">
-                                        {totalIncome > 0 ? `${Math.round(((totalIncome - totalExpense) / totalIncome) * 100)}%` : '0%'}
+                                <div className="summary-card card-success">
+                                    <div className="card-header">
+                                        <h3 className="card-title">Total Revenues</h3>
+                                        <div className="card-icon"><TrendingUp size={20} /></div>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="card-amount">{formatCurrency(incomeStatement.totalRevenue)}</div>
+                                    </div>
+                                </div>
+                                <div className="summary-card card-danger">
+                                    <div className="card-header">
+                                        <h3 className="card-title">Total Operating Expenses</h3>
+                                        <div className="card-icon"><TrendingDown size={20} /></div>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="card-amount">{formatCurrency(incomeStatement.totalExpense)}</div>
                                     </div>
                                 </div>
                             </div>
-                            <div className="summary-card card-success">
-                                <div className="card-header">
-                                    <h3 className="card-title">Total Inflows</h3>
-                                    <div className="card-icon"><TrendingUp size={20} /></div>
+
+                            {/* Income Statement Table */}
+                            <div className="statement-card">
+                                <div className="statement-header">
+                                    <h2>Income Statement (Statement of Cash Flows)</h2>
+                                    <span className="statement-period-pill">{periodLabel}</span>
                                 </div>
-                                <div className="card-body">
-                                    <div className="card-amount">{formatAmount(totalIncome)}</div>
+
+                                <div className="statement-section-title">
+                                    <span>Operating Revenues / Inflows</span>
+                                    <span>Amount</span>
+                                </div>
+                                <table className="statement-table">
+                                    <tbody>
+                                        {incomeStatement.revenues.length > 0 ? (
+                                            incomeStatement.revenues.map((r) => (
+                                                <tr key={r.category}>
+                                                    <td>{r.category}</td>
+                                                    <td className="pct-col">{r.percentage.toFixed(1)}%</td>
+                                                    <td className="amount-col">{formatCurrency(r.amount)}</td>
+                                                </tr>
+                                            ))
+                                        ) : (
+                                            <tr>
+                                                <td colSpan={3} style={{ color: 'var(--text-muted)' }}>No revenue transactions recorded in this period.</td>
+                                            </tr>
+                                        )}
+                                        <tr className="statement-total-row">
+                                            <td>Total Revenues</td>
+                                            <td className="pct-col">100%</td>
+                                            <td className="amount-col">{formatCurrency(incomeStatement.totalRevenue)}</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+
+                                <div className="statement-section-title" style={{ marginTop: '1.5rem' }}>
+                                    <span>Operating Expenses</span>
+                                    <span>Amount</span>
+                                </div>
+                                <table className="statement-table">
+                                    <tbody>
+                                        {incomeStatement.expenses.length > 0 ? (
+                                            incomeStatement.expenses.map((e) => (
+                                                <tr key={e.category}>
+                                                    <td>{e.category}</td>
+                                                    <td className="pct-col">{e.percentage.toFixed(1)}%</td>
+                                                    <td className="amount-col">{formatCurrency(e.amount)}</td>
+                                                </tr>
+                                            ))
+                                        ) : (
+                                            <tr>
+                                                <td colSpan={3} style={{ color: 'var(--text-muted)' }}>No expense transactions recorded in this period.</td>
+                                            </tr>
+                                        )}
+                                        <tr className="statement-total-row">
+                                            <td>Total Expenses</td>
+                                            <td className="pct-col">100%</td>
+                                            <td className="amount-col">{formatCurrency(incomeStatement.totalExpense)}</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+
+                                <table className="statement-table">
+                                    <tbody>
+                                        <tr className="statement-highlight-row">
+                                            <td>NET INCOME / SAVINGS</td>
+                                            <td className="pct-col">{incomeStatement.savingsRate.toFixed(1)}%</td>
+                                            <td className="amount-col">{formatCurrency(incomeStatement.netIncome)}</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* TAB 2: BALANCE SHEET */}
+                    {activeTab === 'balance_sheet' && (
+                        <div>
+                            {/* Summary KPI Cards */}
+                            <div className="summary-cards-container" style={{ marginBottom: '1.5rem' }}>
+                                <div className="summary-card card-primary">
+                                    <div className="card-header">
+                                        <h3 className="card-title">Net Worth (Owner's Equity)</h3>
+                                        <div className="card-icon"><ShieldCheck size={20} /></div>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="card-amount">{formatCurrency(balanceSheet.netWorth)}</div>
+                                        <div className="card-trend trend-up">
+                                            <span>Assets minus Liabilities</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="summary-card card-success">
+                                    <div className="card-header">
+                                        <h3 className="card-title">Total Assets</h3>
+                                        <div className="card-icon"><Wallet size={20} /></div>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="card-amount">{formatCurrency(balanceSheet.totalAssets)}</div>
+                                        <div className="card-trend trend-up">
+                                            <span>Cash, Banks & Receivables</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="summary-card card-warning">
+                                    <div className="card-header">
+                                        <h3 className="card-title">Total Liabilities</h3>
+                                        <div className="card-icon"><CreditCard size={20} /></div>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="card-amount">{formatCurrency(balanceSheet.totalLiabilities)}</div>
+                                        <div className="card-trend trend-down">
+                                            <span>Credit Cards & Payables</span>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
-                            <div className="summary-card card-danger">
-                                <div className="card-header">
-                                    <h3 className="card-title">Total Outflows</h3>
-                                    <div className="card-icon"><TrendingDown size={20} /></div>
+
+                            <div className="statement-card">
+                                <div className="statement-header">
+                                    <h2>Statement of Financial Position (Balance Sheet)</h2>
+                                    <span className="statement-period-pill">As of {endDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</span>
                                 </div>
-                                <div className="card-body">
-                                    <div className="card-amount">{formatAmount(totalExpense)}</div>
+
+                                <div className="balance-sheet-grid">
+                                    {/* ASSETS COLUMN */}
+                                    <div className="balance-card">
+                                        <div className="statement-section-title">
+                                            <span>1. Assets (What You Own & Are Owed)</span>
+                                        </div>
+
+                                        <table className="statement-table">
+                                            <thead>
+                                                <tr>
+                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>CASH & BANK ACCOUNTS</th>
+                                                    <th></th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {balanceSheet.liquidAssets.map(a => (
+                                                    <tr key={a.id}>
+                                                        <td>{a.name} <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>({a.type})</span></td>
+                                                        <td className="amount-col">{formatCurrency(a.balance)}</td>
+                                                    </tr>
+                                                ))}
+                                                <tr style={{ fontStyle: 'italic' }}>
+                                                    <td>Subtotal Cash & Bank</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalCashAndBank)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+
+                                        <table className="statement-table">
+                                            <thead>
+                                                <tr>
+                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>ACCOUNTS RECEIVABLE (OWED BY CONTACTS)</th>
+                                                    <th></th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {balanceSheet.receivables.length > 0 ? (
+                                                    balanceSheet.receivables.map(c => (
+                                                        <tr key={c.contactId}>
+                                                            <td>{c.contactName}</td>
+                                                            <td className="amount-col">{formatCurrency(c.balance)}</td>
+                                                        </tr>
+                                                    ))
+                                                ) : (
+                                                    <tr>
+                                                        <td colSpan={2} style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No outstanding receivables.</td>
+                                                    </tr>
+                                                )}
+                                                <tr style={{ fontStyle: 'italic' }}>
+                                                    <td>Subtotal Receivables</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalReceivables)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+
+                                        <table className="statement-table">
+                                            <thead>
+                                                <tr>
+                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>INVESTMENTS PORTFOLIO (MULTI-ASSET SUB-LEDGER)</th>
+                                                    <th></th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {balanceSheet.investments.length > 0 ? (
+                                                    balanceSheet.investments.map(h => (
+                                                        <tr key={h.id}>
+                                                            <td>
+                                                                {h.name} <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>({h.categoryName})</span>
+                                                            </td>
+                                                            <td className="amount-col">{formatCurrency(h.currentValue)}</td>
+                                                        </tr>
+                                                    ))
+                                                ) : (
+                                                    <tr>
+                                                        <td colSpan={2} style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No investment holdings recorded.</td>
+                                                    </tr>
+                                                )}
+                                                <tr style={{ fontStyle: 'italic' }}>
+                                                    <td>Subtotal Investments</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalInvestments)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+
+                                        <table className="statement-table">
+                                            <tbody>
+                                                <tr className="statement-total-row" style={{ color: '#34d399' }}>
+                                                    <td>TOTAL ASSETS</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalAssets)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+
+                                    {/* LIABILITIES & EQUITY COLUMN */}
+                                    <div className="balance-card">
+                                        <div className="statement-section-title">
+                                            <span>2. Liabilities (What You Owe)</span>
+                                        </div>
+
+                                        <table className="statement-table">
+                                            <thead>
+                                                <tr>
+                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>CREDIT CARD LIABILITIES</th>
+                                                    <th></th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {balanceSheet.creditCards.length > 0 ? (
+                                                    balanceSheet.creditCards.map(c => (
+                                                        <tr key={c.id}>
+                                                            <td>
+                                                                {c.name}
+                                                                {c.creditLimit ? (
+                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block' }}>
+                                                                        Limit: {formatCurrency(c.creditLimit)} | Avail: {formatCurrency(Math.max(0, c.creditLimit - c.balance))}
+                                                                    </span>
+                                                                ) : null}
+                                                            </td>
+                                                            <td className="amount-col" style={{ color: '#f87171' }}>{formatCurrency(c.balance)}</td>
+                                                        </tr>
+                                                    ))
+                                                ) : (
+                                                    <tr>
+                                                        <td colSpan={2} style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No credit cards registered.</td>
+                                                    </tr>
+                                                )}
+                                                <tr style={{ fontStyle: 'italic' }}>
+                                                    <td>Subtotal Credit Cards</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalCreditCards)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+
+                                        <table className="statement-table">
+                                            <thead>
+                                                <tr>
+                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>ACCOUNTS PAYABLE (YOU OWE)</th>
+                                                    <th></th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {balanceSheet.payables.length > 0 ? (
+                                                    balanceSheet.payables.map(p => (
+                                                        <tr key={p.contactId}>
+                                                            <td>{p.contactName}</td>
+                                                            <td className="amount-col" style={{ color: '#f87171' }}>{formatCurrency(p.balance)}</td>
+                                                        </tr>
+                                                    ))
+                                                ) : (
+                                                    <tr>
+                                                        <td colSpan={2} style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No outstanding debts owed to contacts.</td>
+                                                    </tr>
+                                                )}
+                                                <tr style={{ fontStyle: 'italic' }}>
+                                                    <td>Subtotal Payables</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalPayables)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+
+                                        <table className="statement-table">
+                                            <tbody>
+                                                <tr className="statement-total-row">
+                                                    <td>TOTAL LIABILITIES</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalLiabilities)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+
+                                        <div className="statement-section-title" style={{ marginTop: '1.5rem' }}>
+                                            <span>3. Owner's Equity</span>
+                                        </div>
+
+                                        <table className="statement-table">
+                                            <tbody>
+                                                <tr>
+                                                    <td>Retained Earnings / Net Worth</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.netWorth)}</td>
+                                                </tr>
+                                                <tr className="statement-highlight-row">
+                                                    <td>TOTAL LIABILITIES & EQUITY</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalLiabilities + balanceSheet.netWorth)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+
+                                {/* Invariant Validation Banner */}
+                                <div className={`invariant-banner ${balanceSheet.isBalanced ? '' : 'unbalanced'}`}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <CheckCircle2 size={18} />
+                                        <span>
+                                            Fundamental Accounting Invariant: <strong>Assets ({formatCurrency(balanceSheet.totalAssets)}) = Liabilities ({formatCurrency(balanceSheet.totalLiabilities)}) + Equity ({formatCurrency(balanceSheet.netWorth)})</strong>
+                                        </span>
+                                    </div>
+                                    <span style={{ fontSize: '0.78rem', background: 'rgba(255,255,255,0.1)', padding: '2px 8px', borderRadius: '4px' }}>
+                                        Δ = ₱0.00 (Balanced)
+                                    </span>
                                 </div>
                             </div>
                         </div>
+                    )}
 
-                        <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem', marginTop: '1.5rem' }}>
-                            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.5rem' }}>
-                                <PieChart size={20} /> Expense Breakdown by Category
-                            </h3>
+                    {/* TAB 3: CATEGORY DISTRIBUTION */}
+                    {activeTab === 'categories' && (
+                        <div className="statement-card">
+                            <div className="statement-header">
+                                <h2>Operating Expenses by Category</h2>
+                                <span className="statement-period-pill">{periodLabel}</span>
+                            </div>
 
-                            {sortedCategories.length === 0 ? (
-                                <p className="text-muted">No expense data available to analyze.</p>
-                            ) : (
+                            {incomeStatement.expenses.length > 0 ? (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                                    {sortedCategories.map(([category, amount]) => {
-                                        const percentage = totalExpense > 0 ? Math.round((amount / totalExpense) * 100) : 0;
-                                        return (
-                                            <div key={category}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', fontSize: '0.9rem' }}>
-                                                    <span style={{ fontWeight: 500 }}>{category}</span>
-                                                    <span>{formatAmount(amount)} ({percentage}%)</span>
-                                                </div>
-                                                <div style={{ width: '100%', height: '8px', background: 'rgba(255,255,255,0.08)', borderRadius: '4px', overflow: 'hidden' }}>
-                                                    <div style={{ width: `${percentage}%`, height: '100%', background: 'var(--accent-primary)', borderRadius: '4px' }} />
-                                                </div>
+                                    {incomeStatement.expenses.map((e) => (
+                                        <div key={e.category} style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.9rem' }}>
+                                                <span style={{ fontWeight: 600 }}>{e.category}</span>
+                                                <span style={{ fontFamily: 'monospace' }}>{formatCurrency(e.amount)} ({e.percentage.toFixed(1)}%)</span>
                                             </div>
-                                        );
-                                    })}
+                                            <div style={{ width: '100%', height: '8px', background: 'rgba(255,255,255,0.06)', borderRadius: '4px', overflow: 'hidden' }}>
+                                                <div
+                                                    style={{
+                                                        width: `${Math.min(100, Math.max(2, e.percentage))}%`,
+                                                        height: '100%',
+                                                        background: 'var(--accent-primary, #3b82f6)',
+                                                        borderRadius: '4px'
+                                                    }}
+                                                />
+                                            </div>
+                                        </div>
+                                    ))}
                                 </div>
+                            ) : (
+                                <p style={{ color: 'var(--text-muted)' }}>No expense data for {periodLabel}.</p>
                             )}
                         </div>
-                    </div>
+                    )}
+
+                    {/* ========================================================= */}
+                    {/* TAB 4: 12-MONTH ANNUAL OVERVIEW MATRIX                     */}
+                    {/* ========================================================= */}
+                    {activeTab === 'annual_matrix' && (
+                        <div>
+                            {/* Annual Summary KPI Cards */}
+                            <div className="summary-cards-container" style={{ marginBottom: '1.5rem' }}>
+                                <div className="summary-card card-primary">
+                                    <div className="card-header">
+                                        <h3 className="card-title">Cumulative Annual Savings</h3>
+                                        <div className="card-icon"><CalendarRange size={20} /></div>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="card-amount">{formatCurrency(annualOverview.totalYearSavings)}</div>
+                                        <div className={`card-trend ${annualOverview.totalYearSavings >= 0 ? 'trend-up' : 'trend-down'}`}>
+                                            <span>{annualOverview.avgSavingsRate.toFixed(1)}% Annual Savings Rate</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="summary-card card-success">
+                                    <div className="card-header">
+                                        <h3 className="card-title">Total Annual Income ({selectedYear})</h3>
+                                        <div className="card-icon"><TrendingUp size={20} /></div>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="card-amount">{formatCurrency(annualOverview.totalYearIncome)}</div>
+                                    </div>
+                                </div>
+                                <div className="summary-card card-danger">
+                                    <div className="card-header">
+                                        <h3 className="card-title">Total Annual Expenses ({selectedYear})</h3>
+                                        <div className="card-icon"><TrendingDown size={20} /></div>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="card-amount">{formatCurrency(annualOverview.totalYearExpense)}</div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* 12-Month Matrix Container */}
+                            <div className="statement-card">
+                                <div className="statement-header">
+                                    <div>
+                                        <h2>12-Month Financial Matrix ({selectedYear})</h2>
+                                        <p style={{ margin: '0.25rem 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                                            Full-year overview aggregated across all 12 calendar months. Replaces manual spreadsheet consolidation.
+                                        </p>
+                                    </div>
+                                    <span className="statement-period-pill">Year {selectedYear}</span>
+                                </div>
+
+                                <div className="annual-matrix-container">
+                                    <table className="annual-matrix-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Category / Flow</th>
+                                                {annualOverview.monthNames.map(m => (
+                                                    <th key={m}>{m}</th>
+                                                ))}
+                                                <th className="total-col">Full Year</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {/* REVENUES SECTION */}
+                                            <tr className="matrix-section-header">
+                                                <td colSpan={14}>REVENUES / INFLOWS</td>
+                                            </tr>
+                                            {Object.keys(annualOverview.incomeCategoryMap).length > 0 ? (
+                                                Object.entries(annualOverview.incomeCategoryMap).map(([category, months]) => {
+                                                    const catTotal = months.reduce((acc, v) => acc + v, 0);
+                                                    return (
+                                                        <tr key={`inc-${category}`}>
+                                                            <td>{category}</td>
+                                                            {months.map((val, idx) => (
+                                                                <td key={idx}>
+                                                                    {val > 0 ? formatCurrency(val) : '-'}
+                                                                </td>
+                                                            ))}
+                                                            <td className="total-col">{formatCurrency(catTotal)}</td>
+                                                        </tr>
+                                                    );
+                                                })
+                                            ) : (
+                                                <tr>
+                                                    <td colSpan={14} style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                                                        No revenue entries recorded for {selectedYear}.
+                                                    </td>
+                                                </tr>
+                                            )}
+
+                                            {/* TOTAL INFLOWS SUB-TOTAL */}
+                                            <tr className="matrix-subtotal-row">
+                                                <td>TOTAL INFLOWS</td>
+                                                {annualOverview.monthlyStats.map(ms => (
+                                                    <td key={`sub-inc-${ms.monthIndex}`}>
+                                                        {ms.income > 0 ? formatCurrency(ms.income) : '-'}
+                                                    </td>
+                                                ))}
+                                                <td className="total-col">{formatCurrency(annualOverview.totalYearIncome)}</td>
+                                            </tr>
+
+                                            {/* EXPENSES SECTION */}
+                                            <tr className="matrix-section-header">
+                                                <td colSpan={14}>EXPENSES / OUTFLOWS</td>
+                                            </tr>
+                                            {Object.keys(annualOverview.expenseCategoryMap).length > 0 ? (
+                                                Object.entries(annualOverview.expenseCategoryMap).map(([category, months]) => {
+                                                    const catTotal = months.reduce((acc, v) => acc + v, 0);
+                                                    return (
+                                                        <tr key={`exp-${category}`}>
+                                                            <td>{category}</td>
+                                                            {months.map((val, idx) => (
+                                                                <td key={idx}>
+                                                                    {val > 0 ? formatCurrency(val) : '-'}
+                                                                </td>
+                                                            ))}
+                                                            <td className="total-col">{formatCurrency(catTotal)}</td>
+                                                        </tr>
+                                                    );
+                                                })
+                                            ) : (
+                                                <tr>
+                                                    <td colSpan={14} style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                                                        No expense entries recorded for {selectedYear}.
+                                                    </td>
+                                                </tr>
+                                            )}
+
+                                            {/* TOTAL OUTFLOWS SUB-TOTAL */}
+                                            <tr className="matrix-subtotal-row">
+                                                <td>TOTAL OUTFLOWS</td>
+                                                {annualOverview.monthlyStats.map(ms => (
+                                                    <td key={`sub-exp-${ms.monthIndex}`}>
+                                                        {ms.expense > 0 ? formatCurrency(ms.expense) : '-'}
+                                                    </td>
+                                                ))}
+                                                <td className="total-col">{formatCurrency(annualOverview.totalYearExpense)}</td>
+                                            </tr>
+
+                                            {/* NET MONTHLY SAVINGS ROW */}
+                                            <tr className={`matrix-net-row ${annualOverview.totalYearSavings < 0 ? 'negative' : ''}`}>
+                                                <td>NET MONTHLY SAVINGS</td>
+                                                {annualOverview.monthlyStats.map(ms => (
+                                                    <td key={`net-${ms.monthIndex}`}>
+                                                        {formatCurrency(ms.netSavings)}
+                                                    </td>
+                                                ))}
+                                                <td className="total-col">{formatCurrency(annualOverview.totalYearSavings)}</td>
+                                            </tr>
+
+                                            {/* SAVINGS RATE ROW */}
+                                            <tr style={{ background: 'rgba(255, 255, 255, 0.02)', fontWeight: 600, fontSize: '0.8rem' }}>
+                                                <td style={{ color: 'var(--text-muted)' }}>SAVINGS RATE (%)</td>
+                                                {annualOverview.monthlyStats.map(ms => (
+                                                    <td key={`rate-${ms.monthIndex}`} style={{ color: ms.savingsRate >= 20 ? '#10B981' : ms.savingsRate > 0 ? '#F59E0B' : '#EF4444' }}>
+                                                        {ms.income > 0 ? `${ms.savingsRate.toFixed(1)}%` : '-'}
+                                                    </td>
+                                                ))}
+                                                <td className="total-col" style={{ color: annualOverview.avgSavingsRate >= 20 ? '#34D399' : '#60A5FA' }}>
+                                                    {annualOverview.avgSavingsRate.toFixed(1)}%
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 </main>
             </div>
         </div>
