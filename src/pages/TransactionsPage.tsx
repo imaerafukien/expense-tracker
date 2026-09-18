@@ -7,12 +7,14 @@ import RecentTransactions from '../components/RecentTransactions';
 import AddTransactionModal from '../components/AddTransactionModal';
 import ReceiptScannerModal from '../components/ReceiptScannerModal';
 import { Plus, Search, Filter, Sparkles } from 'lucide-react';
-import { collection, query, where, orderBy, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase/config';
+import { usePeriod } from '../context/PeriodContext';
+import PeriodSelector from '../components/PeriodSelector';
+import { subscribeToTransactions } from '../firebase/db';
 import type { Transaction } from '../firebase/db';
 
 export default function TransactionsPage() {
     const { user } = useAuth();
+    const { isInPeriod } = usePeriod();
     const [searchParams] = useSearchParams();
     const urlQuery = searchParams.get('q') || '';
 
@@ -26,37 +28,21 @@ export default function TransactionsPage() {
 
     useEffect(() => {
         if (!user) return;
-
-        const q = query(
-            collection(db, 'transactions'),
-            where('userId', '==', user.uid),
-            orderBy('date', 'desc')
-        );
-
-        const unsubscribe = onSnapshot(q, (snapshot) => {
-            const txs: Transaction[] = [];
-            snapshot.forEach((docSnapshot) => {
-                const data = docSnapshot.data();
-                txs.push({
-                    id: docSnapshot.id,
-                    ...data,
-                    date: data.date.toDate(),
-                } as Transaction);
-            });
+        const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
             setTransactions(txs);
         });
-
         return () => unsubscribe();
     }, [user]);
 
     const filteredTransactions = transactions.filter((tx) => {
+        const matchesPeriod = isInPeriod(tx.date);
         const matchesType = selectedType === 'all' || tx.type === selectedType;
         const matchesSearch =
             (tx.category?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
             (tx.merchant?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
             (tx.note?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
             (tx.account?.toLowerCase() || '').includes(searchTerm.toLowerCase());
-        return matchesType && matchesSearch;
+        return matchesPeriod && matchesType && matchesSearch;
     });
 
     const handleEdit = (tx: Transaction) => {
@@ -93,6 +79,8 @@ export default function TransactionsPage() {
                         </div>
                     </div>
 
+                    <PeriodSelector />
+
                     <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
                         <div style={{ position: 'relative', flex: 1, minWidth: '220px' }}>
                             <Search size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
@@ -101,7 +89,7 @@ export default function TransactionsPage() {
                                 placeholder="Search by merchant, category, account, or note..."
                                 value={searchTerm}
                                 onChange={(e) => setUserSearchTerm(e.target.value)}
-                                style={{ paddingLeft: '2.5rem' }}
+                                style={{ width: '100%', paddingLeft: '2.5rem' }}
                             />
                         </div>
 

@@ -35,6 +35,7 @@ export default function SettingsPage() {
     const [newAccountName, setNewAccountName] = useState('');
     const [newAccountType, setNewAccountType] = useState<'bank' | 'wallet' | 'cash' | 'credit'>('bank');
     const [newAccountBalance, setNewAccountBalance] = useState('');
+    const [newCreditLimit, setNewCreditLimit] = useState('');
 
     // Editing account state
     const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
@@ -87,17 +88,20 @@ export default function SettingsPage() {
         if (!user || !newAccountName.trim()) return;
 
         const initialBalance = parseFloat(newAccountBalance) || 0;
+        const creditLimit = newAccountType === 'credit' && newCreditLimit ? parseFloat(newCreditLimit) : undefined;
 
         await addAccount({
             userId: user.uid,
             name: newAccountName.trim(),
             type: newAccountType,
             balance: initialBalance,
-            color: '#3B82F6'
+            creditLimit,
+            color: newAccountType === 'credit' ? '#EF4444' : '#3B82F6'
         });
 
         setNewAccountName('');
         setNewAccountBalance('');
+        setNewCreditLimit('');
         await loadData();
     };
 
@@ -173,7 +177,7 @@ export default function SettingsPage() {
                         </div>
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '1.5rem' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(440px, 1fr))', gap: '1.5rem' }}>
                         {/* Profile Info */}
                         <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem' }}>
                             <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
@@ -192,19 +196,19 @@ export default function SettingsPage() {
                             </h3>
 
                             <form onSubmit={handleAddAccount} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1.25rem' }}>
-                                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                                     <input
                                         type="text"
                                         placeholder="Account name (e.g. UnionBank)"
                                         value={newAccountName}
                                         onChange={(e) => setNewAccountName(e.target.value)}
                                         required
-                                        style={{ flex: 2 }}
+                                        style={{ flex: '2 1 180px' }}
                                     />
                                     <select
                                         value={newAccountType}
                                         onChange={(e) => setNewAccountType(e.target.value as Account['type'])}
-                                        style={{ flex: 1 }}
+                                        style={{ flex: '1 1 110px' }}
                                     >
                                         <option value="bank">Bank</option>
                                         <option value="wallet">Wallet</option>
@@ -216,15 +220,31 @@ export default function SettingsPage() {
                                     <input
                                         type="number"
                                         step="0.01"
-                                        placeholder="Opening Balance (₱)"
+                                        placeholder={newAccountType === 'credit' ? "Current Debt Owed (₱)" : "Opening Balance (₱)"}
                                         value={newAccountBalance}
                                         onChange={(e) => setNewAccountBalance(e.target.value)}
-                                        style={{ flex: 2 }}
+                                        style={{ flex: 1 }}
                                     />
-                                    <button type="submit" className="btn-primary" style={{ flex: 1, padding: '0.5rem 1rem' }}>
+                                    {newAccountType === 'credit' ? (
+                                        <input
+                                            type="number"
+                                            step="1000"
+                                            placeholder="Credit Limit (₱)"
+                                            value={newCreditLimit}
+                                            onChange={(e) => setNewCreditLimit(e.target.value)}
+                                            style={{ flex: 1 }}
+                                        />
+                                    ) : (
+                                        <button type="submit" className="btn-primary" style={{ flex: 1, whiteSpace: 'nowrap', padding: '0.5rem 1rem' }}>
+                                            <Plus size={16} /> Add Account
+                                        </button>
+                                    )}
+                                </div>
+                                {newAccountType === 'credit' && (
+                                    <button type="submit" className="btn-primary flex-center" style={{ width: '100%', padding: '0.5rem 1rem' }}>
                                         <Plus size={16} /> Add Account
                                     </button>
-                                </div>
+                                )}
                             </form>
 
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '250px', overflowY: 'auto' }}>
@@ -258,9 +278,16 @@ export default function SettingsPage() {
                                             <>
                                                 <div>
                                                     <span style={{ fontWeight: 500 }}>{acc.name}</span>
-                                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                                        {acc.type.toUpperCase()} • ₱{(acc.balance || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
-                                                    </div>
+                                                    {acc.type === 'credit' ? (
+                                                        <div style={{ fontSize: '0.75rem', color: '#f87171' }}>
+                                                            CREDIT CARD LIABILITY • ₱{(acc.balance || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })} Owed
+                                                            {acc.creditLimit ? ` • Limit: ₱${acc.creditLimit.toLocaleString('en-PH')}` : ''}
+                                                        </div>
+                                                    ) : (
+                                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                                            {acc.type.toUpperCase()} • ₱{(acc.balance || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                                                        </div>
+                                                    )}
                                                 </div>
                                                 <div style={{ display: 'flex', gap: '0.25rem' }}>
                                                     <button
@@ -301,17 +328,17 @@ export default function SettingsPage() {
                                     value={newCategoryName}
                                     onChange={(e) => setNewCategoryName(e.target.value)}
                                     required
-                                    style={{ flex: 2 }}
+                                    style={{ flex: '2 1 140px' }}
                                 />
                                 <select
                                     value={newCategoryType}
                                     onChange={(e) => setNewCategoryType(e.target.value as Category['type'])}
-                                    style={{ flex: 1 }}
+                                    style={{ flex: '1 1 100px' }}
                                 >
                                     <option value="expense">Expense</option>
                                     <option value="income">Income</option>
                                 </select>
-                                <button type="submit" className="btn-primary" style={{ padding: '0.5rem 1rem' }}>
+                                <button type="submit" className="btn-primary" style={{ padding: '0.5rem 1rem', flexShrink: 0 }}>
                                     <Plus size={16} />
                                 </button>
                             </form>

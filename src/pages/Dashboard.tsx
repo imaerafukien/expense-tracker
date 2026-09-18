@@ -1,68 +1,77 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { usePeriod } from '../context/PeriodContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
+import PeriodSelector from '../components/PeriodSelector';
 import SummaryCard from '../components/SummaryCard';
 import BalanceChart from '../components/BalanceChart';
 import RecentTransactions from '../components/RecentTransactions';
 import AddTransactionModal from '../components/AddTransactionModal';
 import ReceiptScannerModal from '../components/ReceiptScannerModal';
-import { Wallet, TrendingUp, TrendingDown, Plus, Sparkles } from 'lucide-react';
-import { collection, query, where, orderBy, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase/config';
-import type { Transaction } from '../firebase/db';
+import { Wallet, TrendingUp, TrendingDown, CreditCard, Plus, Sparkles } from 'lucide-react';
+import { getAccounts, subscribeToTransactions } from '../firebase/db';
+import type { Transaction, Account } from '../firebase/db';
 
 export default function Dashboard() {
     const { user } = useAuth();
+    const { isInPeriod, periodLabel, selectedMonth } = usePeriod();
     const navigate = useNavigate();
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
     const [transactions, setTransactions] = useState<Transaction[]>([]);
+    const [accounts, setAccounts] = useState<Account[]>([]);
 
-    // Derived state
-    const [totalIncome, setTotalIncome] = useState(0);
-    const [totalExpenses, setTotalExpenses] = useState(0);
+    const loadAccounts = useCallback(async () => {
+        if (!user) return;
+        try {
+            const accs = await getAccounts(user.uid);
+            setAccounts(accs);
+        } catch (e) {
+            console.error('Error fetching accounts:', e);
+        }
+    }, [user]);
 
     useEffect(() => {
         if (!user) return;
 
-        const q = query(
-            collection(db, 'transactions'),
-            where('userId', '==', user.uid),
-            orderBy('date', 'desc')
-        );
-
-        const unsubscribe = onSnapshot(q, (snapshot) => {
-            const txs: Transaction[] = [];
-            let income = 0;
-            let expense = 0;
-
-            snapshot.forEach((docSnapshot) => {
-                const data = docSnapshot.data();
-                const tx = {
-                    id: docSnapshot.id,
-                    ...data,
-                    date: data.date.toDate(),
-                } as Transaction;
-
-                txs.push(tx);
-                if (tx.type === 'income') income += tx.amount;
-                if (tx.type === 'expense') expense += tx.amount;
-            });
-
+        loadAccounts();
+        const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
             setTransactions(txs);
-            setTotalIncome(income);
-            setTotalExpenses(expense);
-        }, (error) => {
-            console.error("Error fetching transactions loop: ", error);
+            loadAccounts();
         });
 
         return () => unsubscribe();
-    }, [user]);
+    }, [user, loadAccounts]);
 
-    const runningBalance = totalIncome - totalExpenses;
+    // Period filtered transactions
+    const periodTransactions = useMemo(() => {
+        return transactions.filter(tx => isInPeriod(tx.date));
+    }, [transactions, isInPeriod]);
+
+    // Period metrics
+    const { periodIncome, periodExpenses, periodNetSavings } = useMemo(() => {
+        let income = 0;
+        let expense = 0;
+        periodTransactions.forEach(tx => {
+            if (tx.type === 'income') income += tx.amount;
+            if (tx.type === 'expense') expense += tx.amount;
+        });
+        return {
+            periodIncome: income,
+            periodExpenses: expense,
+            periodNetSavings: income - expense,
+        };
+    }, [periodTransactions]);
+
+    // Credit Card Liabilities total (GAAP Liability)
+    const creditCardDebt = useMemo(() => {
+        return accounts
+            .filter(a => a.type === 'credit')
+            .reduce((sum, a) => sum + Math.abs(a.balance || 0), 0);
+    }, [accounts]);
 
     const handleOpenCreate = () => {
         setEditingTransaction(null);
@@ -77,6 +86,7 @@ export default function Dashboard() {
     const handleCloseModal = () => {
         setIsAddModalOpen(false);
         setEditingTransaction(null);
+        loadAccounts();
     };
 
     return (
@@ -108,25 +118,33 @@ export default function Dashboard() {
                         </div>
                     </div>
 
+                    <PeriodSelector />
+
                     <div className="dashboard-grid">
                         <div className="summary-cards-container">
                             <SummaryCard
-                                title="Net Balance"
-                                amount={runningBalance}
+                                title={selectedMonth ? `${periodLabel} Savings` : "Net Cash Flow"}
+                                amount={periodNetSavings}
                                 icon={<Wallet size={20} />}
-                                color="primary"
+                                color={periodNetSavings >= 0 ? "primary" : "danger"}
                             />
                             <SummaryCard
-                                title="Total Income"
-                                amount={totalIncome}
+                                title={selectedMonth ? `${periodLabel} Income` : "Total Income"}
+                                amount={periodIncome}
                                 icon={<TrendingUp size={20} />}
                                 color="success"
                             />
                             <SummaryCard
-                                title="Total Expenses"
-                                amount={totalExpenses}
+                                title={selectedMonth ? `${periodLabel} Expenses` : "Total Expenses"}
+                                amount={periodExpenses}
                                 icon={<TrendingDown size={20} />}
                                 color="danger"
+                            />
+                            <SummaryCard
+                                title="Credit Card Debt"
+                                amount={creditCardDebt}
+                                icon={<CreditCard size={20} />}
+                                color="warning"
                             />
                         </div>
 
@@ -136,7 +154,7 @@ export default function Dashboard() {
                             </div>
                             <div className="main-transactions">
                                 <RecentTransactions
-                                    transactions={transactions.slice(0, 5)}
+                                    transactions={periodTransactions.slice(0, 5)}
                                     onEditTransaction={handleEditTransaction}
                                     onViewAll={() => navigate('/transactions')}
                                 />
@@ -152,8 +170,13 @@ export default function Dashboard() {
             />
             <ReceiptScannerModal
                 isOpen={isReceiptModalOpen}
-                onClose={() => setIsReceiptModalOpen(false)}
-                onTransactionAdded={() => {}}
+                onClose={() => {
+                    setIsReceiptModalOpen(false);
+                    loadAccounts();
+                }}
+                onTransactionAdded={() => {
+                    loadAccounts();
+                }}
             />
         </div>
     );
