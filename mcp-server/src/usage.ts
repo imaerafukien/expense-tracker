@@ -1,5 +1,5 @@
 import { adminDb } from './firebase.js';
-import { Timestamp } from 'firebase-admin/firestore';
+import { Timestamp, FieldValue } from 'firebase-admin/firestore';
 
 // -----------------------------------------------------------------------------
 // CONFIGURATION FLAGS & THRESHOLDS
@@ -118,7 +118,10 @@ export async function recordUsage(
     const existingSummary = summaryDoc.data() as UsageSummary | undefined;
 
     if (!existingSummary || existingSummary.weekKey !== weekKey) {
-        // New week — reset counters
+        // New week — reset counters. Use set() to overwrite stale week data.
+        // If two requests race here, the second set() wins, but since both are
+        // starting from the same base values (1 or 0), data loss is at most
+        // one increment — acceptable for a week-boundary edge case.
         const freshSummary: UsageSummary = {
             weekKey,
             totalTokensThisWeek: totalTokens,
@@ -128,15 +131,17 @@ export async function recordUsage(
         };
         await summaryRef.set(freshSummary);
     } else {
-        // Same week — increment counters
+        // Same week — use FieldValue.increment() for truly atomic counter updates.
+        // Unlike the old read-modify-write, this tells Firestore to perform the
+        // addition server-side, so concurrent requests never clobber each other.
         const updates: Record<string, unknown> = {
-            totalTokensThisWeek: existingSummary.totalTokensThisWeek + totalTokens,
+            totalTokensThisWeek: FieldValue.increment(totalTokens),
             lastUpdated: Timestamp.now()
         };
         if (action === 'agent_chat') {
-            updates.agentCallsThisWeek = existingSummary.agentCallsThisWeek + 1;
+            updates.agentCallsThisWeek = FieldValue.increment(1);
         } else if (action === 'receipt_scan') {
-            updates.receiptScansThisWeek = existingSummary.receiptScansThisWeek + 1;
+            updates.receiptScansThisWeek = FieldValue.increment(1);
         }
         await summaryRef.update(updates);
     }

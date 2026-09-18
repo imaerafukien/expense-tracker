@@ -119,6 +119,47 @@ export async function handleGetAccounts(userId: string): Promise<AccountDoc[]> {
     }));
 }
 
+/**
+ * Calculates the correct balance delta for an account based on its type.
+ *
+ * This mirrors the frontend's calculateAccountBalanceDelta in src/firebase/db.ts.
+ * The key insight: credit card accounts are LIABILITIES, not assets.
+ * - Expense on credit card → increases debt (+amount)
+ * - Income/refund on credit card → decreases debt (-amount)
+ * - Transfer TO credit card → pays down debt (-amount)
+ * - Transfer FROM credit card → cash advance, increases debt (+amount)
+ *
+ * For asset accounts (bank, wallet, cash), the logic is the intuitive opposite:
+ * - Income → increases balance (+amount)
+ * - Expense → decreases balance (-amount)
+ */
+function calculateAccountBalanceDelta(
+    accountType: string | undefined,
+    transactionType: 'income' | 'expense' | 'transfer',
+    amount: number,
+    isDestination: boolean = false
+): number {
+    const isCreditCard = accountType === 'credit';
+
+    if (transactionType === 'transfer') {
+        if (isDestination) {
+            return isCreditCard ? -amount : amount;
+        } else {
+            return isCreditCard ? amount : -amount;
+        }
+    }
+
+    if (transactionType === 'income') {
+        return isCreditCard ? -amount : amount;
+    }
+
+    if (transactionType === 'expense') {
+        return isCreditCard ? amount : -amount;
+    }
+
+    return 0;
+}
+
 export async function handleAddTransaction(userId: string, args: z.infer<typeof AddTransactionSchema>) {
     const dateStr = args.date.includes('T') ? args.date : `${args.date}T12:00:00`;
     const parsedDate = new Date(dateStr);
@@ -145,45 +186,77 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
     if (args.receiptUrl) payload.receiptUrl = args.receiptUrl;
     if (args.itemizedBreakdown) payload.itemizedBreakdown = args.itemizedBreakdown;
 
-    const docRef = await adminDb.collection('transactions').add(payload);
-
-    // Atomically adjust account balances
-    try {
+    // Use a Firestore transaction to atomically create the transaction document
+    // AND update account balances. This prevents orphaned transactions or
+    // desynchronized balances if any single write fails.
+    const result = await adminDb.runTransaction(async (txn) => {
         const accountsRef = adminDb.collection('users').doc(userId).collection('accounts');
-        let targetAccountId = args.accountId;
-        if (!targetAccountId && args.account) {
-            const accSnap = await accountsRef.where('name', '==', args.account).limit(1).get();
+
+        // --- Resolve source account ---
+        let sourceAccountId = args.accountId;
+        let sourceAccountType: string | undefined;
+        if (!sourceAccountId && args.account) {
+            const accSnap = await txn.get(accountsRef.where('name', '==', args.account).limit(1));
             if (!accSnap.empty) {
-                targetAccountId = accSnap.docs[0].id;
+                sourceAccountId = accSnap.docs[0].id;
+                sourceAccountType = (accSnap.docs[0].data() as AccountDoc).type;
+            }
+        } else if (sourceAccountId) {
+            const accDoc = await txn.get(accountsRef.doc(sourceAccountId));
+            if (accDoc.exists) {
+                sourceAccountType = (accDoc.data() as AccountDoc).type;
             }
         }
 
-        if (targetAccountId) {
-            const delta = args.type === 'income' ? args.amount : -args.amount;
-            await accountsRef.doc(targetAccountId).update({ balance: FieldValue.increment(delta) });
-        }
-
-        // Handle transfer destination account
+        // --- Resolve destination account (for transfers) ---
+        let destAccountId: string | undefined;
+        let destAccountType: string | undefined;
         if (args.type === 'transfer') {
-            let destAccountId = args.toAccountId;
+            destAccountId = args.toAccountId;
             if (!destAccountId && args.toAccount) {
-                const destSnap = await accountsRef.where('name', '==', args.toAccount).limit(1).get();
+                const destSnap = await txn.get(accountsRef.where('name', '==', args.toAccount).limit(1));
                 if (!destSnap.empty) {
                     destAccountId = destSnap.docs[0].id;
+                    destAccountType = (destSnap.docs[0].data() as AccountDoc).type;
+                }
+            } else if (destAccountId) {
+                const destDoc = await txn.get(accountsRef.doc(destAccountId));
+                if (destDoc.exists) {
+                    destAccountType = (destDoc.data() as AccountDoc).type;
                 }
             }
-
-            if (destAccountId) {
-                await accountsRef.doc(destAccountId).update({ balance: FieldValue.increment(args.amount) });
-            }
         }
-    } catch (balanceError) {
-        console.warn('Could not update account balance in MCP tool:', balanceError);
-    }
+
+        // --- Create the transaction document ---
+        const newDocRef = adminDb.collection('transactions').doc();
+        txn.set(newDocRef, payload);
+
+        // --- Update source account balance ---
+        if (sourceAccountId) {
+            const delta = calculateAccountBalanceDelta(
+                sourceAccountType, args.type, args.amount, false
+            );
+            txn.update(accountsRef.doc(sourceAccountId), {
+                balance: FieldValue.increment(delta)
+            });
+        }
+
+        // --- Update destination account balance (transfers only) ---
+        if (args.type === 'transfer' && destAccountId) {
+            const destDelta = calculateAccountBalanceDelta(
+                destAccountType, args.type, args.amount, true
+            );
+            txn.update(accountsRef.doc(destAccountId), {
+                balance: FieldValue.increment(destDelta)
+            });
+        }
+
+        return newDocRef.id;
+    });
 
     return {
         success: true,
-        transactionId: docRef.id,
+        transactionId: result,
         message: `Successfully recorded ${args.type} of ₱${args.amount.toFixed(2)} to ${args.account || 'account'} under ${args.category || 'category'}.`
     };
 }
