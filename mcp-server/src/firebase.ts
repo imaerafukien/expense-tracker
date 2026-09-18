@@ -5,6 +5,16 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+// Connect Firebase Admin to local emulators during development
+if (process.env.NODE_ENV !== 'production') {
+    if (!process.env.FIREBASE_AUTH_EMULATOR_HOST) {
+        process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+    }
+    if (!process.env.FIRESTORE_EMULATOR_HOST) {
+        process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+    }
+}
+
 // Initialize Firebase Admin SDK
 // On Google Cloud Run, it automatically picks up Application Default Credentials (ADC)
 // In local development, it can use serviceAccountKey.json or GOOGLE_APPLICATION_CREDENTIALS

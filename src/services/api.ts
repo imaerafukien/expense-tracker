@@ -226,8 +226,9 @@ export async function request<TResponse>(
                 errorData = { error: response.statusText || `HTTP Error ${response.status}` };
             }
 
-            const errorMessage = errorData.error || errorData.message || `Request failed with status ${response.status}`;
-            throw new ApiError(errorMessage, response.status, errorData.code, errorData);
+            const rawError = errorData.error?.message || (typeof errorData.error === 'string' ? errorData.error : null) || errorData.message;
+            const errorMessage = typeof rawError === 'string' ? rawError : (rawError ? JSON.stringify(rawError) : `Request failed with status ${response.status}`);
+            throw new ApiError(errorMessage, response.status, errorData.code || errorData.error?.code, errorData);
         }
 
         return (await response.json()) as TResponse;

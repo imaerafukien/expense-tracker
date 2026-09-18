@@ -107,7 +107,7 @@ export default function Topbar() {
                                 </div>
                                 <div className="notification-item">
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 500, color: 'var(--text-primary)' }}>
-                                        <CheckCircle2 size={12} color="#10B981" /> Gemini 3.8 Flash Online
+                                        <CheckCircle2 size={12} color="#10B981" /> Gemini 2.5 Flash Online
                                     </div>
                                     <div>AI receipt OCR and interactive financial co-pilot ready.</div>
                                 </div>

@@ -19,8 +19,8 @@ export const GetUsageSchema = z.object({});
 export const AddTransactionSchema = z.object({
     type: z.enum(['income', 'expense', 'transfer'])
         .describe("The classification of the transaction."),
-    amount: z.number().positive()
-        .describe("The monetary amount in PHP (positive number)."),
+    amount: z.number()
+        .describe("The monetary amount in PHP (positive number greater than 0)."),
     categoryId: z.string().optional()
         .describe("The unique ID of the matching category."),
     category: z.string().optional()
@@ -161,6 +161,10 @@ function calculateAccountBalanceDelta(
 }
 
 export async function handleAddTransaction(userId: string, args: z.infer<typeof AddTransactionSchema>) {
+    if (args.amount <= 0) {
+        throw new Error('Transaction amount must be a positive number greater than 0.');
+    }
+
     const dateStr = args.date.includes('T') ? args.date : `${args.date}T12:00:00`;
     const parsedDate = new Date(dateStr);
     if (isNaN(parsedDate.getTime())) {

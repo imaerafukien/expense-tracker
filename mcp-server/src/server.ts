@@ -19,7 +19,8 @@ import {
     handleGetUsage
 } from './tools/index.js';
 import { getUserUsageSummary } from './usage.js';
-import { parseReceiptWithGemini, runAgentChat } from './services/gemini.js';
+import { parseReceiptWithGemini } from './services/gemini.js';
+import { runCopilotChat } from './agent/copilot.js';
 
 dotenv.config();
 
@@ -297,7 +298,7 @@ app.post('/api/chat', authenticateToken, async (req: AuthenticatedRequest, res: 
     }
 
     try {
-        const result = await runAgentChat(userId, history || [], message);
+        const result = await runCopilotChat(userId, history || [], message);
         res.json({ success: true, ...result });
     } catch (error: any) {
         console.error('Error in agent chat:', error);

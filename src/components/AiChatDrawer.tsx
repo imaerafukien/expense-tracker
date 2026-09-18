@@ -20,7 +20,7 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
     const [messages, setMessages] = useState<Message[]>([
         {
             role: 'model',
-            text: 'Hello! I am your Expense Tracker AI Co-Pilot powered by Gemini 3.8 Flash. You can ask me about your accounts, spending categories, or recent transactions.'
+            text: 'Hello! I am your Expense Tracker AI Co-Pilot powered by Gemini 2.5 Flash & ADK 2.0. You can ask me about your accounts, spending categories, or recent transactions.'
         }
     ]);
     const [input, setInput] = useState('');
@@ -116,7 +116,7 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
                         <div className="ai-message model">
                             <div className="ai-message-bubble" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                 <Bot size={16} className="receipt-spinner" />
-                                <span>Gemini 3.8 Flash is thinking...</span>
+                                <span>Gemini 2.5 Flash is thinking...</span>
                             </div>
                         </div>
                     )}

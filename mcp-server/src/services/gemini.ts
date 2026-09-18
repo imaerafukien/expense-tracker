@@ -87,7 +87,7 @@ const ReceiptBreakdownSchema: Schema = {
 // -----------------------------------------------------------------------------
 
 /**
- * Parses a receipt image using Gemini 3.8 Flash with high visual resolution.
+ * Parses a receipt image using Gemini 2.5 Flash with high visual resolution.
  * Automatically checks weekly usage limits and records token consumption.
  */
 export async function parseReceiptWithGemini(
@@ -116,7 +116,7 @@ Generate unique item IDs like item-1, item-2, etc.`;
         : imageBase64.trim();
 
     const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-2.5-flash',
         contents: [
             {
                 role: 'user',
@@ -143,7 +143,7 @@ Generate unique item IDs like item-1, item-2, etc.`;
     if (usage) {
         const inputTokens = usage.promptTokenCount || 0;
         const outputTokens = usage.candidatesTokenCount || 0;
-        await recordUsage(userId, 'receipt_scan', 'gemini-3.8-flash', inputTokens, outputTokens);
+        await recordUsage(userId, 'receipt_scan', 'gemini-2.5-flash', inputTokens, outputTokens);
     }
 
     const text = response.text?.trim() || '{}';
@@ -238,7 +238,7 @@ Be friendly, concise, and helpful.`;
     ];
 
     let currentResponse = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-2.5-flash',
         contents: formattedContents,
         config: {
             systemInstruction,
@@ -252,7 +252,7 @@ Be friendly, concise, and helpful.`;
         await recordUsage(
             userId,
             'agent_chat',
-            'gemini-3.8-flash',
+            'gemini-2.5-flash',
             currentResponse.usageMetadata.promptTokenCount || 0,
             currentResponse.usageMetadata.candidatesTokenCount || 0
         );
@@ -296,7 +296,7 @@ Be friendly, concise, and helpful.`;
 
         // Send tool output back to model for final natural language response
         const followupResponse = await ai.models.generateContent({
-            model: 'gemini-3.8-flash',
+            model: 'gemini-2.5-flash',
             contents: [
                 ...formattedContents,
                 {
@@ -325,7 +325,7 @@ Be friendly, concise, and helpful.`;
             await recordUsage(
                 userId,
                 'agent_chat',
-                'gemini-3.8-flash',
+                'gemini-2.5-flash',
                 followupResponse.usageMetadata.promptTokenCount || 0,
                 followupResponse.usageMetadata.candidatesTokenCount || 0
             );

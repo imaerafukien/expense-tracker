@@ -255,7 +255,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                             <div>
                                 <h4 style={{ margin: 0, fontWeight: 600 }}>Upload Receipt Image</h4>
                                 <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                                    PNG, JPG, or HEIC up to 20MB. Gemini 3.8 Flash will itemize lines and calculate taxes.
+                                    PNG, JPG, or HEIC up to 20MB. Gemini 2.5 Flash will itemize lines and calculate taxes.
                                 </p>
                             </div>
                         </label>
@@ -265,7 +265,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                         <div className="receipt-analyzing-state">
                             <div className="receipt-spinner" />
                             <div>
-                                <h4 style={{ margin: 0, fontWeight: 600 }}>Gemini 3.8 Flash is analyzing receipt...</h4>
+                                <h4 style={{ margin: 0, fontWeight: 600 }}>Gemini 2.5 Flash is analyzing receipt...</h4>
                                 <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
                                     Extracting line items, merchant details, and matching categories.
                                 </p>
