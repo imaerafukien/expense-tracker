@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
     addTransaction,
@@ -10,32 +10,12 @@ import { storage } from '../firebase/config';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { api } from '../services/api';
 import { formatCurrency } from '../utils/formatters';
+import { useBillSplitting } from '../hooks/useBillSplitting';
+import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
 import { X, UploadCloud, Sparkles, CheckSquare, Square, ShoppingBag, ArrowRight, AlertCircle, Info, Users } from 'lucide-react';
 import './ReceiptScannerModal.css';
 
-export interface ReceiptItem {
-    id: string;
-    name: string;
-    quantity: number;
-    unitPrice: number;
-    totalPrice: number;
-    suggestedCategory: string;
-    selected: boolean;
-}
-
-export interface ReceiptBreakdown {
-    merchant: string;
-    date: string;
-    currency: string;
-    subtotal: number;
-    tax: number;
-    serviceCharge: number;
-    discount: number;
-    total: number;
-    items: ReceiptItem[];
-    confidenceScore: number;
-    isTaxInclusive?: boolean;
-}
+export type { ReceiptItem, ReceiptBreakdown };
 
 interface ReceiptScannerModalProps {
     isOpen: boolean;
@@ -62,8 +42,18 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     // Form editing state
     const [merchant, setMerchant] = useState<string>('');
     const [date, setDate] = useState<string>('');
-    const [itemSelection, setItemSelection] = useState<Record<string, boolean>>({});
-    const [itemAssignments, setItemAssignments] = useState<Record<string, string>>({});
+
+    // Bill-Splitting Hook: encapsulates selection state, proportional math, and debt allocation
+    const {
+        itemSelection,
+        itemAssignments,
+        toggleItem,
+        setItemAssignedContact,
+        resetBillSplitting,
+        calculations,
+        proratedSelectedItems,
+        unselectedAssignedItems
+    } = useBillSplitting(breakdown);
 
     // Set initial default account when accounts are ready
     useEffect(() => {
@@ -117,11 +107,6 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
             setMerchant(data.merchant || '');
             setDate(data.date || new Date().toISOString().split('T')[0]);
 
-            // Select all items by default
-            const initialMap: Record<string, boolean> = {};
-            data.items.forEach(i => { initialMap[i.id] = true; });
-            setItemSelection(initialMap);
-
         } catch (error: unknown) {
             console.error('Failed to parse receipt:', error);
             const msg = error instanceof Error
@@ -133,89 +118,16 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         }
     };
 
-
-    const toggleItem = (itemId: string) => {
-        setItemSelection(prev => ({
-            ...prev,
-            [itemId]: !prev[itemId]
-        }));
-    };
-
-    // Live Bill-Splitting & Proration Calculations
-    const calculations = useMemo(() => {
-        if (!breakdown) return {
-            selectedSubtotal: 0,
-            proratedTax: 0,
-            proratedService: 0,
-            proratedDiscount: 0,
-            payableTotal: 0,
-            excludedTotal: 0,
-            ratio: 1,
-            selectedCount: 0,
-            hasAddons: false,
-            isVatInclusive: false
-        };
-
-        const selectedItems = breakdown.items.filter(item => itemSelection[item.id] !== false);
-        const selectedSubtotal = selectedItems.reduce((sum, item) => sum + item.totalPrice, 0);
-        const ratio = breakdown.subtotal > 0 ? selectedSubtotal / breakdown.subtotal : 1;
-
-        // Detect whether the items subtotal already includes VAT (e.g. Philippines/EU)
-        // or if tax is added on top (e.g. US sales tax).
-        const sub = breakdown.subtotal || 0;
-        const disc = breakdown.discount || 0;
-        const tax = breakdown.tax || 0;
-        const sc = breakdown.serviceCharge || 0;
-        const tot = breakdown.total || 0;
-
-        // If sub - disc + sc closely equals total, then tax is ALREADY inclusive in the subtotal!
-        const diffInclusive = Math.abs((sub - disc + sc) - tot);
-        const diffExclusive = Math.abs((sub - disc + tax + sc) - tot);
-        const isVatInclusive = tax === 0 || diffInclusive < diffExclusive;
-
-        const proratedDiscount = disc * ratio;
-        const proratedService = sc * ratio;
-        const proratedTax = tax * ratio;
-
-        // Core principle: Your payable share is ALWAYS the exact proportional share of what was actually paid!
-        const payableTotal = Math.round(tot * ratio * 100) / 100;
-        const excludedTotal = Math.max(0, tot - payableTotal);
-
-        const hasAddons = (tax > 0) || (sc > 0) || (disc > 0);
-
-        return {
-            selectedSubtotal,
-            proratedTax,
-            proratedService,
-            proratedDiscount,
-            payableTotal,
-            excludedTotal,
-            ratio,
-            selectedCount: selectedItems.length,
-            hasAddons,
-            isVatInclusive
-        };
-    }, [breakdown, itemSelection]);
-
     const handleSaveTransaction = async () => {
         if (!user || !breakdown) return;
         setIsSaving(true);
         setErrorMessage(null);
 
         try {
-            // 1. Prorate line items proportionally: each item absorbs its fair share of discount and service charge
-            const scalingFactor = breakdown.subtotal > 0 ? (breakdown.total / breakdown.subtotal) : 1;
-            const selectedItems = breakdown.items
-                .filter(item => itemSelection[item.id] !== false)
-                .map(item => ({
-                    name: item.name,
-                    price: item.totalPrice,
-                    proratedTotal: Math.round(item.totalPrice * scalingFactor * 100) / 100
-                }));
-
-            const finalAmount = selectedItems.length === breakdown.items.length
+            // 1. Calculate final transaction amount from bill-splitting hook
+            const finalAmount = proratedSelectedItems.length === breakdown.items.length
                 ? breakdown.total
-                : Math.round(calculations.payableTotal * 100) / 100;
+                : calculations.payableTotal;
 
             const selectedAccount = accounts.find(a => a.id === selectedAccountId);
 
@@ -230,11 +142,10 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 accountId: selectedAccountId || undefined,
                 date: date ? new Date(`${date}T12:00:00`) : new Date(),
                 note: `Receipt: ${merchant} (${calculations.selectedCount} of ${breakdown.items.length} items recorded)`,
-                itemizedBreakdown: selectedItems
+                itemizedBreakdown: proratedSelectedItems
             });
 
             // 3. Asynchronously upload receipt photo in background (fire-and-forget patch)
-            // This gives uploads the full 25s they need on slow networks without stalling the UI
             if (selectedFile && transactionId) {
                 const fileToUpload = selectedFile;
                 const fileExt = fileToUpload.name.split('.').pop() || 'jpg';
@@ -247,24 +158,18 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
             }
 
             // 4. Create debt records for unselected items assigned to contacts
-            const unselectedAssigned = breakdown.items.filter(
-                item => itemSelection[item.id] === false && itemAssignments[item.id]
-            );
-
-            for (const item of unselectedAssigned) {
-                const contactId = itemAssignments[item.id];
+            for (const { item, contactId, proratedAmount } of unselectedAssignedItems) {
                 const contact = contacts.find(c => c.id === contactId);
                 if (contact && contact.id) {
-                    const itemProrated = Math.round(item.totalPrice * scalingFactor * 100) / 100;
                     await addDebtRecord({
                         userId: user.uid,
                         contactId: contact.id,
                         contactName: contact.name,
                         transactionId: transactionId || undefined,
                         type: 'receivable',
-                        amount: itemProrated,
+                        amount: proratedAmount,
                         amountSettled: 0,
-                        remainingAmount: itemProrated,
+                        remainingAmount: proratedAmount,
                         status: 'pending',
                         notes: `Receipt share at ${merchant || breakdown.merchant}: ${item.name}`,
                         createdAt: new Date()
@@ -287,8 +192,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setBreakdown(null);
         setPreviewUrl(null);
         setSelectedFile(null);
-        setItemSelection({});
-        setItemAssignments({});
+        resetBillSplitting();
         setErrorMessage(null);
         onClose();
     };
@@ -473,7 +377,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                                         <span>Friend's Share:</span>
                                                         <select
                                                             value={itemAssignments[item.id] || ''}
-                                                            onChange={(e) => setItemAssignments(prev => ({ ...prev, [item.id]: e.target.value }))}
+                                                            onChange={(e) => setItemAssignedContact(item.id, e.target.value)}
                                                             className="receipt-assign-select"
                                                         >
                                                             <option value="">Do not track as debt</option>
