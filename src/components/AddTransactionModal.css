@@ -137,6 +137,19 @@
     margin-top: var(--space-2);
 }
 
+.field-error-text {
+    color: #f87171;
+    font-size: 0.78rem;
+    font-weight: 500;
+    margin-top: 0.25rem;
+}
+
+.input-has-error {
+    border-color: #ef4444 !important;
+    background-color: rgba(239, 68, 68, 0.05) !important;
+}
+
+
 @keyframes slideUp {
     from {
         opacity: 0;

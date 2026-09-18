@@ -4,6 +4,7 @@ import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import SummaryCard from '../components/SummaryCard';
 import { formatCurrency } from '../utils/formatters';
+import { validateContactForm, validateDebtForm, validatePositiveAmount } from '../utils/validators';
 import {
     getContacts,
     addContact,
@@ -41,6 +42,11 @@ export default function DebtTrackerPage() {
     const [isAddContactOpen, setIsAddContactOpen] = useState(false);
     const [isAddDebtOpen, setIsAddDebtOpen] = useState(false);
     const [settlingDebt, setSettlingDebt] = useState<DebtRecord | null>(null);
+
+    // Validation & Error States
+    const [contactError, setContactError] = useState<string | null>(null);
+    const [debtError, setDebtError] = useState<string | null>(null);
+    const [settleError, setSettleError] = useState<string | null>(null);
 
     // Form States
     const [contactName, setContactName] = useState('');
@@ -110,16 +116,31 @@ export default function DebtTrackerPage() {
     // Actions
     const handleCreateContact = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!user || !contactName.trim()) return;
+        if (!user) return;
+        setContactError(null);
+
+        const validation = validateContactForm({
+            name: contactName,
+            email: contactEmail,
+            phone: contactPhone,
+            notes: contactNotes
+        });
+
+        if (!validation.isValid || !validation.sanitizedData) {
+            const firstErr = Object.values(validation.errors)[0];
+            setContactError(firstErr || 'Please check contact information.');
+            return;
+        }
 
         setIsSubmitting(true);
         try {
+            const clean = validation.sanitizedData;
             await addContact({
                 userId: user.uid,
-                name: contactName.trim(),
-                email: contactEmail.trim() || undefined,
-                phone: contactPhone.trim() || undefined,
-                notes: contactNotes.trim() || undefined,
+                name: clean.name,
+                email: clean.email,
+                phone: clean.phone,
+                notes: clean.notes,
                 currentBalance: 0
             });
 
@@ -127,10 +148,12 @@ export default function DebtTrackerPage() {
             setContactEmail('');
             setContactPhone('');
             setContactNotes('');
+            setContactError(null);
             setIsAddContactOpen(false);
             await loadData();
         } catch (err) {
             console.error('Error adding contact:', err);
+            setContactError('Failed to add contact. Please try again.');
         } finally {
             setIsSubmitting(false);
         }
@@ -138,35 +161,49 @@ export default function DebtTrackerPage() {
 
     const handleCreateDebt = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!user || !debtContactId || !debtAmount) return;
-
-        const parsedAmount = parseFloat(debtAmount);
-        if (isNaN(parsedAmount) || parsedAmount <= 0) return;
+        if (!user) return;
+        setDebtError(null);
 
         const targetContact = contacts.find(c => c.id === debtContactId);
-        if (!targetContact) return;
+
+        const validation = validateDebtForm({
+            contactId: debtContactId,
+            contactName: targetContact?.name || '',
+            type: debtType,
+            amount: debtAmount,
+            notes: debtNotes
+        });
+
+        if (!validation.isValid || !validation.sanitizedData) {
+            const firstErr = Object.values(validation.errors)[0];
+            setDebtError(firstErr || 'Please enter valid debt details.');
+            return;
+        }
 
         setIsSubmitting(true);
         try {
+            const clean = validation.sanitizedData;
             await addDebtRecord({
                 userId: user.uid,
-                contactId: debtContactId,
-                contactName: targetContact.name,
-                type: debtType,
-                amount: parsedAmount,
+                contactId: clean.contactId,
+                contactName: clean.contactName,
+                type: clean.type,
+                amount: clean.amount,
                 amountSettled: 0,
-                remainingAmount: parsedAmount,
+                remainingAmount: clean.amount,
                 status: 'pending',
-                notes: debtNotes.trim() || undefined,
+                notes: clean.notes,
                 createdAt: new Date()
             });
 
             setDebtAmount('');
             setDebtNotes('');
+            setDebtError(null);
             setIsAddDebtOpen(false);
             await loadData();
         } catch (err) {
             console.error('Error adding debt record:', err);
+            setDebtError('Failed to record debt. Please try again.');
         } finally {
             setIsSubmitting(false);
         }
@@ -176,14 +213,25 @@ export default function DebtTrackerPage() {
         setSettlingDebt(record);
         setPaymentAmount((record.remainingAmount || record.amount).toString());
         setPaymentNote('');
+        setSettleError(null);
     };
 
     const handleConfirmSettle = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!user || !settlingDebt) return;
+        setSettleError(null);
 
-        const pAmount = parseFloat(paymentAmount);
-        if (isNaN(pAmount) || pAmount <= 0) return;
+        const amountCheck = validatePositiveAmount(paymentAmount, 'Payment amount');
+        if (!amountCheck.isValid || !amountCheck.parsedAmount) {
+            setSettleError(amountCheck.error || 'Please enter a valid payment amount.');
+            return;
+        }
+
+        const remaining = settlingDebt.remainingAmount !== undefined ? settlingDebt.remainingAmount : settlingDebt.amount;
+        if (amountCheck.parsedAmount > remaining + 0.01) {
+            setSettleError(`Payment cannot exceed remaining debt (${formatCurrency(remaining)}).`);
+            return;
+        }
 
         setIsSubmitting(true);
         try {
@@ -191,16 +239,18 @@ export default function DebtTrackerPage() {
             await recordDebtPayment(user.uid, {
                 debtRecordId: settlingDebt.id!,
                 contactId: settlingDebt.contactId,
-                amount: pAmount,
+                amount: amountCheck.parsedAmount,
                 paymentAccountId: paymentAccountId || undefined,
                 paymentAccountName: chosenAccount?.name,
-                note: paymentNote
+                note: paymentNote.trim() || undefined
             });
 
             setSettlingDebt(null);
+            setSettleError(null);
             await loadData();
         } catch (err) {
             console.error('Error settling debt:', err);
+            setSettleError('Failed to record settlement. Please try again.');
         } finally {
             setIsSubmitting(false);
         }
@@ -433,13 +483,17 @@ export default function DebtTrackerPage() {
                         </div>
                         <form onSubmit={handleCreateContact}>
                             <div className="modal-body">
+                                {contactError && <div className="modal-error-banner">{contactError}</div>}
                                 <div className="form-group">
                                     <label>Full Name *</label>
                                     <input
                                         type="text"
                                         placeholder="e.g. Marven Manzano"
                                         value={contactName}
-                                        onChange={(e) => setContactName(e.target.value)}
+                                        onChange={(e) => {
+                                            setContactName(e.target.value);
+                                            if (contactError) setContactError(null);
+                                        }}
                                         required
                                     />
                                 </div>
@@ -458,7 +512,10 @@ export default function DebtTrackerPage() {
                                         type="email"
                                         placeholder="e.g. friend@example.com"
                                         value={contactEmail}
-                                        onChange={(e) => setContactEmail(e.target.value)}
+                                        onChange={(e) => {
+                                            setContactEmail(e.target.value);
+                                            if (contactError) setContactError(null);
+                                        }}
                                     />
                                 </div>
                                 <div className="form-group">
@@ -472,7 +529,7 @@ export default function DebtTrackerPage() {
                                 </div>
                             </div>
                             <div className="modal-footer">
-                                <button type="button" className="btn-secondary" onClick={() => setIsAddContactOpen(false)}>Cancel</button>
+                                <button type="button" className="btn-secondary" onClick={() => { setIsAddContactOpen(false); setContactError(null); }}>Cancel</button>
                                 <button type="submit" className="btn-primary" disabled={isSubmitting || !contactName.trim()}>
                                     {isSubmitting ? 'Saving...' : 'Save Contact'}
                                 </button>
@@ -484,24 +541,28 @@ export default function DebtTrackerPage() {
 
             {/* MODAL 2: ADD MANUAL DEBT */}
             {isAddDebtOpen && (
-                <div className="modal-backdrop" onClick={() => setIsAddDebtOpen(false)}>
+                <div className="modal-backdrop" onClick={() => { setIsAddDebtOpen(false); setDebtError(null); }}>
                     <div className="modal-card" onClick={(e) => e.stopPropagation()}>
                         <div className="modal-header">
                             <h3><PlusCircle size={18} color="var(--accent-primary)" /> Record Debt / Receivable</h3>
-                            <button className="modal-close-btn" onClick={() => setIsAddDebtOpen(false)}><X size={18} /></button>
+                            <button className="modal-close-btn" onClick={() => { setIsAddDebtOpen(false); setDebtError(null); }}><X size={18} /></button>
                         </div>
                         <form onSubmit={handleCreateDebt}>
                             <div className="modal-body">
+                                {debtError && <div className="modal-error-banner">{debtError}</div>}
                                 <div className="form-group">
                                     <label>Contact *</label>
                                     <select
                                         value={debtContactId}
-                                        onChange={(e) => setDebtContactId(e.target.value)}
+                                        onChange={(e) => {
+                                            setDebtContactId(e.target.value);
+                                            if (debtError) setDebtError(null);
+                                        }}
                                         required
                                     >
                                         <option value="" disabled>Select a contact</option>
                                         {contacts.map((c) => (
-                                            <option key={c.id} value={c.id}>{c.name}</option>
+                                             <option key={c.id} value={c.id}>{c.name}</option>
                                         ))}
                                     </select>
                                 </div>
@@ -522,7 +583,10 @@ export default function DebtTrackerPage() {
                                         step="0.01"
                                         placeholder="0.00"
                                         value={debtAmount}
-                                        onChange={(e) => setDebtAmount(e.target.value)}
+                                        onChange={(e) => {
+                                            setDebtAmount(e.target.value);
+                                            if (debtError) setDebtError(null);
+                                        }}
                                         required
                                     />
                                 </div>
@@ -537,7 +601,7 @@ export default function DebtTrackerPage() {
                                 </div>
                             </div>
                             <div className="modal-footer">
-                                <button type="button" className="btn-secondary" onClick={() => setIsAddDebtOpen(false)}>Cancel</button>
+                                <button type="button" className="btn-secondary" onClick={() => { setIsAddDebtOpen(false); setDebtError(null); }}>Cancel</button>
                                 <button type="submit" className="btn-primary" disabled={isSubmitting || !debtAmount}>
                                     {isSubmitting ? 'Saving...' : 'Record'}
                                 </button>
@@ -549,14 +613,15 @@ export default function DebtTrackerPage() {
 
             {/* MODAL 3: SETTLE DEBT / RECORD REPAYMENT */}
             {settlingDebt && (
-                <div className="modal-backdrop" onClick={() => setSettlingDebt(null)}>
+                <div className="modal-backdrop" onClick={() => { setSettlingDebt(null); setSettleError(null); }}>
                     <div className="modal-card" onClick={(e) => e.stopPropagation()}>
                         <div className="modal-header">
                             <h3><Wallet size={18} color="var(--success)" /> Record Settlement</h3>
-                            <button className="modal-close-btn" onClick={() => setSettlingDebt(null)}><X size={18} /></button>
+                            <button className="modal-close-btn" onClick={() => { setSettlingDebt(null); setSettleError(null); }}><X size={18} /></button>
                         </div>
                         <form onSubmit={handleConfirmSettle}>
                             <div className="modal-body">
+                                {settleError && <div className="modal-error-banner">{settleError}</div>}
                                 <div style={{ marginBottom: '1rem', padding: '0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px' }}>
                                     <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Contact</div>
                                     <div style={{ fontWeight: 600, fontSize: '1rem' }}>{settlingDebt.contactName}</div>

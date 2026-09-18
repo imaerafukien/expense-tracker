@@ -4,6 +4,7 @@ import { addTransaction, updateTransaction } from '../firebase/db';
 import type { Transaction } from '../firebase/db';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
+import { validateTransactionForm } from '../utils/validators';
 import './AddTransactionModal.css';
 
 interface AddTransactionModalProps {
@@ -25,11 +26,13 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
     const [note, setNote] = useState('');
     const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
     const [formError, setFormError] = useState<string | null>(null);
+    const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
     const [isSubmitting, setIsSubmitting] = useState(false);
 
     // Populate form if in Edit mode, or reset if in Create mode
     useEffect(() => {
         setFormError(null);
+        setFieldErrors({});
         if (transactionToEdit) {
             setType(transactionToEdit.type || 'expense');
             setAmount(transactionToEdit.amount?.toString() || '');
@@ -61,36 +64,47 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
 
         setFormError(null);
 
-        if (type === 'transfer') {
-            if (!account || !toAccount) {
-                setFormError('Please specify both source and destination accounts.');
-                return;
-            }
-            if (account === toAccount) {
-                setFormError('Source and destination accounts must be different.');
-                return;
-            }
+        const selectedAcc = accountsList.find(a => a.name === account);
+        const selectedToAcc = type === 'transfer' ? accountsList.find(a => a.name === toAccount) : undefined;
+        const selectedCat = type !== 'transfer' ? categoriesList.find(c => c.name === category) : undefined;
+
+        // Run centralized validation & sanitization
+        const validation = validateTransactionForm({
+            type,
+            amount,
+            account,
+            accountId: selectedAcc?.id,
+            toAccount,
+            toAccountId: selectedToAcc?.id,
+            category,
+            categoryId: selectedCat?.id,
+            merchant,
+            note,
+            date
+        });
+
+        if (!validation.isValid || !validation.sanitizedData) {
+            setFieldErrors(validation.errors);
+            return;
         }
 
+        setFieldErrors({});
         setIsSubmitting(true);
         try {
-            const selectedAcc = accountsList.find(a => a.name === account);
-            const selectedToAcc = type === 'transfer' ? accountsList.find(a => a.name === toAccount) : undefined;
-            const selectedCat = type !== 'transfer' ? categoriesList.find(c => c.name === category) : undefined;
-
+            const clean = validation.sanitizedData;
             const txPayload: Omit<Transaction, 'id' | 'createdAt'> = {
                 userId: user.uid,
-                type,
-                amount: parseFloat(amount),
-                category: type === 'transfer' ? 'Transfer' : (category || (type === 'income' ? 'Salary / Income' : 'General Expense')),
-                categoryId: selectedCat?.id,
-                account: account || 'Cash on Hand',
-                accountId: selectedAcc?.id,
-                toAccount: type === 'transfer' ? toAccount : undefined,
-                toAccountId: selectedToAcc?.id,
-                merchant: type !== 'transfer' ? (merchant.trim() || undefined) : undefined,
-                note: note.trim() || undefined,
-                date: new Date(`${date}T12:00:00`)
+                type: clean.type,
+                amount: clean.amount,
+                category: clean.category,
+                categoryId: clean.categoryId,
+                account: clean.account,
+                accountId: clean.accountId,
+                toAccount: clean.toAccount,
+                toAccountId: clean.toAccountId,
+                merchant: clean.merchant,
+                note: clean.note,
+                date: clean.date
             };
 
             if (transactionToEdit && transactionToEdit.id) {
@@ -166,21 +180,31 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                             <input
                                 type="number"
                                 value={amount}
-                                onChange={(e) => setAmount(e.target.value)}
+                                onChange={(e) => {
+                                    setAmount(e.target.value);
+                                    if (fieldErrors.amount) setFieldErrors(prev => ({ ...prev, amount: '' }));
+                                }}
                                 placeholder="0.00"
                                 step="0.01"
-                                min="0.01"
-                                required
+                                className={fieldErrors.amount ? 'input-has-error' : ''}
                                 autoFocus
                             />
                         </div>
+                        {fieldErrors.amount && <span className="field-error-text">{fieldErrors.amount}</span>}
                     </div>
 
                     {type === 'transfer' ? (
                         <div className="form-row">
                             <div className="form-group">
                                 <label>From Account</label>
-                                <select value={account} onChange={(e) => setAccount(e.target.value)} required>
+                                <select
+                                    value={account}
+                                    onChange={(e) => {
+                                        setAccount(e.target.value);
+                                        if (fieldErrors.account) setFieldErrors(prev => ({ ...prev, account: '' }));
+                                    }}
+                                    className={fieldErrors.account ? 'input-has-error' : ''}
+                                >
                                     <option value="" disabled>Select source account</option>
                                     {accountsList.map(acc => (
                                         <option key={acc.id || acc.name} value={acc.name}>
@@ -188,10 +212,18 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                         </option>
                                     ))}
                                 </select>
+                                {fieldErrors.account && <span className="field-error-text">{fieldErrors.account}</span>}
                             </div>
                             <div className="form-group">
                                 <label>To Account</label>
-                                <select value={toAccount} onChange={(e) => setToAccount(e.target.value)} required>
+                                <select
+                                    value={toAccount}
+                                    onChange={(e) => {
+                                        setToAccount(e.target.value);
+                                        if (fieldErrors.toAccount) setFieldErrors(prev => ({ ...prev, toAccount: '' }));
+                                    }}
+                                    className={fieldErrors.toAccount ? 'input-has-error' : ''}
+                                >
                                     <option value="" disabled>Select destination account</option>
                                     {accountsList.map(acc => (
                                         <option key={acc.id || acc.name} value={acc.name} disabled={acc.name === account}>
@@ -199,13 +231,21 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                         </option>
                                     ))}
                                 </select>
+                                {fieldErrors.toAccount && <span className="field-error-text">{fieldErrors.toAccount}</span>}
                             </div>
                         </div>
                     ) : (
                         <div className="form-row">
                             <div className="form-group">
                                 <label>Category</label>
-                                <select value={category} onChange={(e) => setCategory(e.target.value)} required>
+                                <select
+                                    value={category}
+                                    onChange={(e) => {
+                                        setCategory(e.target.value);
+                                        if (fieldErrors.category) setFieldErrors(prev => ({ ...prev, category: '' }));
+                                    }}
+                                    className={fieldErrors.category ? 'input-has-error' : ''}
+                                >
                                     <option value="" disabled>Select category</option>
                                     {filteredCategories.length > 0 ? (
                                         filteredCategories.map(cat => (
@@ -223,11 +263,19 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                         </>
                                     )}
                                 </select>
+                                {fieldErrors.category && <span className="field-error-text">{fieldErrors.category}</span>}
                             </div>
 
                             <div className="form-group">
                                 <label>Account / Wallet</label>
-                                <select value={account} onChange={(e) => setAccount(e.target.value)} required>
+                                <select
+                                    value={account}
+                                    onChange={(e) => {
+                                        setAccount(e.target.value);
+                                        if (fieldErrors.account) setFieldErrors(prev => ({ ...prev, account: '' }));
+                                    }}
+                                    className={fieldErrors.account ? 'input-has-error' : ''}
+                                >
                                     <option value="" disabled>Select account</option>
                                     {accountsList.length > 0 ? (
                                         accountsList.map(acc => (
@@ -244,6 +292,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                         </>
                                     )}
                                 </select>
+                                {fieldErrors.account && <span className="field-error-text">{fieldErrors.account}</span>}
                             </div>
                         </div>
                     )}
@@ -266,9 +315,13 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                             <input
                                 type="date"
                                 value={date}
-                                onChange={(e) => setDate(e.target.value)}
-                                required
+                                onChange={(e) => {
+                                    setDate(e.target.value);
+                                    if (fieldErrors.date) setFieldErrors(prev => ({ ...prev, date: '' }));
+                                }}
+                                className={fieldErrors.date ? 'input-has-error' : ''}
                             />
+                            {fieldErrors.date && <span className="field-error-text">{fieldErrors.date}</span>}
                         </div>
                     </div>
 

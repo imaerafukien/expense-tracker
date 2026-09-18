@@ -15,6 +15,7 @@ import {
 import type { Account, Category } from '../firebase/db';
 import { api } from '../services/api';
 import { formatCurrency, formatNumber } from '../utils/formatters';
+import { validateRequiredText, validatePositiveAmount } from '../utils/validators';
 import { Wallet, Tag, Plus, User, Edit2, Trash2, Check, X, Sparkles, RefreshCw } from 'lucide-react';
 
 interface UsageStats {
@@ -31,6 +32,10 @@ export default function SettingsPage() {
     const [categories, setCategories] = useState<Category[]>([]);
     const [usage, setUsage] = useState<UsageStats | null>(null);
     const [isLoadingUsage, setIsLoadingUsage] = useState(false);
+
+    // Form errors
+    const [accountError, setAccountError] = useState<string | null>(null);
+    const [categoryError, setCategoryError] = useState<string | null>(null);
 
     // New account form state
     const [newAccountName, setNewAccountName] = useState('');
@@ -60,7 +65,7 @@ export default function SettingsPage() {
             setAccounts(accs);
             setCategories(cats);
         } catch (err) {
-            console.error('Error loading accounts/categories:', err);
+            console.error('Error loading settings data:', err);
         }
     }, [user]);
 
@@ -68,10 +73,10 @@ export default function SettingsPage() {
         if (!user) return;
         setIsLoadingUsage(true);
         try {
-            const res = await api.getUsage(user);
-            setUsage(res.summary || res);
+            const stats = await api.getUsage(user);
+            setUsage(stats);
         } catch (err) {
-            console.warn('Could not load live usage stats from server:', err);
+            console.error('Error loading usage stats:', err);
         } finally {
             setIsLoadingUsage(false);
         }
@@ -86,14 +91,43 @@ export default function SettingsPage() {
 
     const handleAddAccount = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!user || !newAccountName.trim()) return;
+        if (!user) return;
+        setAccountError(null);
 
-        const initialBalance = parseFloat(newAccountBalance) || 0;
-        const creditLimit = newAccountType === 'credit' && newCreditLimit ? parseFloat(newCreditLimit) : undefined;
+        const nameCheck = validateRequiredText(newAccountName, 'Account name', 2, 50);
+        if (!nameCheck.isValid || !nameCheck.sanitizedText) {
+            setAccountError(nameCheck.error || 'Please enter an account name.');
+            return;
+        }
+
+        if (accounts.some(a => a.name.toLowerCase() === nameCheck.sanitizedText!.toLowerCase())) {
+            setAccountError('An account with this name already exists.');
+            return;
+        }
+
+        let initialBalance = 0;
+        if (newAccountBalance.trim()) {
+            const parsed = parseFloat(newAccountBalance);
+            if (isNaN(parsed)) {
+                setAccountError('Opening balance must be a valid number.');
+                return;
+            }
+            initialBalance = Math.round(parsed * 100) / 100;
+        }
+
+        let creditLimit: number | undefined = undefined;
+        if (newAccountType === 'credit' && newCreditLimit.trim()) {
+            const limitCheck = validatePositiveAmount(newCreditLimit, 'Credit limit');
+            if (!limitCheck.isValid) {
+                setAccountError(limitCheck.error || 'Please enter a valid credit limit.');
+                return;
+            }
+            creditLimit = limitCheck.parsedAmount;
+        }
 
         await addAccount({
             userId: user.uid,
-            name: newAccountName.trim(),
+            name: nameCheck.sanitizedText,
             type: newAccountType,
             balance: initialBalance,
             creditLimit,
@@ -103,6 +137,7 @@ export default function SettingsPage() {
         setNewAccountName('');
         setNewAccountBalance('');
         setNewCreditLimit('');
+        setAccountError(null);
         await loadData();
     };
 
@@ -130,16 +165,29 @@ export default function SettingsPage() {
 
     const handleAddCategory = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!user || !newCategoryName.trim()) return;
+        if (!user) return;
+        setCategoryError(null);
+
+        const catCheck = validateRequiredText(newCategoryName, 'Category name', 2, 50);
+        if (!catCheck.isValid || !catCheck.sanitizedText) {
+            setCategoryError(catCheck.error || 'Please enter a category name.');
+            return;
+        }
+
+        if (categories.some(c => c.name.toLowerCase() === catCheck.sanitizedText!.toLowerCase() && c.type === newCategoryType)) {
+            setCategoryError('A category with this name already exists.');
+            return;
+        }
 
         await addCategory({
             userId: user.uid,
-            name: newCategoryName.trim(),
+            name: catCheck.sanitizedText,
             type: newCategoryType,
             color: '#10B981'
         });
 
         setNewCategoryName('');
+        setCategoryError(null);
         await loadData();
     };
 
@@ -197,12 +245,27 @@ export default function SettingsPage() {
                             </h3>
 
                             <form onSubmit={handleAddAccount} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1.25rem' }}>
+                                {accountError && (
+                                    <div style={{
+                                        padding: '8px 12px',
+                                        background: 'rgba(239, 68, 68, 0.12)',
+                                        border: '1px solid rgba(239, 68, 68, 0.35)',
+                                        borderRadius: '8px',
+                                        color: '#fca5a5',
+                                        fontSize: '0.82rem'
+                                    }}>
+                                        {accountError}
+                                    </div>
+                                )}
                                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                                     <input
                                         type="text"
                                         placeholder="Account name (e.g. UnionBank)"
                                         value={newAccountName}
-                                        onChange={(e) => setNewAccountName(e.target.value)}
+                                        onChange={(e) => {
+                                            setNewAccountName(e.target.value);
+                                            if (accountError) setAccountError(null);
+                                        }}
                                         required
                                         style={{ flex: '2 1 180px' }}
                                     />
@@ -223,7 +286,10 @@ export default function SettingsPage() {
                                         step="0.01"
                                         placeholder={newAccountType === 'credit' ? "Current Debt Owed (₱)" : "Opening Balance (₱)"}
                                         value={newAccountBalance}
-                                        onChange={(e) => setNewAccountBalance(e.target.value)}
+                                        onChange={(e) => {
+                                            setNewAccountBalance(e.target.value);
+                                            if (accountError) setAccountError(null);
+                                        }}
                                         style={{ flex: 1 }}
                                     />
                                     {newAccountType === 'credit' ? (
@@ -232,7 +298,10 @@ export default function SettingsPage() {
                                             step="1000"
                                             placeholder="Credit Limit (₱)"
                                             value={newCreditLimit}
-                                            onChange={(e) => setNewCreditLimit(e.target.value)}
+                                            onChange={(e) => {
+                                                setNewCreditLimit(e.target.value);
+                                                if (accountError) setAccountError(null);
+                                            }}
                                             style={{ flex: 1 }}
                                         />
                                     ) : (
@@ -322,12 +391,29 @@ export default function SettingsPage() {
                                 <Tag size={20} /> Categories
                             </h3>
 
+                            {categoryError && (
+                                <div style={{
+                                    padding: '8px 12px',
+                                    background: 'rgba(239, 68, 68, 0.12)',
+                                    border: '1px solid rgba(239, 68, 68, 0.35)',
+                                    borderRadius: '8px',
+                                    color: '#fca5a5',
+                                    fontSize: '0.82rem',
+                                    marginBottom: '0.75rem'
+                                }}>
+                                    {categoryError}
+                                </div>
+                            )}
+
                             <form onSubmit={handleAddCategory} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
                                 <input
                                     type="text"
                                     placeholder="Category (e.g. Fitness)"
                                     value={newCategoryName}
-                                    onChange={(e) => setNewCategoryName(e.target.value)}
+                                    onChange={(e) => {
+                                        setNewCategoryName(e.target.value);
+                                        if (categoryError) setCategoryError(null);
+                                    }}
                                     required
                                     style={{ flex: '2 1 140px' }}
                                 />
