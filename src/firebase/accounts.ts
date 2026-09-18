@@ -1,0 +1,80 @@
+import {
+    collection,
+    addDoc,
+    doc,
+    updateDoc,
+    deleteDoc,
+    query,
+    orderBy,
+    getDocs,
+    Timestamp,
+} from 'firebase/firestore';
+import { db } from './config';
+import { cleanFirestoreData } from './helpers';
+
+export interface Account {
+    id?: string;
+    userId: string;
+    name: string;
+    type: 'bank' | 'wallet' | 'cash' | 'credit';
+    balance?: number;
+    color?: string;
+    creditLimit?: number;
+    statementClosingDay?: number;
+    paymentDueDay?: number;
+    createdAt?: Date;
+}
+
+export const getAccounts = async (userId: string): Promise<Account[]> => {
+    try {
+        const q = query(collection(db, 'users', userId, 'accounts'), orderBy('name', 'asc'));
+        const snapshot = await getDocs(q);
+        return snapshot.docs.map(docSnapshot => ({
+            id: docSnapshot.id,
+            ...docSnapshot.data(),
+            createdAt: docSnapshot.data().createdAt?.toDate()
+        } as Account));
+    } catch (error) {
+        console.error("Error fetching accounts: ", error);
+        throw error;
+    }
+};
+
+export const addAccount = async (account: Account) => {
+    try {
+        const rawPayload = {
+            ...account,
+            createdAt: Timestamp.now()
+        };
+        const docRef = await addDoc(
+            collection(db, 'users', account.userId, 'accounts'),
+            cleanFirestoreData(rawPayload)
+        );
+        return docRef.id;
+    } catch (error) {
+        console.error("Error adding account: ", error);
+        throw error;
+    }
+};
+
+export const updateAccount = async (userId: string, accountId: string, updates: Partial<Account>) => {
+    try {
+        const docRef = doc(db, 'users', userId, 'accounts', accountId);
+        const payload = { ...updates };
+        delete payload.id;
+        await updateDoc(docRef, cleanFirestoreData(payload));
+    } catch (error) {
+        console.error("Error updating account: ", error);
+        throw error;
+    }
+};
+
+export const deleteAccount = async (userId: string, accountId: string) => {
+    try {
+        const docRef = doc(db, 'users', userId, 'accounts', accountId);
+        await deleteDoc(docRef);
+    } catch (error) {
+        console.error("Error deleting account: ", error);
+        throw error;
+    }
+};

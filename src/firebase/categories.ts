@@ -1,0 +1,77 @@
+import {
+    collection,
+    addDoc,
+    doc,
+    updateDoc,
+    deleteDoc,
+    query,
+    orderBy,
+    getDocs,
+    Timestamp,
+} from 'firebase/firestore';
+import { db } from './config';
+import { cleanFirestoreData } from './helpers';
+
+export interface Category {
+    id?: string;
+    userId: string;
+    name: string;
+    type: 'expense' | 'income';
+    icon?: string;
+    color?: string;
+    createdAt?: Date;
+}
+
+export const getCategories = async (userId: string): Promise<Category[]> => {
+    try {
+        const q = query(collection(db, 'users', userId, 'categories'), orderBy('name', 'asc'));
+        const snapshot = await getDocs(q);
+        return snapshot.docs.map(docSnapshot => ({
+            id: docSnapshot.id,
+            ...docSnapshot.data(),
+            createdAt: docSnapshot.data().createdAt?.toDate()
+        } as Category));
+    } catch (error) {
+        console.error("Error fetching categories: ", error);
+        throw error;
+    }
+};
+
+export const addCategory = async (category: Category) => {
+    try {
+        const rawPayload = {
+            ...category,
+            createdAt: Timestamp.now()
+        };
+        const docRef = await addDoc(
+            collection(db, 'users', category.userId, 'categories'),
+            cleanFirestoreData(rawPayload)
+        );
+        return docRef.id;
+    } catch (error) {
+        console.error("Error adding category: ", error);
+        throw error;
+    }
+};
+
+export const updateCategory = async (userId: string, categoryId: string, updates: Partial<Category>) => {
+    try {
+        const docRef = doc(db, 'users', userId, 'categories', categoryId);
+        const payload = { ...updates };
+        delete payload.id;
+        await updateDoc(docRef, cleanFirestoreData(payload));
+    } catch (error) {
+        console.error("Error updating category: ", error);
+        throw error;
+    }
+};
+
+export const deleteCategory = async (userId: string, categoryId: string) => {
+    try {
+        const docRef = doc(db, 'users', userId, 'categories', categoryId);
+        await deleteDoc(docRef);
+    } catch (error) {
+        console.error("Error deleting category: ", error);
+        throw error;
+    }
+};

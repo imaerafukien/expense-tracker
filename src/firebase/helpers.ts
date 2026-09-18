@@ -1,0 +1,72 @@
+import { Timestamp } from 'firebase/firestore';
+
+/**
+ * Strips undefined values from an object or array before writing to Cloud Firestore.
+ * Cloud Firestore throws an error if an object contains undefined fields.
+ */
+export function cleanFirestoreData<T>(obj: T): T {
+    if (obj === null || obj === undefined) {
+        return obj;
+    }
+    if (Array.isArray(obj)) {
+        return obj
+            .filter((item) => item !== undefined)
+            .map((item) => cleanFirestoreData(item)) as unknown as T;
+    }
+    if (typeof obj === 'object' && !(obj instanceof Timestamp) && !(obj instanceof Date)) {
+        const cleaned: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(obj)) {
+            if (value !== undefined) {
+                cleaned[key] = cleanFirestoreData(value);
+            }
+        }
+        return cleaned as T;
+    }
+    return obj;
+}
+
+/**
+ * Calculates the balance delta for an account based on GAAP accounting rules.
+ * 
+ * Asset accounts (bank, cash, wallet):
+ * - Incomes increase asset (+amount)
+ * - Expenses decrease asset (-amount)
+ * 
+ * Liability accounts (credit cards):
+ * - Incomes/payments decrease liability (-amount)
+ * - Expenses increase liability (+amount)
+ */
+export function calculateAccountBalanceDelta(
+    accountType: 'bank' | 'wallet' | 'cash' | 'credit' | undefined,
+    transactionType: 'income' | 'expense' | 'transfer',
+    amount: number,
+    isDestination: boolean = false
+): number {
+    const isCreditCard = accountType === 'credit';
+
+    if (transactionType === 'transfer') {
+        if (isDestination) {
+            // Money arriving at destination:
+            // Paying down credit card decreases debt (-amount)
+            // Receiving cash into bank/wallet increases asset (+amount)
+            return isCreditCard ? -amount : amount;
+        } else {
+            // Money leaving source:
+            // Leaving bank/wallet decreases asset (-amount)
+            // Taking cash advance from credit card increases debt (+amount)
+            return isCreditCard ? amount : -amount;
+        }
+    }
+
+    if (transactionType === 'income') {
+        // Income or refund: decreases card debt (-amount) or increases asset (+amount)
+        return isCreditCard ? -amount : amount;
+    }
+
+    if (transactionType === 'expense') {
+        // Expense: decreases asset (-amount) or increases credit card debt (+amount)
+        return isCreditCard ? amount : -amount;
+    }
+
+    return 0;
+}
