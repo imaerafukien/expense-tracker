@@ -13,24 +13,16 @@ import {
     deleteCategory
 } from '../firebase/db';
 import type { Account, Category } from '../firebase/db';
-import { api } from '../services/api';
+import { api, type UsageSummary } from '../services/api';
 import { formatCurrency, formatNumber } from '../utils/formatters';
 import { validateRequiredText, validatePositiveAmount } from '../utils/validators';
 import { Wallet, Tag, Plus, User, Edit2, Trash2, Check, X, Sparkles, RefreshCw } from 'lucide-react';
-
-interface UsageStats {
-    weekKey?: string;
-    totalTokensThisWeek: number;
-    agentCallsThisWeek: number;
-    receiptScansThisWeek: number;
-    lastUpdated?: string;
-}
 
 export default function SettingsPage() {
     const { user } = useAuth();
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [categories, setCategories] = useState<Category[]>([]);
-    const [usage, setUsage] = useState<UsageStats | null>(null);
+    const [usage, setUsage] = useState<UsageSummary | null>(null);
     const [isLoadingUsage, setIsLoadingUsage] = useState(false);
 
     // Form errors
@@ -73,8 +65,8 @@ export default function SettingsPage() {
         if (!user) return;
         setIsLoadingUsage(true);
         try {
-            const stats = await api.getUsage(user);
-            setUsage(stats);
+            const res = await api.getUsage(user);
+            setUsage(res.summary);
         } catch (err) {
             console.error('Error loading usage stats:', err);
         } finally {

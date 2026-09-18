@@ -8,7 +8,7 @@ import {
 import { useFinancialData } from '../context/FinancialDataContext';
 import { storage } from '../firebase/config';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { api } from '../services/api';
+import { api, ApiError } from '../services/api';
 import { formatCurrency } from '../utils/formatters';
 import { useBillSplitting } from '../hooks/useBillSplitting';
 import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
@@ -109,9 +109,18 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
         } catch (error: unknown) {
             console.error('Failed to parse receipt:', error);
-            const msg = error instanceof Error
-                ? error.message
-                : 'Failed to connect to the backend parser. Please ensure the MCP server is running.';
+            let msg = 'Failed to connect to the backend parser. Please ensure the MCP server is running.';
+            if (error instanceof ApiError) {
+                if (error.isTimeout) {
+                    msg = 'Receipt parsing timed out. The AI model or network took longer than expected. Please try again or use a smaller image.';
+                } else if (error.isUnauthorized) {
+                    msg = 'Your session has expired. Please refresh the page and log in again.';
+                } else {
+                    msg = error.message;
+                }
+            } else if (error instanceof Error) {
+                msg = error.message;
+            }
             setErrorMessage(msg);
         } finally {
             setIsAnalyzing(false);

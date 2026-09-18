@@ -1,31 +1,80 @@
-﻿import type { User } from 'firebase/auth';
+import type { User } from 'firebase/auth';
+import type { ReceiptBreakdown } from '../types/receipt';
 
 export const API_BASE_URL = import.meta.env.VITE_MCP_SERVER_URL || 'http://localhost:8080';
 
+// -----------------------------------------------------------------------------
+// 1. TIMEOUT DEFAULTS
+// -----------------------------------------------------------------------------
+export const DEFAULT_TIMEOUT_MS = 30_000;      // 30 seconds for standard requests
+export const RECEIPT_TIMEOUT_MS = 60_000;      // 60 seconds for Gemini vision OCR
+export const CHAT_TIMEOUT_MS = 45_000;         // 45 seconds for agentic LLM reasoning
+
+// -----------------------------------------------------------------------------
+// 2. ERROR MODELING
+// -----------------------------------------------------------------------------
+
 /**
- * Builds HTTP headers including Firebase Auth Bearer token.
- * Falls back to x-dev-user-id in development mode.
+ * Standardized API Error class preserving HTTP status codes, error codes,
+ * and discriminating between network outages, timeouts, and server errors.
  */
-async function getAuthHeaders(user?: User | null): Promise<HeadersInit> {
-    const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-    };
+export class ApiError extends Error {
+    readonly status?: number;
+    readonly code?: string;
+    readonly details?: unknown;
 
-    if (user) {
-        try {
-            const token = await user.getIdToken();
-            if (token) {
-                headers['Authorization'] = `Bearer ${token}`;
-            }
-        } catch (err) {
-            console.warn('Could not retrieve Firebase ID token:', err);
-        }
-
-        // Include dev header for local development compatibility
-        headers['x-dev-user-id'] = user.uid;
+    constructor(message: string, status?: number, code?: string, details?: unknown) {
+        super(message);
+        this.name = 'ApiError';
+        this.status = status;
+        this.code = code;
+        this.details = details;
+        Object.setPrototypeOf(this, ApiError.prototype);
     }
 
-    return headers;
+    /** True if the request timed out before the server responded. */
+    get isTimeout(): boolean {
+        return this.code === 'TIMEOUT' || this.name === 'TimeoutError';
+    }
+
+    /** True if request failed due to client offline or DNS failure (no HTTP response). */
+    get isNetworkError(): boolean {
+        return this.status === undefined && !this.isTimeout;
+    }
+
+    /** True if the server rejected authorization (HTTP 401). */
+    get isUnauthorized(): boolean {
+        return this.status === 401;
+    }
+
+    /** True if client-side validation error (HTTP 4xx). */
+    get isClientError(): boolean {
+        return !!this.status && this.status >= 400 && this.status < 500;
+    }
+
+    /** True if backend service error (HTTP 5xx). */
+    get isServerError(): boolean {
+        return !!this.status && this.status >= 500;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 3. TYPES & DATA TRANSFER OBJECTS (DTOs)
+// -----------------------------------------------------------------------------
+
+export interface RequestOptions {
+    /** Authenticated Firebase user (used to obtain Bearer ID token) */
+    user?: User | null;
+    /** Request timeout in milliseconds (defaults to DEFAULT_TIMEOUT_MS) */
+    timeoutMs?: number;
+    /** Caller-supplied AbortSignal (e.g. from useEffect cleanup or UI cancel button) */
+    signal?: AbortSignal;
+    /** Additional HTTP headers */
+    headers?: Record<string, string>;
+    /** HTTP method */
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    /** Request body data (will be serialized to JSON if object) */
+    body?: unknown;
 }
 
 export interface ParseReceiptPayload {
@@ -34,69 +83,236 @@ export interface ParseReceiptPayload {
     userCategories?: string[];
 }
 
+export interface ParseReceiptResponse {
+    success: boolean;
+    breakdown: ReceiptBreakdown;
+}
+
+export interface ChatMessage {
+    role: 'user' | 'model';
+    text: string;
+}
+
 export interface ChatPayload {
-    history: Array<{ role: 'user' | 'model'; text: string }>;
+    history: ChatMessage[];
     message: string;
 }
 
-export const api = {
-    /**
-     * Sends a base64 encoded receipt image to the backend Gemini vision parser.
-     */
-    async parseReceipt(payload: ParseReceiptPayload, user?: User | null) {
-        const headers = await getAuthHeaders(user);
-        const response = await fetch(`${API_BASE_URL}/api/parse-receipt`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-                imageBase64: payload.imageBase64,
-                mimeType: payload.mimeType || 'image/jpeg',
-                userCategories: payload.userCategories || []
-            })
-        });
+export interface ChatResponse {
+    success: boolean;
+    reply: string;
+    toolCallsExecuted?: string[];
+}
 
-        if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            throw new Error(errData.error || `Server returned error (${response.status})`);
+export interface UsageSummary {
+    weekKey?: string;
+    totalTokensThisWeek: number;
+    agentCallsThisWeek: number;
+    receiptScansThisWeek: number;
+    lastUpdated?: string;
+}
+
+export interface UsageResponse {
+    success: boolean;
+    summary: UsageSummary;
+}
+
+// -----------------------------------------------------------------------------
+// 4. HELPER UTILITIES
+// -----------------------------------------------------------------------------
+
+/**
+ * Normalizes options so callers can pass either a full RequestOptions object
+ * or simply pass a Firebase User directly for backward-compatibility.
+ */
+function normalizeOptions(optionsOrUser?: RequestOptions | User | null): RequestOptions {
+    if (!optionsOrUser) {
+        return {};
+    }
+    // Check if the object is a Firebase User instance (has getIdToken method)
+    if ('getIdToken' in optionsOrUser && typeof optionsOrUser.getIdToken === 'function') {
+        return { user: optionsOrUser as User };
+    }
+    return optionsOrUser as RequestOptions;
+}
+
+/**
+ * Resolves Firebase ID token and builds standard headers.
+ */
+async function buildHeaders(options: RequestOptions): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...options.headers,
+    };
+
+    if (options.user) {
+        try {
+            const token = await options.user.getIdToken();
+            if (token) {
+                headers['Authorization'] = `Bearer ${token}`;
+            }
+        } catch (err) {
+            console.warn('[api] Could not retrieve Firebase ID token:', err);
         }
 
-        return response.json();
+        // Include dev user ID header for local emulator / proxy compatibility
+        headers['x-dev-user-id'] = options.user.uid;
+    }
+
+    return headers;
+}
+
+// -----------------------------------------------------------------------------
+// 5. CORE GENERIC REQUEST FUNCTION
+// -----------------------------------------------------------------------------
+
+/**
+ * Generic, type-safe HTTP client function with timeout, abort signal forwarding,
+ * and rich ApiError extraction.
+ */
+export async function request<TResponse>(
+    endpoint: string,
+    options: RequestOptions = {}
+): Promise<TResponse> {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const controller = new AbortController();
+    let isTimeoutTriggered = false;
+
+    // 1. Setup Timeout
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    if (timeoutMs > 0) {
+        timeoutId = setTimeout(() => {
+            isTimeoutTriggered = true;
+            controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+    }
+
+    // 2. Link external AbortSignal if caller provided one
+    let callerAbortHandler: (() => void) | undefined;
+    if (options.signal) {
+        if (options.signal.aborted) {
+            if (timeoutId) clearTimeout(timeoutId);
+            throw new ApiError('Request was aborted by caller', undefined, 'ABORTED');
+        }
+        callerAbortHandler = () => {
+            controller.abort(options.signal?.reason);
+        };
+        options.signal.addEventListener('abort', callerAbortHandler, { once: true });
+    }
+
+    try {
+        const url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+        const headers = await buildHeaders(options);
+
+        const fetchOptions: RequestInit = {
+            method: options.method ?? 'GET',
+            headers,
+            signal: controller.signal,
+        };
+
+        if (options.body !== undefined) {
+            fetchOptions.body = typeof options.body === 'string'
+                ? options.body
+                : JSON.stringify(options.body);
+        }
+
+        const response = await fetch(url, fetchOptions);
+
+        if (!response.ok) {
+            let errorData: any = {};
+            try {
+                errorData = await response.json();
+            } catch {
+                errorData = { error: response.statusText || `HTTP Error ${response.status}` };
+            }
+
+            const errorMessage = errorData.error || errorData.message || `Request failed with status ${response.status}`;
+            throw new ApiError(errorMessage, response.status, errorData.code, errorData);
+        }
+
+        return (await response.json()) as TResponse;
+    } catch (err: unknown) {
+        if (err instanceof ApiError) {
+            throw err;
+        }
+
+        if (isTimeoutTriggered) {
+            throw new ApiError(`Request timed out after ${timeoutMs}ms`, undefined, 'TIMEOUT', err);
+        }
+
+        if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            throw new ApiError('Request was cancelled', undefined, 'ABORTED', err);
+        }
+
+        const message = err instanceof Error ? err.message : 'Network request failed';
+        throw new ApiError(message, undefined, 'NETWORK_ERROR', err);
+    } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+        if (options.signal && callerAbortHandler) {
+            options.signal.removeEventListener('abort', callerAbortHandler);
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 6. DOMAIN API CLIENT
+// -----------------------------------------------------------------------------
+
+export const api = {
+    /**
+     * Low-level generic HTTP request wrapper for custom endpoints.
+     */
+    request,
+
+    /**
+     * Sends a base64 encoded receipt image to the backend Gemini vision parser.
+     * Default timeout is 60 seconds.
+     */
+    async parseReceipt(
+        payload: ParseReceiptPayload,
+        optionsOrUser?: RequestOptions | User | null
+    ): Promise<ParseReceiptResponse> {
+        const options = normalizeOptions(optionsOrUser);
+        return request<ParseReceiptResponse>('/api/parse-receipt', {
+            method: 'POST',
+            timeoutMs: options.timeoutMs ?? RECEIPT_TIMEOUT_MS,
+            body: {
+                imageBase64: payload.imageBase64,
+                mimeType: payload.mimeType || 'image/jpeg',
+                userCategories: payload.userCategories || [],
+            },
+            ...options,
+        });
     },
 
     /**
      * Sends a message and conversational history to the AI agent chat endpoint.
+     * Default timeout is 45 seconds.
      */
-    async chat(payload: ChatPayload, user?: User | null) {
-        const headers = await getAuthHeaders(user);
-        const response = await fetch(`${API_BASE_URL}/api/chat`, {
+    async chat(
+        payload: ChatPayload,
+        optionsOrUser?: RequestOptions | User | null
+    ): Promise<ChatResponse> {
+        const options = normalizeOptions(optionsOrUser);
+        return request<ChatResponse>('/api/chat', {
             method: 'POST',
-            headers,
-            body: JSON.stringify(payload)
+            timeoutMs: options.timeoutMs ?? CHAT_TIMEOUT_MS,
+            body: payload,
+            ...options,
         });
-
-        if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            throw new Error(errData.error || `Chat error (${response.status})`);
-        }
-
-        return response.json();
     },
 
     /**
      * Retrieves weekly token and call usage stats for the authenticated user.
+     * Default timeout is 30 seconds.
      */
-    async getUsage(user?: User | null) {
-        const headers = await getAuthHeaders(user);
-        const response = await fetch(`${API_BASE_URL}/usage`, {
+    async getUsage(
+        optionsOrUser?: RequestOptions | User | null
+    ): Promise<UsageResponse> {
+        const options = normalizeOptions(optionsOrUser);
+        return request<UsageResponse>('/usage', {
             method: 'GET',
-            headers
+            ...options,
         });
-
-        if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            throw new Error(errData.error || `Failed to fetch usage (${response.status})`);
-        }
-
-        return response.json();
-    }
+    },
 };

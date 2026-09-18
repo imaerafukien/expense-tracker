@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { api } from '../services/api';
+import { api, ApiError } from '../services/api';
 import { Sparkles, X, Send, Bot, Database } from 'lucide-react';
 import './AiChatDrawer.css';
 
@@ -62,9 +62,18 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
             setMessages([...updatedMessages, { role: 'model', text: replyText, toolsExecuted: tools }]);
         } catch (error: unknown) {
             console.error('Chat error:', error);
-            const errText = error instanceof Error
-                ? error.message
-                : 'Sorry, I encountered an issue connecting to the AI co-pilot service.';
+            let errText = 'Sorry, I encountered an issue connecting to the AI co-pilot service.';
+            if (error instanceof ApiError) {
+                if (error.isTimeout) {
+                    errText = 'The AI co-pilot request timed out. Please try again.';
+                } else if (error.isUnauthorized) {
+                    errText = 'Your session has expired. Please refresh the page and log in again.';
+                } else {
+                    errText = error.message;
+                }
+            } else if (error instanceof Error) {
+                errText = error.message;
+            }
             setMessages([...updatedMessages, { role: 'model', text: `⚠️ ${errText}` }]);
         } finally {
             setIsLoading(false);
