@@ -1,11 +1,20 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { getAccounts, getCategories, addTransaction, updateTransaction } from '../firebase/db';
-import type { Account, Category } from '../firebase/db';
+import {
+    getAccounts,
+    getCategories,
+    addTransaction,
+    updateTransaction,
+    getContacts,
+    addDebtRecord,
+    type Account,
+    type Category,
+    type Contact
+} from '../firebase/db';
 import { storage } from '../firebase/config';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { api } from '../services/api';
-import { X, UploadCloud, Sparkles, CheckSquare, Square, ShoppingBag, ArrowRight, AlertCircle, Info } from 'lucide-react';
+import { X, UploadCloud, Sparkles, CheckSquare, Square, ShoppingBag, ArrowRight, AlertCircle, Info, Users } from 'lucide-react';
 import './ReceiptScannerModal.css';
 
 export interface ReceiptItem {
@@ -44,6 +53,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     // Data state
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [categories, setCategories] = useState<Category[]>([]);
+    const [contacts, setContacts] = useState<Contact[]>([]);
     const [selectedAccountId, setSelectedAccountId] = useState<string>('');
     const [selectedCategoryName, setSelectedCategoryName] = useState<string>('Food & Dining');
 
@@ -59,17 +69,19 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const [merchant, setMerchant] = useState<string>('');
     const [date, setDate] = useState<string>('');
     const [itemSelection, setItemSelection] = useState<Record<string, boolean>>({});
-
+    const [itemAssignments, setItemAssignments] = useState<Record<string, string>>({});
 
     useEffect(() => {
         if (!user) return;
         const load = async () => {
-            const [accs, cats] = await Promise.all([
+            const [accs, cats, cnts] = await Promise.all([
                 getAccounts(user.uid),
-                getCategories(user.uid)
+                getCategories(user.uid),
+                getContacts(user.uid)
             ]);
             setAccounts(accs);
             setCategories(cats);
+            setContacts(cnts);
             if (accs.length > 0) {
                 // Default to wallet or first account
                 const defaultAcc = accs.find(a => a.type === 'wallet') || accs[0];
@@ -252,6 +264,32 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                     .catch(err => console.warn('Background receipt photo upload skipped or failed:', err));
             }
 
+            // 4. Create debt records for unselected items assigned to contacts
+            const unselectedAssigned = breakdown.items.filter(
+                item => itemSelection[item.id] === false && itemAssignments[item.id]
+            );
+
+            for (const item of unselectedAssigned) {
+                const contactId = itemAssignments[item.id];
+                const contact = contacts.find(c => c.id === contactId);
+                if (contact && contact.id) {
+                    const itemProrated = Math.round(item.totalPrice * scalingFactor * 100) / 100;
+                    await addDebtRecord({
+                        userId: user.uid,
+                        contactId: contact.id,
+                        contactName: contact.name,
+                        transactionId: transactionId || undefined,
+                        type: 'receivable',
+                        amount: itemProrated,
+                        amountSettled: 0,
+                        remainingAmount: itemProrated,
+                        status: 'pending',
+                        notes: `Receipt share at ${merchant || breakdown.merchant}: ${item.name}`,
+                        createdAt: new Date()
+                    }).catch(err => console.warn('Could not auto-create debt record for item:', err));
+                }
+            }
+
             onTransactionAdded();
             handleClose();
         } catch (error) {
@@ -268,6 +306,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setPreviewUrl(null);
         setSelectedFile(null);
         setItemSelection({});
+        setItemAssignments({});
         setErrorMessage(null);
         onClose();
     };
@@ -418,32 +457,50 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                     {breakdown.items.map((item) => {
                                         const isSelected = itemSelection[item.id] !== false;
                                         return (
-                                            <div
-                                                key={item.id}
-                                                className={`receipt-item-row ${isSelected ? '' : 'deselected'}`}
-                                                onClick={() => toggleItem(item.id)}
-                                            >
-                                                <div className="receipt-item-left">
-                                                    {isSelected ? (
-                                                        <CheckSquare size={18} color="#10B981" />
-                                                    ) : (
-                                                        <Square size={18} color="var(--text-muted)" />
-                                                    )}
-                                                    <div>
-                                                        <div className="receipt-item-name">{item.name}</div>
-                                                        <div className="receipt-item-details">
-                                                            {item.quantity} pc(s) × ₱{item.unitPrice.toFixed(2)} • {item.suggestedCategory}
-                                                            {calculations.hasAddons && (
-                                                                <span className="receipt-item-net-badge">
-                                                                    {calculations.isVatInclusive ? 'VAT Incl.' : 'Pre-Tax'}
-                                                                </span>
-                                                            )}
+                                            <div key={item.id} style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
+                                                <div
+                                                    className={`receipt-item-row ${isSelected ? '' : 'deselected'}`}
+                                                    onClick={() => toggleItem(item.id)}
+                                                >
+                                                    <div className="receipt-item-left">
+                                                        {isSelected ? (
+                                                            <CheckSquare size={18} color="#10B981" />
+                                                        ) : (
+                                                            <Square size={18} color="var(--text-muted)" />
+                                                        )}
+                                                        <div>
+                                                            <div className="receipt-item-name">{item.name}</div>
+                                                            <div className="receipt-item-details">
+                                                                {item.quantity} pc(s) × ₱{item.unitPrice.toFixed(2)} • {item.suggestedCategory}
+                                                                {calculations.hasAddons && (
+                                                                    <span className="receipt-item-net-badge">
+                                                                        {calculations.isVatInclusive ? 'VAT Incl.' : 'Pre-Tax'}
+                                                                    </span>
+                                                                )}
+                                                            </div>
                                                         </div>
                                                     </div>
+                                                    <div className="receipt-item-price">
+                                                        ₱{item.totalPrice.toFixed(2)}
+                                                    </div>
                                                 </div>
-                                                <div className="receipt-item-price">
-                                                    ₱{item.totalPrice.toFixed(2)}
-                                                </div>
+
+                                                {!isSelected && contacts.length > 0 && (
+                                                    <div className="receipt-item-assign-row" onClick={(e) => e.stopPropagation()}>
+                                                        <Users size={14} color="var(--accent-primary)" />
+                                                        <span>Friend's Share:</span>
+                                                        <select
+                                                            value={itemAssignments[item.id] || ''}
+                                                            onChange={(e) => setItemAssignments(prev => ({ ...prev, [item.id]: e.target.value }))}
+                                                            className="receipt-assign-select"
+                                                        >
+                                                            <option value="">Do not track as debt</option>
+                                                            {contacts.map(c => (
+                                                                <option key={c.id} value={c.id}>Track for: {c.name}</option>
+                                                            ))}
+                                                        </select>
+                                                    </div>
+                                                )}
                                             </div>
                                         );
                                     })}
