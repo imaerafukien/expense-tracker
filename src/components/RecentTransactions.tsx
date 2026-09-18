@@ -3,6 +3,7 @@ import { ArrowUpRight, ArrowDownRight, ArrowRightLeft, MoreHorizontal, Edit2, Tr
 import { format } from 'date-fns';
 import { deleteTransaction } from '../firebase/db';
 import type { Transaction } from '../firebase/db';
+import { formatCurrency } from '../utils/formatters';
 import './RecentTransactions.css';
 
 interface RecentTransactionsProps {
@@ -27,13 +28,6 @@ export default function RecentTransactions({ transactions, onEditTransaction, on
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
-
-    const formatAmount = (amount: number) => {
-        return new Intl.NumberFormat('en-PH', {
-            style: 'currency',
-            currency: 'PHP',
-        }).format(amount);
-    };
 
     const handleDelete = async (txId: string) => {
         if (!window.confirm('Are you sure you want to delete this transaction?')) return;
@@ -108,7 +102,7 @@ export default function RecentTransactions({ transactions, onEditTransaction, on
 
                         <div className="tx-trailing">
                             <div className={`tx-amount ${tx.type === 'income' ? 'text-success' : (tx.type === 'transfer' ? 'text-transfer' : '')}`}>
-                                {tx.type === 'income' ? '+' : (tx.type === 'expense' ? '-' : '')}{formatAmount(tx.amount)}
+                                {tx.type === 'income' ? '+' : (tx.type === 'expense' ? '-' : '')}{formatCurrency(tx.amount)}
                             </div>
                             <div className="tx-date">{format(tx.date, 'MMM dd, yyyy')}</div>
                         </div>

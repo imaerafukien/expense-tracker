@@ -14,6 +14,7 @@ import {
 import { storage } from '../firebase/config';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { api } from '../services/api';
+import { formatCurrency } from '../utils/formatters';
 import { X, UploadCloud, Sparkles, CheckSquare, Square, ShoppingBag, ArrowRight, AlertCircle, Info, Users } from 'lucide-react';
 import './ReceiptScannerModal.css';
 
@@ -471,7 +472,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                                         <div>
                                                             <div className="receipt-item-name">{item.name}</div>
                                                             <div className="receipt-item-details">
-                                                                {item.quantity} pc(s) × ₱{item.unitPrice.toFixed(2)} • {item.suggestedCategory}
+                                                                {item.quantity} pc(s) × {formatCurrency(item.unitPrice)} • {item.suggestedCategory}
                                                                 {calculations.hasAddons && (
                                                                     <span className="receipt-item-net-badge">
                                                                         {calculations.isVatInclusive ? 'VAT Incl.' : 'Pre-Tax'}
@@ -481,7 +482,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                                         </div>
                                                     </div>
                                                     <div className="receipt-item-price">
-                                                        ₱{item.totalPrice.toFixed(2)}
+                                                        {formatCurrency(item.totalPrice)}
                                                     </div>
                                                 </div>
 
@@ -511,37 +512,37 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                             <div className="bill-split-summary">
                                 <div className="bill-split-row">
                                     <span>Receipt Grand Total:</span>
-                                    <span style={{ fontWeight: 600 }}>₱{breakdown.total.toFixed(2)}</span>
+                                    <span style={{ fontWeight: 600 }}>{formatCurrency(breakdown.total)}</span>
                                 </div>
 
                                 {calculations.hasAddons && (
                                     <div className="bill-split-addons">
                                         <div className="bill-split-row sub-row">
                                             <span>Selected Items Subtotal:</span>
-                                            <span>₱{calculations.selectedSubtotal.toFixed(2)}</span>
+                                            <span>{formatCurrency(calculations.selectedSubtotal)}</span>
                                         </div>
                                         {calculations.proratedDiscount > 0 && (
                                             <div className="bill-split-row sub-row discount-row">
                                                 <span>Prorated Discount:</span>
-                                                <span>-₱{calculations.proratedDiscount.toFixed(2)}</span>
+                                                <span>-{formatCurrency(calculations.proratedDiscount)}</span>
                                             </div>
                                         )}
                                         {!calculations.isVatInclusive && calculations.proratedTax > 0 && (
                                             <div className="bill-split-row sub-row">
                                                 <span>Prorated Tax:</span>
-                                                <span>+₱{calculations.proratedTax.toFixed(2)}</span>
+                                                <span>+{formatCurrency(calculations.proratedTax)}</span>
                                             </div>
                                         )}
                                         {calculations.proratedService > 0 && (
                                             <div className="bill-split-row sub-row">
                                                 <span>Prorated Service Charge:</span>
-                                                <span>+₱{calculations.proratedService.toFixed(2)}</span>
+                                                <span>+{formatCurrency(calculations.proratedService)}</span>
                                             </div>
                                         )}
                                         {calculations.isVatInclusive && calculations.proratedTax > 0 && (
                                             <div className="bill-split-row sub-row" style={{ fontStyle: 'italic', opacity: 0.85 }}>
                                                 <span>VAT (12% included in subtotal):</span>
-                                                <span>₱{calculations.proratedTax.toFixed(2)}</span>
+                                                <span>{formatCurrency(calculations.proratedTax)}</span>
                                             </div>
                                         )}
                                     </div>
@@ -550,12 +551,12 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                 {calculations.excludedTotal > 0 && (
                                     <div className="bill-split-row excluded-row">
                                         <span>Excluded / Shared with Friends:</span>
-                                        <span>-₱{calculations.excludedTotal.toFixed(2)}</span>
+                                        <span>-{formatCurrency(calculations.excludedTotal)}</span>
                                     </div>
                                 )}
                                 <div className="bill-split-row total-row">
                                     <span>Your Payable Share ({calculations.selectedCount} of {breakdown.items.length} items):</span>
-                                    <span style={{ color: '#10B981' }}>₱{calculations.payableTotal.toFixed(2)}</span>
+                                    <span style={{ color: '#10B981' }}>{formatCurrency(calculations.payableTotal)}</span>
                                 </div>
                             </div>
                         </>
@@ -575,7 +576,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                             style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
                         >
                             <ShoppingBag size={16} />
-                            {isSaving ? 'Saving...' : `Record ₱${calculations.payableTotal.toFixed(2)} Expense`}
+                            {isSaving ? 'Saving...' : `Record ${formatCurrency(calculations.payableTotal)} Expense`}
                             <ArrowRight size={16} />
                         </button>
                     )}

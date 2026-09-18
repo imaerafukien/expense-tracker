@@ -1,4 +1,5 @@
 import { type ReactNode } from 'react';
+import { formatCurrency } from '../utils/formatters';
 import './SummaryCard.css';
 
 interface SummaryCardProps {
@@ -13,10 +14,7 @@ interface SummaryCardProps {
 }
 
 export default function SummaryCard({ title, amount, icon, trend, color = 'primary' }: SummaryCardProps) {
-    const formattedAmount = new Intl.NumberFormat('en-PH', {
-        style: 'currency',
-        currency: 'PHP',
-    }).format(amount);
+    const formattedAmount = formatCurrency(amount);
 
     return (
         <div className={`summary-card card-${color}`}>

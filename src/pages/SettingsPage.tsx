@@ -14,6 +14,7 @@ import {
 } from '../firebase/db';
 import type { Account, Category } from '../firebase/db';
 import { api } from '../services/api';
+import { formatCurrency, formatNumber } from '../utils/formatters';
 import { Wallet, Tag, Plus, User, Edit2, Trash2, Check, X, Sparkles, RefreshCw } from 'lucide-react';
 
 interface UsageStats {
@@ -280,12 +281,12 @@ export default function SettingsPage() {
                                                     <span style={{ fontWeight: 500 }}>{acc.name}</span>
                                                     {acc.type === 'credit' ? (
                                                         <div style={{ fontSize: '0.75rem', color: '#f87171' }}>
-                                                            CREDIT CARD LIABILITY • ₱{(acc.balance || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })} Owed
-                                                            {acc.creditLimit ? ` • Limit: ₱${acc.creditLimit.toLocaleString('en-PH')}` : ''}
+                                                            CREDIT CARD LIABILITY • {formatCurrency(acc.balance || 0)} Owed
+                                                            {acc.creditLimit ? ` • Limit: ${formatCurrency(acc.creditLimit, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}` : ''}
                                                         </div>
                                                     ) : (
                                                         <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                                            {acc.type.toUpperCase()} • ₱{(acc.balance || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                                                            {acc.type.toUpperCase()} • {formatCurrency(acc.balance || 0)}
                                                         </div>
                                                     )}
                                                 </div>
@@ -427,7 +428,7 @@ export default function SettingsPage() {
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem', marginBottom: '1rem' }}>
                                 <div style={{ background: 'rgba(0,0,0,0.2)', padding: '0.75rem', borderRadius: '0.5rem', textAlign: 'center' }}>
                                     <div style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--accent-primary)' }}>
-                                        {usage ? usage.totalTokensThisWeek.toLocaleString() : '0'}
+                                        {usage ? formatNumber(usage.totalTokensThisWeek) : '0'}
                                     </div>
                                     <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Tokens (Week)</div>
                                 </div>

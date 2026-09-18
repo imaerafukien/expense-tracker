@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import SummaryCard from '../components/SummaryCard';
+import { formatCurrency } from '../utils/formatters';
 import {
     getContacts,
     addContact,
@@ -105,14 +106,6 @@ export default function DebtTrackerPage() {
             activeCount: contacts.filter(c => Math.abs(c.currentBalance || 0) > 0.01).length
         };
     }, [debts, contacts]);
-
-    // Format currency
-    const formatAmount = (amount: number) => {
-        return new Intl.NumberFormat('en-PH', {
-            style: 'currency',
-            currency: 'PHP',
-        }).format(amount);
-    };
 
     // Actions
     const handleCreateContact = async (e: React.FormEvent) => {
@@ -325,7 +318,7 @@ export default function DebtTrackerPage() {
                                                             {isOwed ? 'Owes You' : owes ? 'You Owe' : 'All Settled'}
                                                         </span>
                                                         <span className="contact-balance-amount">
-                                                            {formatAmount(Math.abs(bal))}
+                                                            {formatCurrency(Math.abs(bal))}
                                                         </span>
                                                     </div>
 
@@ -399,9 +392,9 @@ export default function DebtTrackerPage() {
                                                             {record.type === 'receivable' ? 'Receivable' : 'Payable'}
                                                         </span>
                                                     </td>
-                                                    <td>{formatAmount(record.amount)}</td>
+                                                    <td>{formatCurrency(record.amount)}</td>
                                                     <td style={{ fontWeight: 700, color: remaining > 0 ? 'var(--text-primary)' : 'var(--text-muted)' }}>
-                                                        {formatAmount(remaining)}
+                                                        {formatCurrency(remaining)}
                                                     </td>
                                                     <td>
                                                         <span className={`status-pill ${record.status}`}>
@@ -568,7 +561,7 @@ export default function DebtTrackerPage() {
                                     <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Contact</div>
                                     <div style={{ fontWeight: 600, fontSize: '1rem' }}>{settlingDebt.contactName}</div>
                                     <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '4px' }}>
-                                        Remaining: <strong>{formatAmount(settlingDebt.remainingAmount || settlingDebt.amount)}</strong>
+                                        Remaining: <strong>{formatCurrency(settlingDebt.remainingAmount || settlingDebt.amount)}</strong>
                                     </div>
                                 </div>
 

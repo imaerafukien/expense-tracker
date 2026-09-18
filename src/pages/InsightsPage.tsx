@@ -4,6 +4,7 @@ import { usePeriod } from '../context/PeriodContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import PeriodSelector from '../components/PeriodSelector';
+import { formatCurrency } from '../utils/formatters';
 import { getAccounts, getContacts, getInvestments, subscribeToTransactions } from '../firebase/db';
 import type { Transaction, Account, Contact, InvestmentHolding } from '../firebase/db';
 import {
@@ -58,13 +59,6 @@ export default function InsightsPage() {
 
         return () => unsubscribe();
     }, [user, loadFinancialData]);
-
-    const formatCurrency = (amount: number) => {
-        return new Intl.NumberFormat('en-PH', {
-            style: 'currency',
-            currency: 'PHP',
-        }).format(amount);
-    };
 
     // Filter transactions to selected period
     const periodTransactions = useMemo(() => {

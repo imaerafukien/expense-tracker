@@ -3,6 +3,7 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YA
 import { format, isSameYear, isSameMonth, getMonth, subMonths, startOfMonth } from 'date-fns';
 import { usePeriod } from '../context/PeriodContext';
 import type { Transaction } from '../firebase/db';
+import { formatCurrency, formatCompactCurrency } from '../utils/formatters';
 import './BalanceChart.css';
 
 interface BalanceChartProps {
@@ -197,11 +198,7 @@ export default function BalanceChart({ transactions }: BalanceChartProps) {
                             axisLine={false}
                             tickLine={false}
                             tick={{ fill: 'var(--text-secondary)', fontSize: 12 }}
-                            tickFormatter={(val: number) => {
-                                if (Math.abs(val) >= 1_000_000) return `₱${(val / 1_000_000).toFixed(1)}M`;
-                                if (Math.abs(val) >= 1_000) return `₱${(val / 1_000).toFixed(0)}k`;
-                                return `₱${val}`;
-                            }}
+                            tickFormatter={(val: number) => formatCompactCurrency(val)}
                         />
                         <Tooltip
                             contentStyle={{
@@ -212,7 +209,7 @@ export default function BalanceChart({ transactions }: BalanceChartProps) {
                             }}
                             itemStyle={{ color: 'var(--accent-primary)' }}
                             formatter={(value: any) => [
-                                `₱${Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+                                formatCurrency(value),
                                 'Balance'
                             ]}
                         />

@@ -27,6 +27,7 @@ import {
     type Account
 } from '../firebase/db';
 import type { InvestmentCategory, InvestmentHolding } from '../types/accounting';
+import { formatCurrency } from '../utils/formatters';
 import './InvestmentsPage.css';
 
 const COLOR_PRESETS = [
@@ -109,15 +110,6 @@ export default function InvestmentsPage() {
     useEffect(() => {
         loadAllData();
     }, [loadAllData]);
-
-    // Currency Formatter
-    const formatCurrency = (val: number) => {
-        return new Intl.NumberFormat('en-PH', {
-            style: 'currency',
-            currency: 'PHP',
-            minimumFractionDigits: 2,
-        }).format(val);
-    };
 
     // Summary Metrics
     const metrics = useMemo(() => {
