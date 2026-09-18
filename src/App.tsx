@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { PeriodProvider } from './context/PeriodContext';
+import { FinancialDataProvider } from './context/FinancialDataContext';
 import ErrorBoundary from './components/ErrorBoundary';
 
 const Login = lazy(() => import('./pages/Login'));
@@ -18,7 +19,11 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   if (loading) return <div className="loading-screen">Loading...</div>;
   if (!user) return <Navigate to="/login" replace />;
 
-  return <PeriodProvider>{children}</PeriodProvider>;
+  return (
+    <FinancialDataProvider>
+      <PeriodProvider>{children}</PeriodProvider>
+    </FinancialDataProvider>
+  );
 }
 
 function App() {

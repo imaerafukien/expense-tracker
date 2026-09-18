@@ -8,6 +8,7 @@ import {
     orderBy,
     getDocs,
     Timestamp,
+    onSnapshot
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData } from './helpers';
@@ -75,3 +76,25 @@ export const deleteCategory = async (userId: string, categoryId: string) => {
         throw error;
     }
 };
+
+export const subscribeToCategories = (
+    userId: string,
+    callback: (categories: Category[]) => void
+): (() => void) => {
+    const q = query(collection(db, 'users', userId, 'categories'), orderBy('name', 'asc'));
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const cats = snapshot.docs.map(docSnapshot => ({
+                id: docSnapshot.id,
+                ...docSnapshot.data(),
+                createdAt: docSnapshot.data().createdAt?.toDate()
+            } as Category));
+            callback(cats);
+        },
+        (error) => {
+            console.error("Error subscribing to categories: ", error);
+        }
+    );
+};
+

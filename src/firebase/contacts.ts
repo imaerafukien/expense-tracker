@@ -7,7 +7,8 @@ import {
     query,
     orderBy,
     getDocs,
-    Timestamp
+    Timestamp,
+    onSnapshot
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData } from './helpers';
@@ -77,3 +78,29 @@ export const deleteContact = async (userId: string, contactId: string) => {
         throw error;
     }
 };
+
+export const subscribeToContacts = (
+    userId: string,
+    callback: (contacts: Contact[]) => void
+): (() => void) => {
+    const q = query(collection(db, 'users', userId, 'contacts'), orderBy('name', 'asc'));
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const contacts = snapshot.docs.map(docSnapshot => {
+                const data = docSnapshot.data();
+                return {
+                    id: docSnapshot.id,
+                    ...data,
+                    createdAt: data.createdAt?.toDate(),
+                    updatedAt: data.updatedAt?.toDate()
+                } as Contact;
+            });
+            callback(contacts);
+        },
+        (error) => {
+            console.error("Error subscribing to contacts: ", error);
+        }
+    );
+};
+

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { usePeriod } from '../context/PeriodContext';
@@ -11,40 +11,29 @@ import RecentTransactions from '../components/RecentTransactions';
 import AddTransactionModal from '../components/AddTransactionModal';
 import ReceiptScannerModal from '../components/ReceiptScannerModal';
 import { Wallet, TrendingUp, TrendingDown, CreditCard, Plus, Sparkles } from 'lucide-react';
-import { getAccounts, subscribeToTransactions } from '../firebase/db';
-import type { Transaction, Account } from '../firebase/db';
+import { subscribeToTransactions } from '../firebase/db';
+import type { Transaction } from '../firebase/db';
+import { useFinancialData } from '../context/FinancialDataContext';
 
 export default function Dashboard() {
     const { user } = useAuth();
     const { isInPeriod, periodLabel, selectedMonth } = usePeriod();
+    const { accounts } = useFinancialData();
     const navigate = useNavigate();
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
     const [transactions, setTransactions] = useState<Transaction[]>([]);
-    const [accounts, setAccounts] = useState<Account[]>([]);
-
-    const loadAccounts = useCallback(async () => {
-        if (!user) return;
-        try {
-            const accs = await getAccounts(user.uid);
-            setAccounts(accs);
-        } catch (e) {
-            console.error('Error fetching accounts:', e);
-        }
-    }, [user]);
 
     useEffect(() => {
         if (!user) return;
 
-        loadAccounts();
         const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
             setTransactions(txs);
-            loadAccounts();
         });
 
         return () => unsubscribe();
-    }, [user, loadAccounts]);
+    }, [user]);
 
     // Period filtered transactions
     const periodTransactions = useMemo(() => {
@@ -86,7 +75,6 @@ export default function Dashboard() {
     const handleCloseModal = () => {
         setIsAddModalOpen(false);
         setEditingTransaction(null);
-        loadAccounts();
     };
 
     return (
@@ -170,13 +158,8 @@ export default function Dashboard() {
             />
             <ReceiptScannerModal
                 isOpen={isReceiptModalOpen}
-                onClose={() => {
-                    setIsReceiptModalOpen(false);
-                    loadAccounts();
-                }}
-                onTransactionAdded={() => {
-                    loadAccounts();
-                }}
+                onClose={() => setIsReceiptModalOpen(false)}
+                onTransactionAdded={() => setIsReceiptModalOpen(false)}
             />
         </div>
     );

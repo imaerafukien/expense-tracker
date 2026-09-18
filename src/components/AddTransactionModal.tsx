@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
-import { addTransaction, updateTransaction, getAccounts, getCategories } from '../firebase/db';
-import type { Transaction, Account, Category } from '../firebase/db';
+import { addTransaction, updateTransaction } from '../firebase/db';
+import type { Transaction } from '../firebase/db';
 import { useAuth } from '../context/AuthContext';
+import { useFinancialData } from '../context/FinancialDataContext';
 import './AddTransactionModal.css';
 
 interface AddTransactionModalProps {
@@ -13,6 +14,7 @@ interface AddTransactionModalProps {
 
 export default function AddTransactionModal({ isOpen, onClose, transactionToEdit }: AddTransactionModalProps) {
     const { user } = useAuth();
+    const { accounts: accountsList, categories: categoriesList } = useFinancialData();
 
     const [type, setType] = useState<'expense' | 'income' | 'transfer'>('expense');
     const [amount, setAmount] = useState('');
@@ -23,30 +25,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
     const [note, setNote] = useState('');
     const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
     const [formError, setFormError] = useState<string | null>(null);
-
-    const [accountsList, setAccountsList] = useState<Account[]>([]);
-    const [categoriesList, setCategoriesList] = useState<Category[]>([]);
     const [isSubmitting, setIsSubmitting] = useState(false);
-
-    // Fetch dynamic accounts & categories whenever modal opens
-    useEffect(() => {
-        if (!user || !isOpen) return;
-
-        const loadData = async () => {
-            try {
-                const [accs, cats] = await Promise.all([
-                    getAccounts(user.uid),
-                    getCategories(user.uid)
-                ]);
-                setAccountsList(accs);
-                setCategoriesList(cats);
-            } catch (err) {
-                console.error("Error loading accounts/categories: ", err);
-            }
-        };
-
-        loadData();
-    }, [user, isOpen]);
 
     // Populate form if in Edit mode, or reset if in Create mode
     useEffect(() => {

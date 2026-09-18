@@ -1,16 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
-    getAccounts,
-    getCategories,
     addTransaction,
     updateTransaction,
-    getContacts,
-    addDebtRecord,
-    type Account,
-    type Category,
-    type Contact
+    addDebtRecord
 } from '../firebase/db';
+import { useFinancialData } from '../context/FinancialDataContext';
 import { storage } from '../firebase/config';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { api } from '../services/api';
@@ -51,10 +46,8 @@ interface ReceiptScannerModalProps {
 export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdded }: ReceiptScannerModalProps) {
     const { user } = useAuth();
 
-    // Data state
-    const [accounts, setAccounts] = useState<Account[]>([]);
-    const [categories, setCategories] = useState<Category[]>([]);
-    const [contacts, setContacts] = useState<Contact[]>([]);
+    // Cached reference data
+    const { accounts, categories, contacts } = useFinancialData();
     const [selectedAccountId, setSelectedAccountId] = useState<string>('');
     const [selectedCategoryName, setSelectedCategoryName] = useState<string>('Food & Dining');
 
@@ -72,25 +65,13 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const [itemSelection, setItemSelection] = useState<Record<string, boolean>>({});
     const [itemAssignments, setItemAssignments] = useState<Record<string, string>>({});
 
+    // Set initial default account when accounts are ready
     useEffect(() => {
-        if (!user) return;
-        const load = async () => {
-            const [accs, cats, cnts] = await Promise.all([
-                getAccounts(user.uid),
-                getCategories(user.uid),
-                getContacts(user.uid)
-            ]);
-            setAccounts(accs);
-            setCategories(cats);
-            setContacts(cnts);
-            if (accs.length > 0) {
-                // Default to wallet or first account
-                const defaultAcc = accs.find(a => a.type === 'wallet') || accs[0];
-                setSelectedAccountId(defaultAcc.id || '');
-            }
-        };
-        load();
-    }, [user]);
+        if (accounts.length > 0 && !selectedAccountId) {
+            const defaultAcc = accounts.find(a => a.type === 'wallet') || accounts[0];
+            setSelectedAccountId(defaultAcc.id || '');
+        }
+    }, [accounts, selectedAccountId]);
 
     const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
