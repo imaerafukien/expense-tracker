@@ -5,6 +5,7 @@ import type { Transaction } from '../firebase/db';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
 import { validateTransactionForm } from '../utils/validators';
+import { formatLocalDateToInput } from '../utils/formatters';
 import './AddTransactionModal.css';
 
 interface AddTransactionModalProps {
@@ -24,7 +25,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
     const [toAccount, setToAccount] = useState('');
     const [merchant, setMerchant] = useState('');
     const [note, setNote] = useState('');
-    const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+    const [date, setDate] = useState(formatLocalDateToInput());
     const [formError, setFormError] = useState<string | null>(null);
     const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
     const [isSubmitting, setIsSubmitting] = useState(false);
@@ -41,7 +42,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
             setToAccount(transactionToEdit.toAccount || '');
             setMerchant(transactionToEdit.merchant || '');
             setNote(transactionToEdit.note || '');
-            setDate(transactionToEdit.date ? transactionToEdit.date.toISOString().split('T')[0] : new Date().toISOString().split('T')[0]);
+            setDate(formatLocalDateToInput(transactionToEdit.date));
         } else {
             setType('expense');
             setAmount('');
@@ -50,7 +51,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
             setToAccount('');
             setMerchant('');
             setNote('');
-            setDate(new Date().toISOString().split('T')[0]);
+            setDate(formatLocalDateToInput());
         }
     }, [transactionToEdit, isOpen]);
 

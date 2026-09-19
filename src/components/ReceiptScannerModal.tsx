@@ -9,7 +9,7 @@ import { useFinancialData } from '../context/FinancialDataContext';
 import { storage } from '../firebase/config';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { api, ApiError } from '../services/api';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { useBillSplitting } from '../hooks/useBillSplitting';
 import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
 import { X, UploadCloud, Sparkles, CheckSquare, Square, ShoppingBag, ArrowRight, AlertCircle, Info, Users } from 'lucide-react';
@@ -105,7 +105,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
             setBreakdown(data);
             setMerchant(data.merchant || '');
-            setDate(data.date || new Date().toISOString().split('T')[0]);
+            setDate(data.date || formatLocalDateToInput());
 
         } catch (error: unknown) {
             console.error('Failed to parse receipt:', error);

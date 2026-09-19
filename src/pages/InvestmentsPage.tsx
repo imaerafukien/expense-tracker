@@ -27,7 +27,7 @@ import {
     type Account
 } from '../firebase/db';
 import type { InvestmentCategory, InvestmentHolding } from '../types/accounting';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import './InvestmentsPage.css';
 
 const COLOR_PRESETS = [
@@ -76,7 +76,7 @@ export default function InvestmentsPage() {
     // Form States - Event Log
     const [logType, setLogType] = useState<'contribution' | 'withdrawal' | 'dividend'>('contribution');
     const [logAmount, setLogAmount] = useState('');
-    const [logDate, setLogDate] = useState(new Date().toISOString().split('T')[0]);
+    const [logDate, setLogDate] = useState(formatLocalDateToInput());
     const [logAccountId, setLogAccountId] = useState('');
     const [logNote, setLogNote] = useState('');
 
@@ -213,7 +213,7 @@ export default function InvestmentsPage() {
         setActiveHoldingForLog(h);
         setLogType('contribution');
         setLogAmount('');
-        setLogDate(new Date().toISOString().split('T')[0]);
+        setLogDate(formatLocalDateToInput());
         setLogAccountId(accounts[0]?.id || '');
         setLogNote('');
         setIsLogModalOpen(true);

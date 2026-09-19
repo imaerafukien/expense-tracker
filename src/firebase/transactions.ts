@@ -1,17 +1,16 @@
 import {
     collection,
-    addDoc,
     doc,
-    getDoc,
-    updateDoc,
-    deleteDoc,
     query,
     where,
     orderBy,
     getDocs,
     Timestamp,
     increment,
-    onSnapshot
+    onSnapshot,
+    runTransaction,
+    type DocumentReference,
+    type DocumentSnapshot
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
@@ -45,93 +44,193 @@ export interface Transaction {
     createdAt?: Date;
 }
 
-export const addTransaction = async (transaction: Transaction) => {
+export const addTransaction = async (transaction: Transaction): Promise<string> => {
     try {
-        const rawPayload: Record<string, unknown> = {
-            ...transaction,
-            date: Timestamp.fromDate(transaction.date),
-            createdAt: Timestamp.now()
-        };
-        const payload = cleanFirestoreData(rawPayload);
+        return await runTransaction(db, async (txn) => {
+            let sourceAccountType: Account['type'] | undefined;
+            let destAccountType: Account['type'] | undefined;
 
-        const docRef = await addDoc(collection(db, 'transactions'), payload);
+            // 1. All Reads First
+            let sourceAccRef: DocumentReference | undefined;
+            if (transaction.accountId && transaction.userId) {
+                sourceAccRef = doc(db, 'users', transaction.userId, 'accounts', transaction.accountId);
+                const snap = await txn.get(sourceAccRef);
+                if (snap.exists()) {
+                    sourceAccountType = snap.data().type as Account['type'];
+                }
+            }
 
-        // Synchronize source account balance
-        if (transaction.accountId && transaction.userId) {
-            const accountRef = doc(db, 'users', transaction.userId, 'accounts', transaction.accountId);
-            const snap = await getDoc(accountRef).catch(() => null);
-            const accType = snap?.exists() ? (snap.data().type as Account['type']) : undefined;
-            const delta = calculateAccountBalanceDelta(accType, transaction.type, transaction.amount, false);
-            await updateDoc(accountRef, { balance: increment(delta) }).catch((err) => {
-                console.warn('Could not update account balance:', err);
-            });
-        }
+            let destAccRef: DocumentReference | undefined;
+            if (transaction.type === 'transfer' && transaction.toAccountId && transaction.userId) {
+                destAccRef = doc(db, 'users', transaction.userId, 'accounts', transaction.toAccountId);
+                const destSnap = await txn.get(destAccRef);
+                if (destSnap.exists()) {
+                    destAccountType = destSnap.data().type as Account['type'];
+                }
+            }
 
-        // If transfer, synchronize destination account balance
-        if (transaction.type === 'transfer' && transaction.toAccountId && transaction.userId) {
-            const destAccountRef = doc(db, 'users', transaction.userId, 'accounts', transaction.toAccountId);
-            const destSnap = await getDoc(destAccountRef).catch(() => null);
-            const destType = destSnap?.exists() ? (destSnap.data().type as Account['type']) : undefined;
-            const destDelta = calculateAccountBalanceDelta(destType, transaction.type, transaction.amount, true);
-            await updateDoc(destAccountRef, { balance: increment(destDelta) }).catch((err) => {
-                console.warn('Could not update destination account balance:', err);
-            });
-        }
+            // 2. All Writes
+            const newDocRef = doc(collection(db, 'transactions'));
+            const rawPayload: Record<string, unknown> = {
+                ...transaction,
+                date: Timestamp.fromDate(transaction.date),
+                createdAt: Timestamp.now()
+            };
+            const payload = cleanFirestoreData(rawPayload);
+            txn.set(newDocRef, payload);
 
-        return docRef.id;
+            if (sourceAccRef && typeof transaction.amount === 'number') {
+                const delta = calculateAccountBalanceDelta(sourceAccountType, transaction.type, transaction.amount, false);
+                txn.update(sourceAccRef, { balance: increment(delta) });
+            }
+
+            if (destAccRef && typeof transaction.amount === 'number') {
+                const destDelta = calculateAccountBalanceDelta(destAccountType, transaction.type, transaction.amount, true);
+                txn.update(destAccRef, { balance: increment(destDelta) });
+            }
+
+            return newDocRef.id;
+        });
     } catch (error) {
         console.error("Error adding transaction: ", error);
         throw error;
     }
 };
 
-export const updateTransaction = async (transactionId: string, updates: Partial<Transaction>) => {
+export const updateTransaction = async (transactionId: string, updates: Partial<Transaction>): Promise<void> => {
     try {
-        const docRef = doc(db, 'transactions', transactionId);
-        const rawPayload: Record<string, unknown> = { ...updates };
-        if (updates.date) {
-            rawPayload.date = Timestamp.fromDate(updates.date);
-        }
-        delete rawPayload.id; // Do not store document ID inside document body
-        const payload = cleanFirestoreData(rawPayload);
+        await runTransaction(db, async (txn) => {
+            const txRef = doc(db, 'transactions', transactionId);
+            const txSnap = await txn.get(txRef);
+            if (!txSnap.exists()) {
+                throw new Error(`Transaction ${transactionId} not found`);
+            }
 
-        await updateDoc(docRef, payload);
+            const oldTx = txSnap.data() as Transaction;
+            const userId = oldTx.userId || updates.userId;
+
+            // Merged values for new transaction state
+            const newType = updates.type ?? oldTx.type;
+            const newAmount = updates.amount ?? oldTx.amount;
+            const newAccountId = updates.accountId !== undefined ? updates.accountId : oldTx.accountId;
+            const newToAccountId = updates.toAccountId !== undefined ? updates.toAccountId : oldTx.toAccountId;
+
+            // Collect all unique account IDs involved in either old or new transaction
+            const accountIds = new Set<string>();
+            if (oldTx.accountId) accountIds.add(oldTx.accountId);
+            if (oldTx.toAccountId) accountIds.add(oldTx.toAccountId);
+            if (newAccountId) accountIds.add(newAccountId);
+            if (newToAccountId) accountIds.add(newToAccountId);
+
+            // Read all account snapshots in parallel inside transaction
+            const accountSnaps = new Map<string, DocumentSnapshot>();
+            for (const accId of accountIds) {
+                if (userId) {
+                    const accRef = doc(db, 'users', userId, 'accounts', accId);
+                    const snap = await txn.get(accRef);
+                    accountSnaps.set(accId, snap);
+                }
+            }
+
+            // Calculate balance deltas for all touched accounts
+            const deltas = new Map<string, number>();
+            const applyDelta = (accId: string, delta: number) => {
+                deltas.set(accId, (deltas.get(accId) || 0) + delta);
+            };
+
+            // 1. Revert effect of the old transaction
+            if (oldTx.accountId && typeof oldTx.amount === 'number') {
+                const accType = accountSnaps.get(oldTx.accountId)?.data()?.type as Account['type'];
+                const revertDelta = -calculateAccountBalanceDelta(accType, oldTx.type, oldTx.amount, false);
+                applyDelta(oldTx.accountId, revertDelta);
+            }
+            if (oldTx.type === 'transfer' && oldTx.toAccountId && typeof oldTx.amount === 'number') {
+                const destType = accountSnaps.get(oldTx.toAccountId)?.data()?.type as Account['type'];
+                const revertDestDelta = -calculateAccountBalanceDelta(destType, oldTx.type, oldTx.amount, true);
+                applyDelta(oldTx.toAccountId, revertDestDelta);
+            }
+
+            // 2. Apply effect of the updated transaction
+            if (newAccountId && typeof newAmount === 'number') {
+                const accType = accountSnaps.get(newAccountId)?.data()?.type as Account['type'];
+                const forwardDelta = calculateAccountBalanceDelta(accType, newType, newAmount, false);
+                applyDelta(newAccountId, forwardDelta);
+            }
+            if (newType === 'transfer' && newToAccountId && typeof newAmount === 'number') {
+                const destType = accountSnaps.get(newToAccountId)?.data()?.type as Account['type'];
+                const forwardDestDelta = calculateAccountBalanceDelta(destType, newType, newAmount, true);
+                applyDelta(newToAccountId, forwardDestDelta);
+            }
+
+            // --- Writes ---
+            const rawPayload: Record<string, unknown> = { ...updates };
+            if (updates.date) {
+                rawPayload.date = Timestamp.fromDate(updates.date);
+            }
+            delete rawPayload.id;
+            delete rawPayload.userId; // Enforce immutable userId for security rules
+            const payload = cleanFirestoreData(rawPayload);
+            txn.update(txRef, payload);
+
+            // Update balances for accounts with net non-zero deltas
+            for (const [accId, delta] of deltas.entries()) {
+                if (delta !== 0 && userId && accountSnaps.get(accId)?.exists()) {
+                    const accRef = doc(db, 'users', userId, 'accounts', accId);
+                    txn.update(accRef, { balance: increment(delta) });
+                }
+            }
+        });
     } catch (error) {
         console.error("Error updating transaction: ", error);
         throw error;
     }
 };
 
-export const deleteTransaction = async (transactionId: string) => {
+export const deleteTransaction = async (transactionId: string): Promise<void> => {
     try {
-        const docRef = doc(db, 'transactions', transactionId);
+        await runTransaction(db, async (txn) => {
+            const docRef = doc(db, 'transactions', transactionId);
+            const snap = await txn.get(docRef);
+            if (!snap.exists()) {
+                return;
+            }
 
-        // Reverse transaction effect on account balance before deleting
-        const snap = await getDoc(docRef);
-        if (snap.exists()) {
             const data = snap.data() as Transaction;
-            if (data.accountId && data.userId && typeof data.amount === 'number') {
-                const accountRef = doc(db, 'users', data.userId, 'accounts', data.accountId);
-                const accSnap = await getDoc(accountRef).catch(() => null);
-                const accType = snap?.exists() ? (accSnap?.data()?.type as Account['type']) : undefined;
-                const reverseDelta = -calculateAccountBalanceDelta(accType, data.type, data.amount, false);
-                await updateDoc(accountRef, { balance: increment(reverseDelta) }).catch((err) => {
-                    console.warn('Could not reverse account balance:', err);
-                });
+            const userId = data.userId;
+
+            let sourceAccRef: DocumentReference | undefined;
+            let sourceAccountType: Account['type'] | undefined;
+            if (data.accountId && userId) {
+                sourceAccRef = doc(db, 'users', userId, 'accounts', data.accountId);
+                const accSnap = await txn.get(sourceAccRef);
+                if (accSnap.exists()) {
+                    sourceAccountType = accSnap.data().type as Account['type'];
+                }
             }
 
-            if (data.type === 'transfer' && data.toAccountId && data.userId && typeof data.amount === 'number') {
-                const destAccountRef = doc(db, 'users', data.userId, 'accounts', data.toAccountId);
-                const destSnap = await getDoc(destAccountRef).catch(() => null);
-                const destType = destSnap?.exists() ? (destSnap.data().type as Account['type']) : undefined;
-                const reverseDestDelta = -calculateAccountBalanceDelta(destType, data.type, data.amount, true);
-                await updateDoc(destAccountRef, { balance: increment(reverseDestDelta) }).catch((err) => {
-                    console.warn('Could not reverse destination account balance:', err);
-                });
+            let destAccRef: DocumentReference | undefined;
+            let destAccountType: Account['type'] | undefined;
+            if (data.type === 'transfer' && data.toAccountId && userId) {
+                destAccRef = doc(db, 'users', userId, 'accounts', data.toAccountId);
+                const destSnap = await txn.get(destAccRef);
+                if (destSnap.exists()) {
+                    destAccountType = destSnap.data().type as Account['type'];
+                }
             }
-        }
 
-        await deleteDoc(docRef);
+            // --- Writes ---
+            txn.delete(docRef);
+
+            if (sourceAccRef && typeof data.amount === 'number') {
+                const reverseDelta = -calculateAccountBalanceDelta(sourceAccountType, data.type, data.amount, false);
+                txn.update(sourceAccRef, { balance: increment(reverseDelta) });
+            }
+
+            if (destAccRef && typeof data.amount === 'number') {
+                const reverseDestDelta = -calculateAccountBalanceDelta(destAccountType, data.type, data.amount, true);
+                txn.update(destAccRef, { balance: increment(reverseDestDelta) });
+            }
+        });
     } catch (error) {
         console.error("Error deleting transaction: ", error);
         throw error;

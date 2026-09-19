@@ -127,3 +127,34 @@ export function formatPercentage(
     }
     return `${formatted}%`;
 }
+
+/**
+ * Formats a Date object or date string into an HTML date input value (YYYY-MM-DD)
+ * using LOCAL timezone parts instead of UTC.
+ * 
+ * Prevents the classic UTC boundary bug where early morning local timestamps (e.g. 7:00 AM UTC+8)
+ * shift backward to yesterday when using `.toISOString().split('T')[0]`.
+ * 
+ * @example
+ * formatLocalDateToInput(new Date()) // "2026-09-19" (in Manila local time)
+ */
+export function formatLocalDateToInput(date?: Date | string | null): string {
+    const d = date instanceof Date 
+        ? date 
+        : (date ? new Date(date) : new Date());
+
+    if (isNaN(d.getTime())) {
+        const now = new Date();
+        const year = now.getFullYear();
+        const month = String(now.getMonth() + 1).padStart(2, '0');
+        const day = String(now.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    }
+
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+
+    return `${year}-${month}-${day}`;
+}
+
