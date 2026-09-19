@@ -58,7 +58,7 @@ cd ..
 
 #### Frontend (`.env.local` in project root):
 ```env
-VITE_FIREBASE_API_KEY=AIzaSyDPPJ-2S0gUzslGpRxvjw7BkF0uey7yfj4
+VITE_FIREBASE_API_KEY=YOUR_FIREBASE_WEB_API_KEY
 VITE_FIREBASE_AUTH_DOMAIN=meowie-accounts-b85ee.firebaseapp.com
 VITE_FIREBASE_PROJECT_ID=meowie-accounts-b85ee
 VITE_FIREBASE_STORAGE_BUCKET=meowie-accounts-b85ee.appspot.com
