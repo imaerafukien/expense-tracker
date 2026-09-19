@@ -1,19 +1,44 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // User profile and all subcollections (accounts, categories, contacts, debt_records, debt_payments, investments, etc.)
+    // User profile and subcollections (accounts, categories, contacts, debt_records, debt_payments, investments, etc.)
     match /users/{userId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
-      
-      match /{allSubcollections=**} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
+
+      // Disallow client writes to server-managed AI usage tracking
+      match /usage_summary/{document=**} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+
+      match /usage_logs/{document=**} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+
+      // Allow read and write to all other user subcollections (accounts, categories, contacts, etc.)
+      match /{subcollection}/{docId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if request.auth != null && request.auth.uid == userId
+          && subcollection != 'usage_summary'
+          && subcollection != 'usage_logs';
+
+        match /{nested=**} {
+          allow read: if request.auth != null && request.auth.uid == userId;
+          allow write: if request.auth != null && request.auth.uid == userId
+            && subcollection != 'usage_summary'
+            && subcollection != 'usage_logs';
+        }
       }
     }
 
     // Transactions collection
     match /transactions/{transactionId} {
-      allow read, update, delete: if request.auth != null && request.auth.uid == resource.data.userId;
+      allow read, delete: if request.auth != null && request.auth.uid == resource.data.userId;
       allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
+      allow update: if request.auth != null 
+        && request.auth.uid == resource.data.userId 
+        && request.resource.data.userId == resource.data.userId;
     }
   }
 }

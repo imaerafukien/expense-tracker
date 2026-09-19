@@ -161,8 +161,8 @@ function calculateAccountBalanceDelta(
 }
 
 export async function handleAddTransaction(userId: string, args: z.infer<typeof AddTransactionSchema>) {
-    if (args.amount <= 0) {
-        throw new Error('Transaction amount must be a positive number greater than 0.');
+    if (!Number.isFinite(args.amount) || args.amount <= 0 || args.amount > 1_000_000_000) {
+        throw new Error('Transaction amount must be a positive, finite number greater than 0 and under 1,000,000,000.');
     }
 
     const dateStr = args.date.includes('T') ? args.date : `${args.date}T12:00:00`;

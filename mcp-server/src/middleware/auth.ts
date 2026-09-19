@@ -19,12 +19,6 @@ export async function authenticateToken(
     const authHeader = req.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        // In local development/testing without token, check for dev header or reject
-        if (process.env.NODE_ENV !== 'production' && req.headers['x-dev-user-id']) {
-            req.userId = req.headers['x-dev-user-id'] as string;
-            return next();
-        }
-
         res.status(401).json({
             jsonrpc: '2.0',
             error: {

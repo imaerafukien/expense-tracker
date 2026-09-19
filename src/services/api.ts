@@ -154,9 +154,6 @@ async function buildHeaders(options: RequestOptions): Promise<Record<string, str
         } catch (err) {
             console.warn('[api] Could not retrieve Firebase ID token:', err);
         }
-
-        // Include dev user ID header for local emulator / proxy compatibility
-        headers['x-dev-user-id'] = options.user.uid;
     }
 
     return headers;
