@@ -23,7 +23,6 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
-    "@google/adk-devtools": "^2.1.0",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/js-yaml": "^4.0.9",

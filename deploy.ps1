@@ -8,12 +8,25 @@ $Region = "us-central1"
 $ServiceName = "expense-tracker-mcp"
 
 Write-Host "`n[1/4] Ensuring Google Cloud & Firebase Authentication..." -ForegroundColor Cyan
-Write-Host "If a browser opens, please select your Google account for meowie-accounts-b85ee." -ForegroundColor Yellow
 
-gcloud auth login --update-adc
+# Check gcloud active account
+$activeAccount = (gcloud auth list --filter=status:ACTIVE --format="value(account)" 2>$null).Trim()
+if (-not $activeAccount) {
+    Write-Host "Please log into Google Cloud CLI in the browser..." -ForegroundColor Yellow
+    gcloud auth login --update-adc
+} else {
+    Write-Host " Authenticated in gcloud as $activeAccount" -ForegroundColor Green
+}
 gcloud config set project $ProjectID
 
-npx -y firebase-tools@latest login
+# Check firebase login status
+$fbAccount = (npx -y firebase-tools@latest login:list 2>$null | Select-String "Logged in as")
+if (-not $fbAccount) {
+    Write-Host "Please log into Firebase CLI in the browser..." -ForegroundColor Yellow
+    npx -y firebase-tools@latest login
+} else {
+    Write-Host " $fbAccount" -ForegroundColor Green
+}
 
 Write-Host "`n[2/4] Deploying MCP Backend to Google Cloud Run..." -ForegroundColor Cyan
 Push-Location mcp-server
@@ -29,7 +42,8 @@ try {
         --concurrency 80 `
         --cpu 1 `
         --memory 512Mi `
-        --set-env-vars GOOGLE_CLOUD_PROJECT=$ProjectID,NODE_ENV=production,USE_FIREBASE_EMULATORS=false
+        --set-env-vars GOOGLE_CLOUD_PROJECT=$ProjectID,NODE_ENV=production,USE_FIREBASE_EMULATORS=false `
+        --quiet
 } finally {
     Pop-Location
 }
