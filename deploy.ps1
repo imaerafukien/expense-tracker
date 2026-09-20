@@ -3,32 +3,19 @@
 # Target Project: meowie-accounts-b85ee
 # =============================================================================
 
-$ErrorActionPreference = "Stop"
 $ProjectID = "meowie-accounts-b85ee"
 $Region = "us-central1"
 $ServiceName = "expense-tracker-mcp"
 
-Write-Host "`n[1/5] Checking Google Cloud CLI Authentication..." -ForegroundColor Cyan
-$gcloudAccount = (gcloud config get-value account 2>$null)
-if (-not $gcloudAccount -or $gcloudAccount -eq "(unset)") {
-    Write-Host "Please log into Google Cloud CLI in the browser that opens..." -ForegroundColor Yellow
-    gcloud auth login
-    gcloud config set project $ProjectID
-} else {
-    Write-Host "   Authenticated as: $gcloudAccount" -ForegroundColor Green
-    gcloud config set project $ProjectID 2>$null
-}
+Write-Host "`n[1/4] Ensuring Google Cloud & Firebase Authentication..." -ForegroundColor Cyan
+Write-Host "If a browser opens, please select your Google account for meowie-accounts-b85ee." -ForegroundColor Yellow
 
-Write-Host "`n[2/5] Checking Firebase CLI Authentication..." -ForegroundColor Cyan
-$firebaseAccount = (npx -y firebase-tools@latest login:list 2>$null | Select-String "@")
-if (-not $firebaseAccount) {
-    Write-Host "Please log into Firebase CLI in the browser that opens..." -ForegroundColor Yellow
-    npx -y firebase-tools@latest login
-} else {
-    Write-Host "   Firebase CLI authenticated." -ForegroundColor Green
-}
+gcloud auth login --update-adc
+gcloud config set project $ProjectID
 
-Write-Host "`n[3/5] Deploying MCP Backend to Google Cloud Run..." -ForegroundColor Cyan
+npx -y firebase-tools@latest login
+
+Write-Host "`n[2/4] Deploying MCP Backend to Google Cloud Run..." -ForegroundColor Cyan
 Push-Location mcp-server
 try {
     gcloud run deploy $ServiceName `
@@ -48,7 +35,7 @@ try {
 }
 
 # Retrieve the public Cloud Run Service URL
-$CloudRunUrl = (gcloud run services describe $ServiceName --project $ProjectID --region $Region --format="value(status.url)" 2>$null).Trim()
+$CloudRunUrl = (gcloud run services describe $ServiceName --project $ProjectID --region $Region --format="value(status.url)").Trim()
 if (-not $CloudRunUrl) {
     Write-Error "Could not determine Cloud Run Service URL. Deployment may have failed."
     exit 1
@@ -57,7 +44,7 @@ if (-not $CloudRunUrl) {
 Write-Host "`nCloud Run Backend deployed successfully:" -ForegroundColor Green
 Write-Host "   $CloudRunUrl" -ForegroundColor White
 
-Write-Host "`n[4/5] Building Frontend with Live Backend Target..." -ForegroundColor Cyan
+Write-Host "`n[3/4] Building Frontend with Live Backend Target..." -ForegroundColor Cyan
 $envContent = @"
 VITE_FIREBASE_API_KEY=AIzaSyDPPJ-2S0gUzslGpRxvjw7BkF0uey7yfj4
 VITE_FIREBASE_AUTH_DOMAIN=meowie-accounts-b85ee.firebaseapp.com
@@ -74,7 +61,7 @@ Set-Content -Path ".env.local" -Value $envContent -Encoding Ascii
 
 npm run build
 
-Write-Host "`n[5/5] Deploying to Firebase Hosting..." -ForegroundColor Cyan
+Write-Host "`n[4/4] Deploying to Firebase Hosting..." -ForegroundColor Cyan
 npx -y firebase-tools@latest deploy --only hosting --project $ProjectID
 
 Write-Host "`n===========================================================" -ForegroundColor Green
