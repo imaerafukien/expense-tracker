@@ -12,6 +12,13 @@ export const GetCategoriesSchema = z.object({
         .describe("Filter categories by type ('income', 'expense', or 'all').")
 });
 
+export const CreateCategorySchema = z.object({
+    name: z.string().min(1)
+        .describe("The name of the category to create (e.g. 'Freelance / Gig', 'Pet Care')."),
+    type: z.enum(['income', 'expense'])
+        .describe("The type of the category ('income' or 'expense').")
+});
+
 export const GetAccountsSchema = z.object({});
 
 export const GetUsageSchema = z.object({});
@@ -97,6 +104,57 @@ export async function handleGetCategories(userId: string, args: z.infer<typeof G
     }
 
     return categories;
+}
+
+/**
+ * Formats a raw user-provided category name to clean Title Case,
+ * handling slashes, ampersands, and spaces gracefully.
+ * e.g. "freelance/gig" -> "Freelance / Gig", "food & dining" -> "Food & Dining"
+ */
+export function formatCategoryName(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return 'General';
+    return trimmed
+        .split('/')
+        .map(part => part.trim().replace(/\b\w+/g, txt => txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase()))
+        .join(' / ');
+}
+
+export async function handleCreateCategory(userId: string, args: z.infer<typeof CreateCategorySchema>) {
+    const categoriesRef = adminDb.collection('users').doc(userId).collection('categories');
+    const formattedName = formatCategoryName(args.name);
+
+    // Check if category already exists
+    const existingSnap = await categoriesRef.where('name', '==', formattedName).limit(1).get();
+    if (!existingSnap.empty) {
+        const existing = existingSnap.docs[0];
+        return {
+            id: existing.id,
+            name: existing.data().name,
+            type: existing.data().type,
+            created: false,
+            message: `Category '${formattedName}' already exists.`
+        };
+    }
+
+    const icon = args.type === 'income' ? 'DollarSign' : 'Tag';
+    const color = args.type === 'income' ? '#10B981' : '#6366F1';
+    const newDoc = await categoriesRef.add({
+        userId,
+        name: formattedName,
+        type: args.type,
+        icon,
+        color,
+        createdAt: Timestamp.now()
+    });
+
+    return {
+        id: newDoc.id,
+        name: formattedName,
+        type: args.type,
+        created: true,
+        message: `Successfully created ${args.type} category '${formattedName}'.`
+    };
 }
 
 export async function handleGetAccounts(userId: string): Promise<AccountDoc[]> {
@@ -190,11 +248,41 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
     if (args.receiptUrl) payload.receiptUrl = args.receiptUrl;
     if (args.itemizedBreakdown) payload.itemizedBreakdown = args.itemizedBreakdown;
 
-    // Use a Firestore transaction to atomically create the transaction document
-    // AND update account balances. This prevents orphaned transactions or
-    // desynchronized balances if any single write fails.
+    // Use a Firestore transaction to atomically create the transaction document,
+    // auto-register new categories if necessary, AND update account balances.
     const result = await adminDb.runTransaction(async (txn) => {
         const accountsRef = adminDb.collection('users').doc(userId).collection('accounts');
+        const categoriesRef = adminDb.collection('users').doc(userId).collection('categories');
+
+        // =========================================================================
+        // 1. ALL READS FIRST (Firestore requirement: no reads after any write)
+        // =========================================================================
+
+        // --- Category Resolution (Read) ---
+        let resolvedCategoryId = args.categoryId;
+        let resolvedCategoryName = args.category;
+        let needCreateCategory = false;
+
+        if (args.type !== 'transfer') {
+            const rawCatName = (args.category || (args.type === 'income' ? 'Salary / Income' : 'General Expense')).trim();
+            const categoriesSnap = await txn.get(categoriesRef);
+
+            const matchedDoc = categoriesSnap.docs.find(doc => {
+                if (resolvedCategoryId && doc.id === resolvedCategoryId) return true;
+                const docName = ((doc.data().name as string) || '').trim().toLowerCase();
+                return docName === rawCatName.toLowerCase();
+            });
+
+            if (matchedDoc) {
+                resolvedCategoryId = matchedDoc.id;
+                resolvedCategoryName = matchedDoc.data().name as string;
+            } else {
+                needCreateCategory = true;
+                resolvedCategoryName = formatCategoryName(rawCatName);
+            }
+        } else {
+            resolvedCategoryName = 'Transfer';
+        }
 
         // --- Resolve source account ---
         let sourceAccountId = args.accountId;
@@ -231,7 +319,32 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
             }
         }
 
-        // --- Create the transaction document ---
+        // =========================================================================
+        // 2. ALL WRITES AFTER READS
+        // =========================================================================
+
+        // --- Auto-create category in users/{userId}/categories if new ---
+        if (needCreateCategory) {
+            const newCatRef = categoriesRef.doc();
+            const icon = args.type === 'income' ? 'DollarSign' : 'Tag';
+            const color = args.type === 'income' ? '#10B981' : '#6366F1';
+            txn.set(newCatRef, {
+                userId,
+                name: resolvedCategoryName,
+                type: args.type,
+                icon,
+                color,
+                createdAt: Timestamp.now()
+            });
+            resolvedCategoryId = newCatRef.id;
+        }
+
+        // --- Create transaction document ---
+        payload.category = resolvedCategoryName;
+        if (resolvedCategoryId) {
+            payload.categoryId = resolvedCategoryId;
+        }
+
         const newDocRef = adminDb.collection('transactions').doc();
         txn.set(newDocRef, payload);
 
@@ -255,13 +368,25 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
             });
         }
 
-        return newDocRef.id;
+        return {
+            transactionId: newDocRef.id,
+            category: resolvedCategoryName,
+            categoryId: resolvedCategoryId,
+            newCategoryCreated: needCreateCategory
+        };
     });
+
+    const categoryMsg = result.newCategoryCreated
+        ? `under '${result.category}' (new category auto-registered!)`
+        : `under '${result.category}'`;
 
     return {
         success: true,
-        transactionId: result,
-        message: `Successfully recorded ${args.type} of ₱${args.amount.toFixed(2)} to ${args.account || 'account'} under ${args.category || 'category'}.`
+        transactionId: result.transactionId,
+        categoryId: result.categoryId,
+        category: result.category,
+        newCategoryCreated: result.newCategoryCreated,
+        message: `Successfully recorded ${args.type} of ₱${args.amount.toFixed(2)} to ${args.account || 'account'} ${categoryMsg}.`
     };
 }
 

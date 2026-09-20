@@ -1,10 +1,12 @@
 import { FunctionTool, type Context } from '@google/adk';
 import {
     GetCategoriesSchema,
+    CreateCategorySchema,
     GetAccountsSchema,
     AddTransactionSchema,
     GetUsageSchema,
     handleGetCategories,
+    handleCreateCategory,
     handleGetAccounts,
     handleAddTransaction,
     handleGetUsage
@@ -17,11 +19,21 @@ import {
 export function createCopilotTools(userId: string): FunctionTool[] {
     const getCategoriesTool = new FunctionTool({
         name: 'get_categories',
-        description: 'Retrieve all available spending and income categories configured for the user. Useful for matching transactions to valid categories.',
+        description: 'Retrieve all available spending and income categories configured for the user. Note: users can also specify custom or new categories not present in this list.',
         parameters: GetCategoriesSchema as any,
         execute: async (args, toolContext?: Context) => {
             const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
             return await handleGetCategories(effectiveUserId, args as any);
+        }
+    });
+
+    const createCategoryTool = new FunctionTool({
+        name: 'create_category',
+        description: 'Explicitly create a new income or expense category in the user’s account so it appears in their settings and dropdown lists.',
+        parameters: CreateCategorySchema as any,
+        execute: async (args: any, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleCreateCategory(effectiveUserId, args);
         }
     });
 
@@ -47,7 +59,7 @@ export function createCopilotTools(userId: string): FunctionTool[] {
 
     const addTransactionTool = new FunctionTool({
         name: 'add_transaction',
-        description: 'Persist a verified financial transaction to the user’s database. ONLY execute after confirming the amount, category, account, and date with the user.',
+        description: 'Persist a verified financial transaction to the user’s database. Supports both existing categories and new custom categories (which will be automatically registered for the user). Only execute after confirming amount, category, account, and date.',
         parameters: AddTransactionSchema as any,
         execute: async (args: any, toolContext?: Context) => {
             const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
@@ -73,5 +85,5 @@ export function createCopilotTools(userId: string): FunctionTool[] {
         }
     });
 
-    return [getCategoriesTool, getAccountsTool, getUsageTool, addTransactionTool];
+    return [getCategoriesTool, createCategoryTool, getAccountsTool, getUsageTool, addTransactionTool];
 }

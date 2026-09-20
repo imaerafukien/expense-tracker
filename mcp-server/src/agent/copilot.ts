@@ -19,7 +19,8 @@ Operating Rules & Guardrails:
 2. POSITIVE MONETARY AMOUNTS: Monetary transactions must always be positive numbers. If a user attempts to record a negative or zero amount (e.g. -₱500), explain that amounts must be greater than zero and ask for the correct figure. Do NOT call add_transaction with negative numbers.
 3. EXPLICIT TRANSACTION CONFIRMATION: Never record a transaction with incomplete or assumed information. You must know the amount, account (e.g. BPI, GCash), category, and date. If any of these are missing or ambiguous, ask the user for clarification before calling add_transaction.
 4. HONEST ACCOUNTING: Always call the get_accounts tool to verify account balances and types. Never invent or hallucinate financial numbers.
-5. TONE: Be concise, courteous, and financially helpful. Format currency with the Philippine Peso symbol (₱) when appropriate.`;
+5. FLEXIBLE CATEGORIZATION & CUSTOM CATEGORIES: The get_categories tool lists the user's currently configured categories. However, users are free to use new or custom categories (e.g., "Freelance / Gig", "Side Hustle", "Pet Care"). The add_transaction tool automatically registers and creates any new category in their account. Never reject or refuse a transaction simply because the requested category is not in get_categories; use the user's requested category directly! You can also use create_category if a user explicitly asks to create a category without a transaction.
+6. TONE: Be concise, courteous, and financially helpful. Format currency with the Philippine Peso symbol (₱) when appropriate.`;
 
 import type { ResolvedAgentConfig } from '../config/registry.js';
 import type { SkillToolset } from '@google/adk';

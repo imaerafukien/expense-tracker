@@ -13,10 +13,12 @@ import { antiAbuseMiddleware } from './middleware/antiAbuse.js';
 import { logStructured } from './services/telemetry.js';
 import {
     GetCategoriesSchema,
+    CreateCategorySchema,
     GetAccountsSchema,
     AddTransactionSchema,
     GetUsageSchema,
     handleGetCategories,
+    handleCreateCategory,
     handleGetAccounts,
     handleAddTransaction,
     handleGetUsage
@@ -79,6 +81,18 @@ function createMcpServerForUser(userId: string) {
                     }
                 },
                 {
+                    name: 'create_category',
+                    description: 'Create a new category in the user account so it appears in dropdowns and categories list.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            name: { type: 'string', description: 'Category name (e.g. Freelance / Gig)' },
+                            type: { type: 'string', enum: ['income', 'expense'] }
+                        },
+                        required: ['name', 'type']
+                    }
+                },
+                {
                     name: 'get_accounts',
                     description: 'Retrieve all financial accounts, digital wallets, and cards configured for the authenticated user.',
                     inputSchema: {
@@ -88,13 +102,13 @@ function createMcpServerForUser(userId: string) {
                 },
                 {
                     name: 'add_transaction',
-                    description: 'Create and persist a new financial transaction in Firestore for the authenticated user.',
+                    description: 'Create and persist a new financial transaction in Firestore for the authenticated user. Automatically registers new categories.',
                     inputSchema: {
                         type: 'object',
                         properties: {
                             type: { type: 'string', enum: ['income', 'expense', 'transfer'] },
                             amount: { type: 'number', description: 'Monetary amount in PHP' },
-                            category: { type: 'string', description: 'Category name (e.g. Food & Dining)' },
+                            category: { type: 'string', description: 'Category name (e.g. Food & Dining, Freelance / Gig)' },
                             categoryId: { type: 'string', description: 'Category ID' },
                             account: { type: 'string', description: 'Account name (e.g. BPI, GCash)' },
                             accountId: { type: 'string', description: 'Account ID' },
@@ -127,6 +141,13 @@ function createMcpServerForUser(userId: string) {
                 case 'get_categories': {
                     const parsed = GetCategoriesSchema.parse(args || {});
                     const result = await handleGetCategories(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'create_category': {
+                    const parsed = CreateCategorySchema.parse(args || {});
+                    const result = await handleCreateCategory(userId, parsed);
                     return {
                         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
                     };
