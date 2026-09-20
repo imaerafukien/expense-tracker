@@ -8,10 +8,10 @@ $ProjectID = "meowie-accounts-b85ee"
 $Region = "us-central1"
 $ServiceName = "expense-tracker-mcp"
 
-Write-Host "`n🚀 [1/5] Checking Google Cloud CLI Authentication..." -ForegroundColor Cyan
+Write-Host "`n[1/5] Checking Google Cloud CLI Authentication..." -ForegroundColor Cyan
 $gcloudAccount = (gcloud config get-value account 2>$null)
 if (-not $gcloudAccount -or $gcloudAccount -eq "(unset)") {
-    Write-Host "👉 Please log into Google Cloud CLI in the browser that opens..." -ForegroundColor Yellow
+    Write-Host "Please log into Google Cloud CLI in the browser that opens..." -ForegroundColor Yellow
     gcloud auth login
     gcloud config set project $ProjectID
 } else {
@@ -19,16 +19,16 @@ if (-not $gcloudAccount -or $gcloudAccount -eq "(unset)") {
     gcloud config set project $ProjectID 2>$null
 }
 
-Write-Host "`n🔥 [2/5] Checking Firebase CLI Authentication..." -ForegroundColor Cyan
+Write-Host "`n[2/5] Checking Firebase CLI Authentication..." -ForegroundColor Cyan
 $firebaseAccount = (npx -y firebase-tools@latest login:list 2>$null | Select-String "@")
 if (-not $firebaseAccount) {
-    Write-Host "👉 Please log into Firebase CLI in the browser that opens..." -ForegroundColor Yellow
+    Write-Host "Please log into Firebase CLI in the browser that opens..." -ForegroundColor Yellow
     npx -y firebase-tools@latest login
 } else {
     Write-Host "   Firebase CLI authenticated." -ForegroundColor Green
 }
 
-Write-Host "`n☁️  [3/5] Deploying MCP Backend to Google Cloud Run..." -ForegroundColor Cyan
+Write-Host "`n[3/5] Deploying MCP Backend to Google Cloud Run..." -ForegroundColor Cyan
 Push-Location mcp-server
 try {
     gcloud run deploy $ServiceName `
@@ -54,19 +54,30 @@ if (-not $CloudRunUrl) {
     exit 1
 }
 
-Write-Host "`n🔗 Cloud Run Backend deployed successfully:" -ForegroundColor Green
+Write-Host "`nCloud Run Backend deployed successfully:" -ForegroundColor Green
 Write-Host "   $CloudRunUrl" -ForegroundColor White
 
-Write-Host "`n📦 [4/5] Building Frontend with Live Backend Target..." -ForegroundColor Cyan
-Set-Content -Path ".env.production" -Value "VITE_FIREBASE_API_KEY=AIzaSyDPPJ-2S0gUzslGpRxvjw7BkF0uey7yfj4`nVITE_FIREBASE_AUTH_DOMAIN=meowie-accounts-b85ee.firebaseapp.com`nVITE_FIREBASE_PROJECT_ID=meowie-accounts-b85ee`nVITE_FIREBASE_STORAGE_BUCKET=meowie-accounts-b85ee.firebasestorage.app`nVITE_FIREBASE_MESSAGING_SENDER_ID=763402240771`nVITE_FIREBASE_APP_ID=1:763402240771:web:240b287f1765478f8ddf36`nVITE_USE_FIREBASE_EMULATOR=false`nVITE_MCP_SERVER_URL=$CloudRunUrl`n"
-Set-Content -Path ".env.local" -Value "VITE_FIREBASE_API_KEY=AIzaSyDPPJ-2S0gUzslGpRxvjw7BkF0uey7yfj4`nVITE_FIREBASE_AUTH_DOMAIN=meowie-accounts-b85ee.firebaseapp.com`nVITE_FIREBASE_PROJECT_ID=meowie-accounts-b85ee`nVITE_FIREBASE_STORAGE_BUCKET=meowie-accounts-b85ee.firebasestorage.app`nVITE_FIREBASE_MESSAGING_SENDER_ID=763402240771`nVITE_FIREBASE_APP_ID=1:763402240771:web:240b287f1765478f8ddf36`nVITE_USE_FIREBASE_EMULATOR=false`nVITE_MCP_SERVER_URL=$CloudRunUrl`n"
+Write-Host "`n[4/5] Building Frontend with Live Backend Target..." -ForegroundColor Cyan
+$envContent = @"
+VITE_FIREBASE_API_KEY=AIzaSyDPPJ-2S0gUzslGpRxvjw7BkF0uey7yfj4
+VITE_FIREBASE_AUTH_DOMAIN=meowie-accounts-b85ee.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=meowie-accounts-b85ee
+VITE_FIREBASE_STORAGE_BUCKET=meowie-accounts-b85ee.firebasestorage.app
+VITE_FIREBASE_MESSAGING_SENDER_ID=763402240771
+VITE_FIREBASE_APP_ID=1:763402240771:web:240b287f1765478f8ddf36
+VITE_USE_FIREBASE_EMULATOR=false
+VITE_MCP_SERVER_URL=$CloudRunUrl
+"@
+
+Set-Content -Path ".env.production" -Value $envContent -Encoding Ascii
+Set-Content -Path ".env.local" -Value $envContent -Encoding Ascii
 
 npm run build
 
-Write-Host "`n🌐 [5/5] Deploying to Firebase Hosting..." -ForegroundColor Cyan
+Write-Host "`n[5/5] Deploying to Firebase Hosting..." -ForegroundColor Cyan
 npx -y firebase-tools@latest deploy --only hosting --project $ProjectID
 
-Write-Host "`n🎉 ===========================================================" -ForegroundColor Green
+Write-Host "`n===========================================================" -ForegroundColor Green
 Write-Host "   DEPLOYMENT COMPLETE!" -ForegroundColor Green
 Write-Host "   Live App:    https://$ProjectID.web.app" -ForegroundColor Cyan
 Write-Host "   MCP Backend: $CloudRunUrl" -ForegroundColor Cyan
