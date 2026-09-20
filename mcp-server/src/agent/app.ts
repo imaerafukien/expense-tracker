@@ -1,0 +1,259 @@
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+    Runner,
+    getFunctionCalls,
+    InMemorySessionService,
+    InMemoryMemoryService,
+    LoggingPlugin,
+    ReflectAndRetryModelPlugin,
+    ReflectAndRetryToolPlugin,
+    SecurityPlugin,
+    PolicyOutcome,
+    type BasePolicyEngine,
+    type ToolCallPolicyContext,
+    type PolicyCheckResult,
+    type SkillToolset
+} from '@google/adk';
+
+import { ConfigRegistry, type ResolvedAgentConfig } from '../config/registry.js';
+import { createAgentSkillToolset } from './skills.js';
+import { createExpenseCopilotWorkflow } from './workflow.js';
+import { checkUsageLimits, recordUsage } from '../usage.js';
+import { logStructured, estimateGeminiCost } from '../services/telemetry.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export interface AgentTurnOptions {
+    overrideVariant?: string;
+    clientIp?: string;
+    sessionId?: string;
+}
+
+export interface AgentTurnResponse {
+    reply: string;
+    toolCallsExecuted: string[];
+    variantName: string;
+    auditStatus?: string;
+    pendingConfirmation?: boolean;
+}
+
+/**
+ * Enterprise Financial Policy Engine implementing ADK BasePolicyEngine.
+ */
+class FinancialPolicyEngine implements BasePolicyEngine {
+    constructor(private getConfig: () => ResolvedAgentConfig) {}
+
+    async evaluate(context: ToolCallPolicyContext): Promise<PolicyCheckResult> {
+        const { tool, toolArgs } = context;
+        const config = this.getConfig();
+
+        if (tool.name === 'add_transaction') {
+            const amount = Number(toolArgs.amount);
+
+            // Policy: Enforce strictly positive amounts
+            if (config.policy.enforcePositiveAmounts && (!amount || amount <= 0)) {
+                return {
+                    outcome: PolicyOutcome.DENY,
+                    reason: 'Transaction amount must be strictly greater than zero.'
+                };
+            }
+
+            // Policy: Require confirmation for high-value transactions
+            const cap = config.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 5000;
+            if (amount >= cap) {
+                return {
+                    outcome: PolicyOutcome.CONFIRM,
+                    reason: `Transaction of ₱${amount.toLocaleString()} exceeds unconfirmed threshold of ₱${cap.toLocaleString()}. Confirmation required.`
+                };
+            }
+        }
+
+        return { outcome: PolicyOutcome.ALLOW };
+    }
+}
+
+export class ExpenseTrackerAgentApp {
+    private configRegistry: ConfigRegistry;
+    private sessionService: InMemorySessionService;
+    private memoryService: InMemoryMemoryService;
+    private skillToolset: SkillToolset | null = null;
+    private plugins: any[] = [];
+    private activeVariant: ResolvedAgentConfig | null = null;
+
+    constructor(configBasePath?: string) {
+        const resolvedPath = configBasePath || path.resolve(__dirname, '../../config');
+        this.configRegistry = new ConfigRegistry(resolvedPath);
+        this.sessionService = new InMemorySessionService();
+        this.memoryService = new InMemoryMemoryService();
+    }
+
+    public async initialize(): Promise<void> {
+        // 1. Load Skills Toolset for progressive disclosure
+        const skillsPath = path.resolve(__dirname, '../../config/skills');
+        this.skillToolset = await createAgentSkillToolset(skillsPath);
+
+        // 2. Initialize Policy Engine
+        const policyEngine = new FinancialPolicyEngine(() => {
+            return this.activeVariant || this.configRegistry.resolveForUser('default');
+        });
+
+        // 3. Assemble Plugin Stack (Observability, Security, Self-Healing)
+        this.plugins = [
+            new LoggingPlugin(),
+            new SecurityPlugin({ policyEngine }),
+            new ReflectAndRetryModelPlugin({ maxRetries: 3, throwExceptionIfRetryExceeded: false }),
+            new ReflectAndRetryToolPlugin({ maxRetries: 2 })
+        ];
+
+        console.log('[ExpenseTrackerAgentApp] Initialized successfully with ADK 2.0 plugin stack.');
+    }
+
+    public getConfigRegistry(): ConfigRegistry {
+        return this.configRegistry;
+    }
+
+    public getSessionService(): InMemorySessionService {
+        return this.sessionService;
+    }
+
+    /**
+     * Executes a user turn through the aligned ADK 2.0 Graph Workflow.
+     */
+    public async runTurn(
+        userId: string,
+        message: string,
+        options: AgentTurnOptions = {}
+    ): Promise<AgentTurnResponse> {
+        // 1. Check weekly quota limits
+        const limitCheck = await checkUsageLimits(userId, 'agent_chat');
+        if (!limitCheck.allowed) {
+            return {
+                reply: limitCheck.reason || 'You have reached your weekly AI interaction limit. Usage resets every Monday.',
+                toolCallsExecuted: [],
+                variantName: 'quota_exceeded'
+            };
+        }
+
+        // 2. Resolve A/B experiment variant configuration
+        const config = this.configRegistry.resolveForUser(userId, options.overrideVariant);
+        this.activeVariant = config;
+
+        // 3. Instantiate Workflow
+        const workflow = createExpenseCopilotWorkflow(userId, config, this.skillToolset);
+
+        const startTime = Date.now();
+        const executedTools: string[] = [];
+        let finalReply = '';
+        let auditStatus = 'PASSED';
+        let pendingConfirmation = false;
+        let totalPromptTokens = 0;
+        let totalCandidatesTokens = 0;
+
+        try {
+            // 4. Drive execution via ADK Runner
+            const runner = new Runner({
+                appName: 'expense_tracker',
+                agent: workflow,
+                sessionService: this.sessionService,
+                memoryService: this.memoryService,
+                plugins: this.plugins
+            });
+
+            for await (const event of runner.runEphemeral({
+                userId,
+                newMessage: {
+                    parts: [{ text: message }]
+                }
+            })) {
+                if ((event as any).errorCode) {
+                    throw new Error(`[ADK Error ${(event as any).errorCode}] ${(event as any).errorMessage || 'Workflow error'}`);
+                }
+
+                // Capture natural language response from agent/audit/refusal nodes (ignoring workflow container metadata)
+                const isAgentAuthor = event.author === 'policy_audit' || 
+                                     event.author === 'fast_refusal' || 
+                                     (typeof event.author === 'string' && event.author.startsWith('expense_copilot'));
+
+                if (isAgentAuthor && event.content?.parts) {
+                    const textParts = event.content.parts
+                        .filter((p: any) => typeof p?.text === 'string')
+                        .map((p: any) => p.text);
+
+                    if (textParts.length > 0) {
+                        finalReply = textParts.join(' ');
+                    }
+                }
+
+                const calls = getFunctionCalls(event);
+                if (calls && calls.length > 0) {
+                    for (const call of calls) {
+                        if (call.name && !executedTools.includes(call.name)) {
+                            executedTools.push(call.name);
+                        }
+                    }
+                }
+
+                if (event.usageMetadata) {
+                    totalPromptTokens += event.usageMetadata.promptTokenCount || 0;
+                    totalCandidatesTokens += event.usageMetadata.candidatesTokenCount || 0;
+                }
+            }
+
+            // Estimate minimal tokens if not captured in events
+            if (totalPromptTokens === 0) {
+                totalPromptTokens = Math.ceil((message.length + (config.persona.instructions?.length || 0)) / 4);
+                totalCandidatesTokens = Math.ceil(finalReply.length / 4);
+            }
+
+            // Record cumulative token usage
+            await recordUsage(
+                userId,
+                'agent_chat',
+                config.persona.model || 'gemini-2.5-flash',
+                totalPromptTokens,
+                totalCandidatesTokens
+            );
+
+            const latencyMs = Date.now() - startTime;
+            const estimatedCost = estimateGeminiCost(totalPromptTokens, totalCandidatesTokens);
+
+            logStructured({
+                severity: 'INFO',
+                message: 'AI Copilot Turn Completed (ADK Workflow)',
+                userId,
+                action: 'agent_chat',
+                model: config.persona.model || 'gemini-2.5-flash',
+                variant: config.variantName,
+                promptTokens: totalPromptTokens,
+                candidatesTokens: totalCandidatesTokens,
+                latencyMs,
+                estimatedCostUsd: estimatedCost,
+                auditStatus
+            });
+        } catch (err) {
+            console.error('[ExpenseTrackerAgentApp] Error running workflow turn:', err);
+            throw err;
+        }
+
+        return {
+            reply: finalReply || 'I processed your request.',
+            toolCallsExecuted: executedTools,
+            variantName: config.variantName,
+            auditStatus,
+            pendingConfirmation
+        };
+    }
+}
+
+// Global Singleton Application Instance
+let globalAppInstance: ExpenseTrackerAgentApp | null = null;
+
+export async function getExpenseAgentApp(): Promise<ExpenseTrackerAgentApp> {
+    if (!globalAppInstance) {
+        globalAppInstance = new ExpenseTrackerAgentApp();
+        await globalAppInstance.initialize();
+    }
+    return globalAppInstance;
+}

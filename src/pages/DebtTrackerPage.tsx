@@ -1,20 +1,17 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useFinancialData } from '../context/FinancialDataContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import SummaryCard from '../components/SummaryCard';
 import { formatCurrency } from '../utils/formatters';
 import { validateContactForm, validateDebtForm, validatePositiveAmount } from '../utils/validators';
 import {
-    getContacts,
     addContact,
     getDebtRecords,
     addDebtRecord,
     recordDebtPayment,
-    getAccounts,
-    type Contact,
-    type DebtRecord,
-    type Account
+    type DebtRecord
 } from '../firebase/db';
 import {
     Users,
@@ -33,9 +30,8 @@ import './DebtTrackerPage.css';
 
 export default function DebtTrackerPage() {
     const { user } = useAuth();
-    const [contacts, setContacts] = useState<Contact[]>([]);
+    const { contacts, accounts } = useFinancialData();
     const [debts, setDebts] = useState<DebtRecord[]>([]);
-    const [accounts, setAccounts] = useState<Account[]>([]);
     const [activeTab, setActiveTab] = useState<'contacts' | 'records'>('contacts');
 
     // Modals
@@ -68,22 +64,16 @@ export default function DebtTrackerPage() {
     const loadData = useCallback(async () => {
         if (!user) return;
         try {
-            const [c, d, a] = await Promise.all([
-                getContacts(user.uid),
-                getDebtRecords(user.uid),
-                getAccounts(user.uid)
-            ]);
-            setContacts(c);
+            const d = await getDebtRecords(user.uid);
             setDebts(d);
-            setAccounts(a);
-            if (a.length > 0 && !paymentAccountId) {
-                const defaultAcc = a.find(acc => acc.type === 'wallet') || a[0];
+            if (accounts.length > 0 && !paymentAccountId) {
+                const defaultAcc = accounts.find(acc => acc.type === 'wallet') || accounts[0];
                 setPaymentAccountId(defaultAcc.id || '');
             }
         } catch (error) {
-            console.error('Error loading debt tracker data:', error);
+            console.error('Error loading debt records:', error);
         }
-    }, [user, paymentAccountId]);
+    }, [user, accounts, paymentAccountId]);
 
     useEffect(() => {
         loadData();
@@ -192,8 +182,7 @@ export default function DebtTrackerPage() {
                 amountSettled: 0,
                 remainingAmount: clean.amount,
                 status: 'pending',
-                notes: clean.notes,
-                createdAt: new Date()
+                notes: clean.notes
             });
 
             setDebtAmount('');

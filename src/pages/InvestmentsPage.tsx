@@ -22,10 +22,9 @@ import {
     getInvestmentCategories,
     addInvestmentCategory,
     deleteInvestmentCategory,
-    recordInvestmentLog,
-    getAccounts,
-    type Account
+    recordInvestmentLog
 } from '../firebase/db';
+import { useFinancialData } from '../context/FinancialDataContext';
 import type { InvestmentCategory, InvestmentHolding } from '../types/accounting';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import './InvestmentsPage.css';
@@ -45,9 +44,9 @@ export default function InvestmentsPage() {
     const { user } = useAuth();
 
     // Data State
+    const { accounts } = useFinancialData();
     const [holdings, setHoldings] = useState<InvestmentHolding[]>([]);
     const [categories, setCategories] = useState<InvestmentCategory[]>([]);
-    const [accounts, setAccounts] = useState<Account[]>([]);
     const [selectedCategory, setSelectedCategory] = useState<string>('all');
     const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -92,14 +91,12 @@ export default function InvestmentsPage() {
         if (!user) return;
         setIsLoading(true);
         try {
-            const [hList, cList, aList] = await Promise.all([
+            const [hList, cList] = await Promise.all([
                 getInvestments(user.uid),
-                getInvestmentCategories(user.uid),
-                getAccounts(user.uid),
+                getInvestmentCategories(user.uid)
             ]);
             setHoldings(hList);
             setCategories(cList);
-            setAccounts(aList);
         } catch (err) {
             console.error('Error loading investments data:', err);
         } finally {
@@ -688,7 +685,7 @@ export default function InvestmentsPage() {
                                 <label>Event Type</label>
                                 <select
                                     value={logType}
-                                    onChange={e => setLogType(e.target.value as any)}
+                                    onChange={e => setLogType(e.target.value as 'contribution' | 'withdrawal' | 'dividend')}
                                 >
                                     <option value="contribution">Deposit / Capital Contribution (+Invested, +Value)</option>
                                     <option value="dividend">Dividend / Yield Payout (+Cash)</option>

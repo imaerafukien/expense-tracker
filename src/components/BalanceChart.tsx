@@ -208,8 +208,8 @@ export default function BalanceChart({ transactions }: BalanceChartProps) {
                                 color: 'var(--text-primary)'
                             }}
                             itemStyle={{ color: 'var(--accent-primary)' }}
-                            formatter={(value: any) => [
-                                formatCurrency(value),
+                            formatter={(value: unknown) => [
+                                formatCurrency(typeof value === 'number' ? value : Number(value) || 0),
                                 'Balance'
                             ]}
                         />

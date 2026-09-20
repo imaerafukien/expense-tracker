@@ -137,6 +137,7 @@ export const PeriodProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
 };
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const usePeriod = (): PeriodContextType => {
     const context = useContext(PeriodContext);
     if (!context) {

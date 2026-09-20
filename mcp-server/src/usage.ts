@@ -1,24 +1,27 @@
 import { adminDb } from './firebase.js';
 import { Timestamp, FieldValue } from 'firebase-admin/firestore';
+import { publishSecurityAlert } from './services/telemetry.js';
 
 // -----------------------------------------------------------------------------
-// CONFIGURATION FLAGS & THRESHOLDS
+// CONFIGURATION FLAGS & THRESHOLDS (1-5 User Freemium Scale)
 // -----------------------------------------------------------------------------
 
 /**
- * Whether to enforce usage limits. Defaults to false (unlimited) during alpha/testing.
- * When true, the server will check weekly thresholds before allowing AI calls.
+ * Whether to enforce usage limits. Defaults to true to protect the account proxy.
  */
-const ENFORCE_USAGE_LIMITS = process.env.ENFORCE_USAGE_LIMITS === 'true';
+const ENFORCE_USAGE_LIMITS = process.env.ENFORCE_USAGE_LIMITS !== 'false';
 
-/** Weekly token limit (input + output combined). Only enforced when ENFORCE_USAGE_LIMITS=true. */
-const WEEKLY_TOKEN_LIMIT = parseInt(process.env.WEEKLY_TOKEN_LIMIT || '500000', 10);
+/** Weekly token limit per user (input + output combined). Default: 100k tokens/week. */
+const WEEKLY_TOKEN_LIMIT = parseInt(process.env.WEEKLY_TOKEN_LIMIT || '100000', 10);
 
-/** Weekly agent interaction limit. Only enforced when ENFORCE_USAGE_LIMITS=true. */
-const WEEKLY_AGENT_CALL_LIMIT = parseInt(process.env.WEEKLY_AGENT_CALL_LIMIT || '100', 10);
+/** Weekly agent interaction limit per user. Default: 50 calls/week. */
+const WEEKLY_AGENT_CALL_LIMIT = parseInt(process.env.WEEKLY_AGENT_CALL_LIMIT || '50', 10);
 
-/** Weekly receipt scan limit. Only enforced when ENFORCE_USAGE_LIMITS=true. */
-const WEEKLY_RECEIPT_SCAN_LIMIT = parseInt(process.env.WEEKLY_RECEIPT_SCAN_LIMIT || '30', 10);
+/** Weekly receipt scan limit per user. Default: 20 scans/week. */
+const WEEKLY_RECEIPT_SCAN_LIMIT = parseInt(process.env.WEEKLY_RECEIPT_SCAN_LIMIT || '20', 10);
+
+/** Daily project-wide safety circuit breaker across all users combined. Default: 500k tokens/day. */
+const DAILY_PROJECT_TOKEN_CAP = parseInt(process.env.DAILY_PROJECT_TOKEN_CAP || '500000', 10);
 
 // -----------------------------------------------------------------------------
 // TYPES
@@ -145,6 +148,28 @@ export async function recordUsage(
         }
         await summaryRef.update(updates);
     }
+
+    // 3. Update daily project-wide governance circuit breaker counters
+    try {
+        const todayKey = new Date().toISOString().split('T')[0];
+        const govRef = adminDb.collection('system').doc('ai_governance');
+        const govDoc = await govRef.get();
+        const govData = govDoc.data();
+        if (!govData || govData.dateKey !== todayKey) {
+            await govRef.set({
+                dateKey: todayKey,
+                totalTokensToday: totalTokens,
+                lastUpdated: Timestamp.now()
+            });
+        } else {
+            await govRef.update({
+                totalTokensToday: FieldValue.increment(totalTokens),
+                lastUpdated: Timestamp.now()
+            });
+        }
+    } catch (err) {
+        console.warn('[Usage] Non-blocking governance recording warning:', err);
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -153,20 +178,42 @@ export async function recordUsage(
 
 /**
  * Checks whether the user is within their weekly usage limits.
- *
- * When ENFORCE_USAGE_LIMITS=false (default during alpha), this always returns { allowed: true }.
- * Usage is still tracked — it's just never blocked.
- *
- * When ENFORCE_USAGE_LIMITS=true, it reads the user's current week summary and compares
- * against the configured thresholds.
+ * Also verifies the global daily project safety circuit breaker to prevent denial of wallet.
  */
 export async function checkUsageLimits(
     userId: string,
     action: UsageAction
 ): Promise<UsageLimitResult> {
-    // Always allow if enforcement is disabled (alpha/testing mode)
+    // Always allow if enforcement is disabled
     if (!ENFORCE_USAGE_LIMITS) {
         return { allowed: true };
+    }
+
+    // 1. Check Global Project Daily Circuit Breaker (Owner Protection)
+    try {
+        const todayKey = new Date().toISOString().split('T')[0];
+        const govRef = adminDb.collection('system').doc('ai_governance');
+        const govDoc = await govRef.get();
+        const govData = govDoc.data();
+        if (govData && govData.dateKey === todayKey && (govData.totalTokensToday || 0) >= DAILY_PROJECT_TOKEN_CAP) {
+            await publishSecurityAlert({
+                alertType: 'ALERT_PROJECT_CIRCUIT_BREAKER',
+                timestamp: new Date().toISOString(),
+                userId,
+                severity: 'CRITICAL',
+                details: {
+                    dateKey: todayKey,
+                    totalTokensToday: govData.totalTokensToday,
+                    cap: DAILY_PROJECT_TOKEN_CAP
+                }
+            });
+            return {
+                allowed: false,
+                reason: 'AI Co-Pilot is temporarily paused at the platform safety limit. Usage resets at midnight UTC.'
+            };
+        }
+    } catch (err) {
+        console.warn('[Usage] Non-blocking project governance check warning:', err);
     }
 
     const weekKey = getCurrentWeekKey();
@@ -184,6 +231,17 @@ export async function checkUsageLimits(
 
     // Check token limit
     if (summary.totalTokensThisWeek >= WEEKLY_TOKEN_LIMIT) {
+        await publishSecurityAlert({
+            alertType: 'ALERT_USER_QUOTA_EXHAUSTED',
+            timestamp: new Date().toISOString(),
+            userId,
+            severity: 'WARNING',
+            details: {
+                totalTokensThisWeek: summary.totalTokensThisWeek,
+                weeklyLimit: WEEKLY_TOKEN_LIMIT
+            }
+        });
+
         return {
             allowed: false,
             reason: `You've reached your weekly token limit (${WEEKLY_TOKEN_LIMIT.toLocaleString()} tokens). Resets every Monday.`,
@@ -193,6 +251,17 @@ export async function checkUsageLimits(
 
     // Check action-specific limits
     if (action === 'agent_chat' && summary.agentCallsThisWeek >= WEEKLY_AGENT_CALL_LIMIT) {
+        await publishSecurityAlert({
+            alertType: 'ALERT_USER_QUOTA_EXHAUSTED',
+            timestamp: new Date().toISOString(),
+            userId,
+            severity: 'WARNING',
+            details: {
+                agentCallsThisWeek: summary.agentCallsThisWeek,
+                weeklyLimit: WEEKLY_AGENT_CALL_LIMIT
+            }
+        });
+
         return {
             allowed: false,
             reason: `You've reached your weekly agent interaction limit (${WEEKLY_AGENT_CALL_LIMIT} calls). Resets every Monday.`,
@@ -201,6 +270,17 @@ export async function checkUsageLimits(
     }
 
     if (action === 'receipt_scan' && summary.receiptScansThisWeek >= WEEKLY_RECEIPT_SCAN_LIMIT) {
+        await publishSecurityAlert({
+            alertType: 'ALERT_USER_QUOTA_EXHAUSTED',
+            timestamp: new Date().toISOString(),
+            userId,
+            severity: 'WARNING',
+            details: {
+                receiptScansThisWeek: summary.receiptScansThisWeek,
+                weeklyLimit: WEEKLY_RECEIPT_SCAN_LIMIT
+            }
+        });
+
         return {
             allowed: false,
             reason: `You've reached your weekly receipt scan limit (${WEEKLY_RECEIPT_SCAN_LIMIT} scans). Resets every Monday.`,

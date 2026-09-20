@@ -1,0 +1,18 @@
+experimentId: exp-copilot-advisor-q4
+enabled: true
+splitStrategy: user_id_hash
+
+variants:
+  control:
+    trafficPercentage: 50
+    persona: concise-v1
+    guardrails: strict-v1
+    policy: standard-policy-v1
+    mcp: local-expense-mcp
+
+  challenger_advisory:
+    trafficPercentage: 50
+    persona: advisor-v2
+    guardrails: strict-v1
+    policy: standard-policy-v1
+    mcp: local-expense-mcp

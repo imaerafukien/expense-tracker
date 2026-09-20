@@ -9,10 +9,12 @@ import {
     orderBy,
     getDocs,
     Timestamp,
-    increment
+    increment,
+    runTransaction
 } from 'firebase/firestore';
 import { db } from './config';
-import { cleanFirestoreData } from './helpers';
+import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
+import type { Account } from './accounts';
 import type { InvestmentCategory, InvestmentHolding, InvestmentLog } from '../types/accounting';
 
 export type { InvestmentCategory, InvestmentHolding, InvestmentLog };
@@ -155,51 +157,124 @@ export const recordInvestmentLog = async (
     userId: string,
     log: Omit<InvestmentLog, 'id' | 'createdAt'>
 ): Promise<string> => {
+    if (!log.amount || log.amount <= 0 || !Number.isFinite(log.amount)) {
+        throw new Error('Investment amount must be a positive number.');
+    }
+
     try {
-        const payload = cleanFirestoreData({
-            ...log,
-            date: Timestamp.fromDate(log.date),
-            createdAt: Timestamp.now(),
+        return await runTransaction(db, async (txn) => {
+            const holdingRef = doc(db, 'users', userId, 'investments', log.holdingId);
+            const holdingSnap = await txn.get(holdingRef);
+            if (!holdingSnap.exists()) {
+                throw new Error('Investment holding not found.');
+            }
+            const holdingData = holdingSnap.data() as InvestmentHolding;
+            const holdingName = holdingData.name || log.holdingName || 'Holding';
+
+            let accRef;
+            let accountType: Account['type'] | undefined;
+            let accountName = log.sourceAccountName;
+            if (log.sourceAccountId) {
+                accRef = doc(db, 'users', userId, 'accounts', log.sourceAccountId);
+                const accSnap = await txn.get(accRef);
+                if (accSnap.exists()) {
+                    const accData = accSnap.data() as Account;
+                    accountType = accData.type;
+                    accountName = accData.name || accountName;
+                }
+            }
+
+            // 1. Create log record
+            const logColRef = collection(db, 'users', userId, 'investment_logs');
+            const newLogDocRef = doc(logColRef);
+            const payload = cleanFirestoreData({
+                ...log,
+                holdingName,
+                date: Timestamp.fromDate(log.date),
+                createdAt: Timestamp.now(),
+            });
+            txn.set(newLogDocRef, payload);
+
+            // 2. Update holding
+            if (log.type === 'contribution') {
+                txn.update(holdingRef, {
+                    totalInvested: increment(log.amount),
+                    currentValue: increment(log.amount),
+                    updatedAt: Timestamp.now()
+                });
+            } else if (log.type === 'valuation_update') {
+                txn.update(holdingRef, {
+                    currentValue: log.amount,
+                    updatedAt: Timestamp.now()
+                });
+            } else if (log.type === 'withdrawal') {
+                txn.update(holdingRef, {
+                    currentValue: increment(-log.amount),
+                    updatedAt: Timestamp.now()
+                });
+            }
+
+            // 3. Bank balance & Transaction ledger synchronization
+            if (accRef) {
+                if (log.type === 'contribution') {
+                    // Money leaves bank/wallet to fund investment
+                    const delta = calculateAccountBalanceDelta(accountType, 'expense', log.amount, false);
+                    txn.update(accRef, { balance: increment(delta) });
+
+                    const txDocRef = doc(collection(db, 'transactions'));
+                    const txPayload = cleanFirestoreData({
+                        userId,
+                        type: 'expense',
+                        amount: log.amount,
+                        category: 'Investments',
+                        account: accountName || 'Account',
+                        accountId: log.sourceAccountId,
+                        date: Timestamp.fromDate(log.date),
+                        note: `Investment contribution to ${holdingName}${log.note ? ` (${log.note})` : ''}`,
+                        createdAt: Timestamp.now()
+                    });
+                    txn.set(txDocRef, txPayload);
+                } else if (log.type === 'dividend') {
+                    // Dividend cash arrives in bank/wallet
+                    const delta = calculateAccountBalanceDelta(accountType, 'income', log.amount, false);
+                    txn.update(accRef, { balance: increment(delta) });
+
+                    const txDocRef = doc(collection(db, 'transactions'));
+                    const txPayload = cleanFirestoreData({
+                        userId,
+                        type: 'income',
+                        amount: log.amount,
+                        category: 'Investments',
+                        account: accountName || 'Account',
+                        accountId: log.sourceAccountId,
+                        date: Timestamp.fromDate(log.date),
+                        note: `Dividend received from ${holdingName}${log.note ? ` (${log.note})` : ''}`,
+                        createdAt: Timestamp.now()
+                    });
+                    txn.set(txDocRef, txPayload);
+                } else if (log.type === 'withdrawal') {
+                    // Capital withdrawal deposited into bank/wallet
+                    const delta = calculateAccountBalanceDelta(accountType, 'income', log.amount, false);
+                    txn.update(accRef, { balance: increment(delta) });
+
+                    const txDocRef = doc(collection(db, 'transactions'));
+                    const txPayload = cleanFirestoreData({
+                        userId,
+                        type: 'income',
+                        amount: log.amount,
+                        category: 'Investments',
+                        account: accountName || 'Account',
+                        accountId: log.sourceAccountId,
+                        date: Timestamp.fromDate(log.date),
+                        note: `Investment withdrawal from ${holdingName}${log.note ? ` (${log.note})` : ''}`,
+                        createdAt: Timestamp.now()
+                    });
+                    txn.set(txDocRef, txPayload);
+                }
+            }
+
+            return newLogDocRef.id;
         });
-        const ref = await addDoc(collection(db, 'users', userId, 'investment_logs'), payload);
-
-        // Update holding in Firestore
-        const holdingRef = doc(db, 'users', userId, 'investments', log.holdingId);
-        if (log.type === 'contribution') {
-            await updateDoc(holdingRef, {
-                totalInvested: increment(log.amount),
-                currentValue: increment(log.amount),
-                updatedAt: Timestamp.now()
-            });
-        } else if (log.type === 'valuation_update') {
-            await updateDoc(holdingRef, {
-                currentValue: log.amount,
-                updatedAt: Timestamp.now()
-            });
-        } else if (log.type === 'withdrawal') {
-            await updateDoc(holdingRef, {
-                currentValue: increment(-log.amount),
-                updatedAt: Timestamp.now()
-            });
-        }
-
-        // Deduct from bank account if contribution
-        if (log.type === 'contribution' && log.sourceAccountId) {
-            const accRef = doc(db, 'users', userId, 'accounts', log.sourceAccountId);
-            await updateDoc(accRef, { balance: increment(-log.amount) }).catch(err => {
-                console.warn('Could not deduct from source account for investment contribution:', err);
-            });
-        }
-
-        // Deposit into bank account if dividend
-        if (log.type === 'dividend' && log.sourceAccountId) {
-            const accRef = doc(db, 'users', userId, 'accounts', log.sourceAccountId);
-            await updateDoc(accRef, { balance: increment(log.amount) }).catch(err => {
-                console.warn('Could not deposit dividend into account:', err);
-            });
-        }
-
-        return ref.id;
     } catch (err) {
         console.error('Error recording investment log:', err);
         throw err;

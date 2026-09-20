@@ -1,0 +1,9 @@
+id: relaxed-policy-v1
+version: 1.0.0
+enforcePositiveAmounts: true
+hitlThresholds:
+  unconfirmedAmountCapPhp: 15000 # Higher threshold for power users
+  creditCardCashAdvanceCapPhp: 5000
+rules:
+  maxTransactionsPerTurn: 5
+  auditAllModifications: true

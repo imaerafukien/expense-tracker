@@ -45,6 +45,8 @@ export default function Dashboard() {
         let income = 0;
         let expense = 0;
         periodTransactions.forEach(tx => {
+            // GAAP Alignment: Debt settlements are balance sheet financing flows, not operating income/expense
+            if (tx.category === 'Debt Repayment') return;
             if (tx.type === 'income') income += tx.amount;
             if (tx.type === 'expense') expense += tx.amount;
         });

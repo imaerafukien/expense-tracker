@@ -1,0 +1,13 @@
+id: local-expense-mcp
+transport: StreamableHTTP
+url: "http://localhost:8080/mcp"
+timeoutMs: 15000
+headers:
+  forwardBearerToken: true
+tools:
+  allowed:
+    - get_categories
+    - get_accounts
+    - add_transaction
+    - get_usage
+  disabled: []

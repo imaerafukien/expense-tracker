@@ -82,7 +82,8 @@ export const deleteAccount = async (userId: string, accountId: string) => {
 
 export const subscribeToAccounts = (
     userId: string,
-    callback: (accounts: Account[]) => void
+    callback: (accounts: Account[]) => void,
+    onError?: (error: Error) => void
 ): (() => void) => {
     const q = query(collection(db, 'users', userId, 'accounts'), orderBy('name', 'asc'));
     return onSnapshot(
@@ -97,6 +98,7 @@ export const subscribeToAccounts = (
         },
         (error) => {
             console.error("Error subscribing to accounts: ", error);
+            if (onError) onError(error);
         }
     );
 };

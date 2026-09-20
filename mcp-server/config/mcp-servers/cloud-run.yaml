@@ -1,0 +1,13 @@
+id: cloud-run-expense-mcp
+transport: StreamableHTTP
+url: "${CLOUD_RUN_MCP_URL:-https://expense-tracker-mcp-602283087321.asia-southeast1.run.app/mcp}"
+timeoutMs: 30000
+headers:
+  forwardBearerToken: true
+tools:
+  allowed:
+    - get_categories
+    - get_accounts
+    - add_transaction
+    - get_usage
+  disabled: []

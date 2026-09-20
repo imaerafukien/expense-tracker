@@ -1,0 +1,9 @@
+id: standard-policy-v1
+version: 1.0.0
+enforcePositiveAmounts: true
+hitlThresholds:
+  unconfirmedAmountCapPhp: 5000 # Transactions >= 5000 PHP trigger confirmation
+  creditCardCashAdvanceCapPhp: 2000
+rules:
+  maxTransactionsPerTurn: 3
+  auditAllModifications: true

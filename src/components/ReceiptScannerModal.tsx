@@ -133,12 +133,20 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setErrorMessage(null);
 
         try {
-            // 1. Calculate final transaction amount from bill-splitting hook
+            // 1. Calculate final transaction amount:
+            // What left the payment account = user's personal share + any shares covered upfront for friends.
+            // Items unselected AND unassigned to contacts were paid by others directly and are excluded.
+            const totalAssignedDebt = unselectedAssignedItems.reduce((sum, i) => sum + i.proratedAmount, 0);
             const finalAmount = proratedSelectedItems.length === breakdown.items.length
                 ? breakdown.total
-                : calculations.payableTotal;
+                : Math.round((calculations.payableTotal + totalAssignedDebt) * 100) / 100;
 
             const selectedAccount = accounts.find(a => a.id === selectedAccountId);
+
+            let noteText = `Receipt: ${merchant || breakdown.merchant} (${calculations.selectedCount} of ${breakdown.items.length} items recorded)`;
+            if (totalAssignedDebt > 0) {
+                noteText += ` [Personal: ${formatCurrency(calculations.payableTotal)}, A/R Friends: ${formatCurrency(totalAssignedDebt)}]`;
+            }
 
             // 2. Save transaction to Firestore first (instant sub-second response)
             const transactionId = await addTransaction({
@@ -150,7 +158,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 account: selectedAccount?.name || 'Cash on Hand',
                 accountId: selectedAccountId || undefined,
                 date: date ? new Date(`${date}T12:00:00`) : new Date(),
-                note: `Receipt: ${merchant} (${calculations.selectedCount} of ${breakdown.items.length} items recorded)`,
+                note: noteText,
                 itemizedBreakdown: proratedSelectedItems
             });
 
@@ -180,8 +188,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                         amountSettled: 0,
                         remainingAmount: proratedAmount,
                         status: 'pending',
-                        notes: `Receipt share at ${merchant || breakdown.merchant}: ${item.name}`,
-                        createdAt: new Date()
+                        notes: `Receipt share at ${merchant || breakdown.merchant}: ${item.name}`
                     }).catch(err => console.warn('Could not auto-create debt record for item:', err));
                 }
             }
@@ -470,7 +477,11 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                             style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
                         >
                             <ShoppingBag size={16} />
-                            {isSaving ? 'Saving...' : `Record ${formatCurrency(calculations.payableTotal)} Expense`}
+                            {isSaving
+                                ? 'Saving...'
+                                : unselectedAssignedItems.length > 0
+                                    ? `Record ${formatCurrency(calculations.payableTotal + unselectedAssignedItems.reduce((s, i) => s + i.proratedAmount, 0))} Paid`
+                                    : `Record ${formatCurrency(calculations.payableTotal)} Expense`}
                             <ArrowRight size={16} />
                         </button>
                     )}

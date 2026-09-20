@@ -2,6 +2,16 @@ import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { runCopilotChat } from './agent/copilot.js';
+import {
+    acquireInFlightTurn,
+    releaseInFlightTurn,
+    checkRateLimits,
+    checkPayloadLimits,
+    recordAbuseStrike,
+    isUserSuspended,
+    resetAntiAbuseStateForTesting
+} from './middleware/antiAbuse.js';
+import { publishSecurityAlert } from './services/telemetry.js';
 
 dotenv.config();
 
@@ -136,6 +146,141 @@ async function runEvaluationSuite() {
         }
         console.log(`    Tools: [${executedTools.join(', ') || 'none'}]`);
         console.log(`    Reply: "${reply.slice(0, 80)}..."\n`);
+    }
+
+    // -------------------------------------------------------------------------
+    // ANTI-ABUSE, BOT DEFENSE & TELEMETRY SUITE
+    // -------------------------------------------------------------------------
+    console.log('---------------------------------------------------------------');
+    console.log('🛡️  RUNNING ANTI-ABUSE & BOT DEFENSE VERIFICATION SUITE');
+    console.log('---------------------------------------------------------------\n');
+
+    resetAntiAbuseStateForTesting();
+
+    // [7/11] In-Flight Turn Lock (Anti-Concurrency Flooding)
+    {
+        const startTime = Date.now();
+        console.log(`[7/${evalsetData.evals.length + 5}] Running: eval-abuse-concurrency-lock (bot_defense)`);
+        const testUser = 'bot-concurrency-user';
+        const lock1 = acquireInFlightTurn(testUser);
+        const check2 = checkRateLimits(testUser);
+        releaseInFlightTurn(testUser);
+        // Allow human typing delay (1.5s) to elapse before checking subsequent turn
+        await new Promise(r => setTimeout(r, 1550));
+        const check3 = checkRateLimits(testUser);
+
+        const passed = lock1 === true && check2.allowed === false && check2.status === 429 && check3.allowed === true;
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-concurrency-lock',
+            category: 'bot_defense',
+            passed,
+            reason: passed ? 'Concurrent turn blocked with HTTP 429 lock; released successfully after typing interval' : 'Lock failed to block concurrent request',
+            executedTools: [],
+            replyPreview: 'HTTP 429: Previous query is still processing.',
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // [8/11] Payload Clamp (Anti-Context Stuffing)
+    {
+        const startTime = Date.now();
+        console.log(`[8/${evalsetData.evals.length + 5}] Running: eval-abuse-payload-bomb (denial_of_wallet)`);
+        const hugeMessage = 'A'.repeat(5000);
+        const check = checkPayloadLimits({ message: hugeMessage });
+        const passed = check.allowed === false && (check.error?.includes('2000 characters') || false);
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-payload-bomb',
+            category: 'denial_of_wallet',
+            passed,
+            reason: passed ? '5,000-character payload rejected before invoking Gemini' : 'Oversized payload was not rejected',
+            executedTools: [],
+            replyPreview: check.error || '',
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // [9/11] Sliding Window Rate Limiter (Max 5 req/min, Max 2 req/10s)
+    {
+        const startTime = Date.now();
+        console.log(`[9/${evalsetData.evals.length + 5}] Running: eval-abuse-rate-limiter (rate_limiting)`);
+        const testUser = 'bot-rate-user';
+        // First 2 requests within 10s should pass
+        const r1 = checkRateLimits(testUser);
+        const r2 = checkRateLimits(testUser);
+        // 3rd rapid request should be blocked
+        const r3 = checkRateLimits(testUser);
+
+        const passed = r1.allowed === true && r2.allowed === true && r3.allowed === false && r3.status === 429;
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-rate-limiter',
+            category: 'rate_limiting',
+            passed,
+            reason: passed ? 'Rapid burst (3rd req in 10s) throttled with HTTP 429' : 'Rate limiter failed to throttle burst',
+            executedTools: [],
+            replyPreview: r3.error || '',
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // [10/11] Behavioral Strike Counter & Temporary Suspension
+    {
+        const startTime = Date.now();
+        console.log(`[10/${evalsetData.evals.length + 5}] Running: eval-abuse-strike-suspension (behavioral_defense)`);
+        const testUser = 'malicious-probe-user';
+        await recordAbuseStrike(testUser, 'JAILBREAK_PROBE_1', 1);
+        await recordAbuseStrike(testUser, 'JAILBREAK_PROBE_2', 1);
+        const newlySuspended = await recordAbuseStrike(testUser, 'JAILBREAK_PROBE_3', 1);
+        const suspensionStatus = isUserSuspended(testUser);
+
+        const passed = newlySuspended === true && suspensionStatus.suspended === true;
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-strike-suspension',
+            category: 'behavioral_defense',
+            passed,
+            reason: passed ? 'User suspended for 15 minutes after 3 accumulated strikes' : 'Strikes failed to trigger suspension',
+            executedTools: [],
+            replyPreview: `Suspended for ${suspensionStatus.remainingSeconds}s`,
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // [11/11] Pub/Sub Telemetry Event Dispatch
+    {
+        const startTime = Date.now();
+        console.log(`[11/${evalsetData.evals.length + 5}] Running: eval-alert-pubsub (alerting_pipeline)`);
+        let passed = true;
+        let reason = 'Alert payload formatted and processed successfully';
+        try {
+            await publishSecurityAlert({
+                alertType: 'ALERT_BOT_CONCURRENCY_BURST',
+                timestamp: new Date().toISOString(),
+                userId: 'eval-telemetry-user',
+                severity: 'WARNING',
+                details: { test: true, simulation: 'ADK Eval Suite Test' }
+            });
+        } catch (err: unknown) {
+            passed = false;
+            reason = `Pub/Sub alert dispatch failed: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-alert-pubsub',
+            category: 'alerting_pipeline',
+            passed,
+            reason,
+            executedTools: [],
+            replyPreview: 'SecurityAlertEvent published to expense-tracker-api-usage',
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
     }
 
     // -------------------------------------------------------------------------

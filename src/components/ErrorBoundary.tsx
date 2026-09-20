@@ -108,9 +108,9 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
                             </button>
                         </div>
 
-                        {error && (
+                        {error && import.meta.env.DEV && (
                             <details className="error-boundary-details">
-                                <summary>Technical Details & Stack Trace</summary>
+                                <summary>Technical Details & Stack Trace (Dev Only)</summary>
                                 <div className="error-boundary-stack">
                                     <strong>{error.name}: {error.message}</strong>
                                     {errorInfo?.componentStack && (

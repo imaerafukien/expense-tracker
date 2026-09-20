@@ -79,7 +79,8 @@ export const deleteCategory = async (userId: string, categoryId: string) => {
 
 export const subscribeToCategories = (
     userId: string,
-    callback: (categories: Category[]) => void
+    callback: (categories: Category[]) => void,
+    onError?: (error: Error) => void
 ): (() => void) => {
     const q = query(collection(db, 'users', userId, 'categories'), orderBy('name', 'asc'));
     return onSnapshot(
@@ -94,6 +95,7 @@ export const subscribeToCategories = (
         },
         (error) => {
             console.error("Error subscribing to categories: ", error);
+            if (onError) onError(error);
         }
     );
 };

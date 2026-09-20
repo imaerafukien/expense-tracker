@@ -3,11 +3,14 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
     CallToolRequestSchema,
     ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { authenticateToken, AuthenticatedRequest } from './middleware/auth.js';
+import { antiAbuseMiddleware } from './middleware/antiAbuse.js';
+import { logStructured } from './services/telemetry.js';
 import {
     GetCategoriesSchema,
     GetAccountsSchema,
@@ -21,6 +24,7 @@ import {
 import { getUserUsageSummary } from './usage.js';
 import { parseReceiptWithGemini } from './services/gemini.js';
 import { runCopilotChat } from './agent/copilot.js';
+import { getExpenseAgentApp } from './agent/app.js';
 
 dotenv.config();
 
@@ -187,12 +191,18 @@ app.get('/sse', authenticateToken, async (req: AuthenticatedRequest, res: Respon
 // -----------------------------------------------------------------------------
 // 3. MCP MESSAGES POST ENDPOINT
 // -----------------------------------------------------------------------------
-app.post('/messages', async (req, res) => {
+app.post('/messages', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
     const sessionId = req.query.sessionId as string;
     const session = transports.get(sessionId);
 
     if (!session) {
         res.status(404).json({ error: 'Session not found or expired.' });
+        return;
+    }
+
+    if (session.userId !== userId) {
+        res.status(403).json({ error: 'Forbidden: Session does not match authenticated user.' });
         return;
     }
 
@@ -260,9 +270,9 @@ app.get('/usage', authenticateToken, async (req: AuthenticatedRequest, res: Resp
 });
 
 // -----------------------------------------------------------------------------
-// 6. AI AGENT RECEIPT INGESTION ENDPOINT
+// 6. AI AGENT RECEIPT INGESTION ENDPOINT (Shielded by Anti-Abuse)
 // -----------------------------------------------------------------------------
-app.post('/api/parse-receipt', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     const { imageBase64, mimeType, userCategories } = req.body;
 
@@ -278,6 +288,17 @@ app.post('/api/parse-receipt', authenticateToken, async (req: AuthenticatedReque
             mimeType || 'image/jpeg',
             userCategories || []
         );
+
+        logStructured({
+            severity: 'INFO',
+            message: 'Receipt Parsed Successfully',
+            userId,
+            action: 'receipt_scan',
+            merchant: breakdown.merchant,
+            itemsCount: breakdown.items?.length || 0,
+            total: breakdown.total
+        });
+
         res.json({ success: true, breakdown });
     } catch (error: any) {
         console.error('Error parsing receipt with Gemini:', error);
@@ -286,9 +307,9 @@ app.post('/api/parse-receipt', authenticateToken, async (req: AuthenticatedReque
 });
 
 // -----------------------------------------------------------------------------
-// 7. AI AGENT CHAT CO-PILOT ENDPOINT
+// 7. AI AGENT CHAT CO-PILOT ENDPOINT (Shielded by Anti-Abuse & ADK Workflow)
 // -----------------------------------------------------------------------------
-app.post('/api/chat', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/chat', authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     const { history, message } = req.body;
 
@@ -298,7 +319,15 @@ app.post('/api/chat', authenticateToken, async (req: AuthenticatedRequest, res: 
     }
 
     try {
-        const result = await runCopilotChat(userId, history || [], message);
+        const agentApp = await getExpenseAgentApp();
+        const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || 'unknown';
+        const overrideVariant = req.headers['x-experiment-override'] as string | undefined;
+
+        const result = await agentApp.runTurn(userId, message, {
+            clientIp,
+            overrideVariant
+        });
+
         res.json({ success: true, ...result });
     } catch (error: any) {
         console.error('Error in agent chat:', error);
@@ -307,10 +336,34 @@ app.post('/api/chat', authenticateToken, async (req: AuthenticatedRequest, res: 
 });
 
 // -----------------------------------------------------------------------------
+// 8. MCP 2.0 STREAMABLE HTTP ENDPOINT (Stateless, Cloud Run Native)
+// -----------------------------------------------------------------------------
+app.post('/mcp', authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    const server = createMcpServerForUser(userId);
+    const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined // Stateless mode
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+});
+
+app.get('/mcp', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    const server = createMcpServerForUser(userId);
+    const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req, res);
+});
+
+// -----------------------------------------------------------------------------
 // START SERVER
 // -----------------------------------------------------------------------------
 app.listen(PORT, () => {
     console.log(`🚀 Expense Tracker MCP Server listening on port ${PORT}`);
     console.log(`   Health Check: http://localhost:${PORT}/health`);
-    console.log(`   SSE Endpoint: http://localhost:${PORT}/sse`);
+    console.log(`   MCP 2.0 Streamable HTTP: http://localhost:${PORT}/mcp`);
+    console.log(`   Legacy SSE Endpoint: http://localhost:${PORT}/sse`);
 });

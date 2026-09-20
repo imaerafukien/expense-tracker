@@ -1,12 +1,13 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useFinancialData } from '../context/FinancialDataContext';
 import { usePeriod } from '../context/PeriodContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import PeriodSelector from '../components/PeriodSelector';
 import { formatCurrency } from '../utils/formatters';
-import { getAccounts, getContacts, getInvestments, subscribeToTransactions } from '../firebase/db';
-import type { Transaction, Account, Contact, InvestmentHolding } from '../firebase/db';
+import { getInvestments, subscribeToTransactions } from '../firebase/db';
+import type { Transaction, InvestmentHolding } from '../firebase/db';
 import {
     FileSpreadsheet,
     Scale,
@@ -25,40 +26,31 @@ import './InsightsPage.css';
 export default function InsightsPage() {
     const { user } = useAuth();
     const { isInPeriod, periodLabel, endDate, selectedYear } = usePeriod();
+    const { accounts, contacts } = useFinancialData();
 
     const [activeTab, setActiveTab] = useState<'income_stmt' | 'balance_sheet' | 'annual_matrix' | 'categories'>('income_stmt');
     const [transactions, setTransactions] = useState<Transaction[]>([]);
-    const [accounts, setAccounts] = useState<Account[]>([]);
-    const [contacts, setContacts] = useState<Contact[]>([]);
     const [investments, setInvestments] = useState<InvestmentHolding[]>([]);
-
-    const loadFinancialData = useCallback(async () => {
-        if (!user) return;
-        try {
-            const [accs, conts, invs] = await Promise.all([
-                getAccounts(user.uid),
-                getContacts(user.uid),
-                getInvestments(user.uid)
-            ]);
-            setAccounts(accs);
-            setContacts(conts);
-            setInvestments(invs);
-        } catch (err) {
-            console.error('Error loading accounts/contacts/investments for statements:', err);
-        }
-    }, [user]);
 
     useEffect(() => {
         if (!user) return;
 
-        loadFinancialData();
+        let cancelled = false;
+        getInvestments(user.uid)
+            .then(invs => {
+                if (!cancelled) setInvestments(invs);
+            })
+            .catch(err => console.error('Error loading investments for statements:', err));
+
         const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
             setTransactions(txs);
-            loadFinancialData();
         });
 
-        return () => unsubscribe();
-    }, [user, loadFinancialData]);
+        return () => {
+            cancelled = true;
+            unsubscribe();
+        };
+    }, [user]);
 
     // Filter transactions to selected period
     const periodTransactions = useMemo(() => {
@@ -73,8 +65,20 @@ export default function InsightsPage() {
         const expenseMap: Record<string, number> = {};
         let totalRevenue = 0;
         let totalExpense = 0;
+        let financingInflows = 0;
+        let financingOutflows = 0;
 
         periodTransactions.forEach(t => {
+            // GAAP Treatment: Debt principal settlements are Balance Sheet financing flows, not operating P&L
+            if (t.category === 'Debt Repayment') {
+                if (t.type === 'income') {
+                    financingInflows += t.amount;
+                } else if (t.type === 'expense') {
+                    financingOutflows += t.amount;
+                }
+                return;
+            }
+
             if (t.type === 'income') {
                 revenueMap[t.category] = (revenueMap[t.category] || 0) + t.amount;
                 totalRevenue += t.amount;
@@ -98,6 +102,7 @@ export default function InsightsPage() {
 
         const netIncome = totalRevenue - totalExpense;
         const savingsRate = totalRevenue > 0 ? (netIncome / totalRevenue) * 100 : 0;
+        const netCashFlow = netIncome + financingInflows - financingOutflows;
 
         return {
             revenues,
@@ -105,7 +110,10 @@ export default function InsightsPage() {
             expenses,
             totalExpense,
             netIncome,
-            savingsRate
+            savingsRate,
+            financingInflows,
+            financingOutflows,
+            netCashFlow
         };
     }, [periodTransactions]);
 
@@ -194,6 +202,9 @@ export default function InsightsPage() {
             const d = tx.date instanceof Date ? tx.date : new Date(tx.date);
             const m = d.getMonth();
             if (m >= 0 && m < 12) {
+                // Debt repayments are financing / balance sheet flows, not operating revenue or expense
+                if (tx.category === 'Debt Repayment') return;
+
                 if (tx.type === 'income') {
                     monthlyStats[m].income += tx.amount;
                     const cat = tx.category || 'Salary / Income';
@@ -385,12 +396,44 @@ export default function InsightsPage() {
                                 <table className="statement-table">
                                     <tbody>
                                         <tr className="statement-highlight-row">
-                                            <td>NET INCOME / SAVINGS</td>
+                                            <td>NET OPERATING INCOME / SAVINGS</td>
                                             <td className="pct-col">{incomeStatement.savingsRate.toFixed(1)}%</td>
                                             <td className="amount-col">{formatCurrency(incomeStatement.netIncome)}</td>
                                         </tr>
                                     </tbody>
                                 </table>
+
+                                {(incomeStatement.financingInflows > 0 || incomeStatement.financingOutflows > 0) && (
+                                    <>
+                                        <div className="statement-section-title" style={{ marginTop: '1.5rem' }}>
+                                            <span>Financing & Balance Sheet Settlements (Non-Operating)</span>
+                                            <span>Amount</span>
+                                        </div>
+                                        <table className="statement-table">
+                                            <tbody>
+                                                {incomeStatement.financingInflows > 0 && (
+                                                    <tr>
+                                                        <td>Debt Principal Collections (A/R Settled)</td>
+                                                        <td className="pct-col">-</td>
+                                                        <td className="amount-col" style={{ color: '#34d399' }}>+{formatCurrency(incomeStatement.financingInflows)}</td>
+                                                    </tr>
+                                                )}
+                                                {incomeStatement.financingOutflows > 0 && (
+                                                    <tr>
+                                                        <td>Debt Principal Repayments (A/P Settled)</td>
+                                                        <td className="pct-col">-</td>
+                                                        <td className="amount-col" style={{ color: '#f87171' }}>-{formatCurrency(incomeStatement.financingOutflows)}</td>
+                                                    </tr>
+                                                )}
+                                                <tr className="statement-total-row">
+                                                    <td>NET PERIOD CASH FLOW (Operating + Financing)</td>
+                                                    <td className="pct-col">-</td>
+                                                    <td className="amount-col">{formatCurrency(incomeStatement.netCashFlow)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </>
+                                )}
                             </div>
                         </div>
                     )}

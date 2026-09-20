@@ -1,18 +1,18 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useFinancialData } from '../context/FinancialDataContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import {
-    getAccounts,
-    getCategories,
     addAccount,
     updateAccount,
     deleteAccount,
     addCategory,
     updateCategory,
-    deleteCategory
+    deleteCategory,
+    type Account,
+    type Category
 } from '../firebase/db';
-import type { Account, Category } from '../firebase/db';
 import { api, type UsageSummary } from '../services/api';
 import { formatCurrency, formatNumber } from '../utils/formatters';
 import { validateRequiredText, validatePositiveAmount } from '../utils/validators';
@@ -20,8 +20,7 @@ import { Wallet, Tag, Plus, User, Edit2, Trash2, Check, X, Sparkles, RefreshCw }
 
 export default function SettingsPage() {
     const { user } = useAuth();
-    const [accounts, setAccounts] = useState<Account[]>([]);
-    const [categories, setCategories] = useState<Category[]>([]);
+    const { accounts, categories, refreshAccounts, refreshCategories } = useFinancialData();
     const [usage, setUsage] = useState<UsageSummary | null>(null);
     const [isLoadingUsage, setIsLoadingUsage] = useState(false);
 
@@ -47,20 +46,6 @@ export default function SettingsPage() {
     const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
     const [editCategoryName, setEditCategoryName] = useState('');
 
-    const loadData = useCallback(async () => {
-        if (!user) return;
-        try {
-            const [accs, cats] = await Promise.all([
-                getAccounts(user.uid),
-                getCategories(user.uid)
-            ]);
-            setAccounts(accs);
-            setCategories(cats);
-        } catch (err) {
-            console.error('Error loading settings data:', err);
-        }
-    }, [user]);
-
     const loadUsage = useCallback(async () => {
         if (!user) return;
         setIsLoadingUsage(true);
@@ -76,10 +61,9 @@ export default function SettingsPage() {
 
     useEffect(() => {
         if (user) {
-            loadData();
             loadUsage();
         }
-    }, [user, loadData, loadUsage]);
+    }, [user, loadUsage]);
 
     const handleAddAccount = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -130,7 +114,7 @@ export default function SettingsPage() {
         setNewAccountBalance('');
         setNewCreditLimit('');
         setAccountError(null);
-        await loadData();
+        await refreshAccounts();
     };
 
     const handleSaveAccountEdit = async (accountId: string) => {
@@ -138,7 +122,7 @@ export default function SettingsPage() {
         try {
             await updateAccount(user.uid, accountId, { name: editAccountName.trim() });
             setEditingAccountId(null);
-            await loadData();
+            await refreshAccounts();
         } catch (err) {
             console.error('Error updating account:', err);
         }
@@ -149,7 +133,7 @@ export default function SettingsPage() {
         if (!window.confirm('Are you sure you want to delete this account?')) return;
         try {
             await deleteAccount(user.uid, accountId);
-            await loadData();
+            await refreshAccounts();
         } catch (err) {
             console.error('Error deleting account:', err);
         }
@@ -180,7 +164,7 @@ export default function SettingsPage() {
 
         setNewCategoryName('');
         setCategoryError(null);
-        await loadData();
+        await refreshCategories();
     };
 
     const handleSaveCategoryEdit = async (categoryId: string) => {
@@ -188,7 +172,7 @@ export default function SettingsPage() {
         try {
             await updateCategory(user.uid, categoryId, { name: editCategoryName.trim() });
             setEditingCategoryId(null);
-            await loadData();
+            await refreshCategories();
         } catch (err) {
             console.error('Error updating category:', err);
         }
@@ -199,7 +183,7 @@ export default function SettingsPage() {
         if (!window.confirm('Are you sure you want to delete this category?')) return;
         try {
             await deleteCategory(user.uid, categoryId);
-            await loadData();
+            await refreshCategories();
         } catch (err) {
             console.error('Error deleting category:', err);
         }

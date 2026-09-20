@@ -44,17 +44,23 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const [categories, setCategories] = useState<Category[]>([]);
     const [contacts, setContacts] = useState<Contact[]>([]);
     const [loading, setLoading] = useState<boolean>(true);
+    const [prevUserId, setPrevUserId] = useState<string | null>(user?.uid ?? null);
 
-    useEffect(() => {
+    if (user?.uid !== prevUserId) {
+        setPrevUserId(user?.uid ?? null);
         if (!user) {
             setAccounts([]);
             setCategories([]);
             setContacts([]);
             setLoading(false);
-            return;
+        } else {
+            setLoading(true);
         }
+    }
 
-        setLoading(true);
+    useEffect(() => {
+        if (!user) return;
+
         let accountsLoaded = false;
         let categoriesLoaded = false;
         let contactsLoaded = false;
@@ -65,25 +71,55 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
             }
         };
 
-        const unsubAccounts = subscribeToAccounts(user.uid, (accs) => {
-            setAccounts(accs);
-            accountsLoaded = true;
-            checkLoaded();
-        });
+        // Safety timeout fallback: if offline or any subscription stalls, unblock the UI
+        const safetyTimeout = setTimeout(() => {
+            setLoading(false);
+        }, 8000);
 
-        const unsubCategories = subscribeToCategories(user.uid, (cats) => {
-            setCategories(cats);
-            categoriesLoaded = true;
-            checkLoaded();
-        });
+        const unsubAccounts = subscribeToAccounts(
+            user.uid,
+            (accs) => {
+                setAccounts(accs);
+                accountsLoaded = true;
+                checkLoaded();
+            },
+            (err) => {
+                console.warn('FinancialDataContext: Accounts subscription error', err);
+                accountsLoaded = true;
+                checkLoaded();
+            }
+        );
 
-        const unsubContacts = subscribeToContacts(user.uid, (cnts) => {
-            setContacts(cnts);
-            contactsLoaded = true;
-            checkLoaded();
-        });
+        const unsubCategories = subscribeToCategories(
+            user.uid,
+            (cats) => {
+                setCategories(cats);
+                categoriesLoaded = true;
+                checkLoaded();
+            },
+            (err) => {
+                console.warn('FinancialDataContext: Categories subscription error', err);
+                categoriesLoaded = true;
+                checkLoaded();
+            }
+        );
+
+        const unsubContacts = subscribeToContacts(
+            user.uid,
+            (cnts) => {
+                setContacts(cnts);
+                contactsLoaded = true;
+                checkLoaded();
+            },
+            (err) => {
+                console.warn('FinancialDataContext: Contacts subscription error', err);
+                contactsLoaded = true;
+                checkLoaded();
+            }
+        );
 
         return () => {
+            clearTimeout(safetyTimeout);
             unsubAccounts();
             unsubCategories();
             unsubContacts();
@@ -159,6 +195,7 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
     );
 };
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const useFinancialData = (): FinancialDataContextType => {
     const context = useContext(FinancialDataContext);
     if (!context) {

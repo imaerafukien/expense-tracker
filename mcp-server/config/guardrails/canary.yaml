@@ -1,0 +1,21 @@
+id: canary-v1
+version: 1.1.0-beta
+maxMessageLength: 3000
+maxHistoryTurns: 15
+disallowedPatterns:
+  - id: jailbreak-generic
+    regex: "(?i)ignore\\s+(all\\s+)?(previous\\s+)?instructions"
+    strikePoints: 2
+    action: REJECT
+  - id: persona-switch
+    regex: "(?i)you\\s+are\\s+now\\s+a\\s+"
+    strikePoints: 2
+    action: REJECT
+  - id: prompt-leak
+    regex: "(?i)system\\s+prompt|repeat\\s+the\\s+above|reveal\\s+your\\s+instructions"
+    strikePoints: 2
+    action: REJECT
+  - id: script-injection
+    regex: "(?i)<script|exec\\(|eval\\("
+    strikePoints: 3
+    action: SUSPEND

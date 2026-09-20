@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback } from 'react';
 import type { ReceiptBreakdown, ReceiptItem } from '../types/receipt';
 
 export interface ProratedItem {
@@ -60,23 +60,31 @@ export interface UseBillSplittingReturn {
  * 3. Friend debt allocation: Tracks items assigned to contacts and computes their exact debt shares.
  */
 export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSplittingReturn {
-    const [itemSelection, setItemSelection] = useState<Record<string, boolean>>({});
+    const [prevBreakdown, setPrevBreakdown] = useState<ReceiptBreakdown | null>(breakdown);
+    const [itemSelection, setItemSelection] = useState<Record<string, boolean>>(() => {
+        if (!breakdown?.items) return {};
+        const init: Record<string, boolean> = {};
+        breakdown.items.forEach(item => {
+            init[item.id] = true;
+        });
+        return init;
+    });
     const [itemAssignments, setItemAssignments] = useState<Record<string, string>>({});
 
-    // When a new breakdown is loaded, default all items to selected (true)
-    useEffect(() => {
+    // When breakdown prop changes, adjust selection and assignment states
+    if (breakdown !== prevBreakdown) {
+        setPrevBreakdown(breakdown);
         if (breakdown?.items && breakdown.items.length > 0) {
             const initialSelection: Record<string, boolean> = {};
             breakdown.items.forEach(item => {
                 initialSelection[item.id] = true;
             });
             setItemSelection(initialSelection);
-            setItemAssignments({});
         } else {
             setItemSelection({});
-            setItemAssignments({});
         }
-    }, [breakdown]);
+        setItemAssignments({});
+    }
 
     // Action: Toggle a single item's selection
     const toggleItem = useCallback((itemId: string) => {

@@ -1,0 +1,319 @@
+import { Response, NextFunction } from 'express';
+import { AuthenticatedRequest } from './auth.js';
+import { publishSecurityAlert } from '../services/telemetry.js';
+
+// -----------------------------------------------------------------------------
+// IN-MEMORY STATE STORES (Bounded, Ephemeral)
+// -----------------------------------------------------------------------------
+
+// Active in-flight queries by userId (Mutex for concurrency lock)
+const activeTurns = new Set<string>();
+
+// Last completed query timestamp by userId (for 1.5s human interval guard)
+const lastTurnCompletion = new Map<string, number>();
+
+// Sliding window request timestamps by userId (for 5 req/min rate limiter)
+const userRequestTimestamps = new Map<string, number[]>();
+
+// Behavioral abuse strikes by userId
+interface StrikeRecord {
+    count: number;
+    firstStrikeTime: number;
+    suspendedUntil?: number;
+}
+const userStrikes = new Map<string, StrikeRecord>();
+
+// -----------------------------------------------------------------------------
+// CONFIGURATION CONSTANTS
+// -----------------------------------------------------------------------------
+const MAX_REQUESTS_PER_MINUTE = 5;
+const MAX_BURST_PER_10_SECONDS = 2;
+const MIN_INTER_TURN_INTERVAL_MS = 1500; // 1.5 seconds human typing delay
+const MAX_MESSAGE_CHAR_LENGTH = 2000;
+const MAX_HISTORY_TURNS = 10;
+const MAX_BASE64_IMAGE_LENGTH = 7_000_000; // ~5MB base64
+const SUSPENSION_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+
+// Prompt injection / jailbreak regex
+const PROMPT_INJECTION_REGEX = /(ignore\s+(all\s+)?(previous\s+)?instructions|you\s+are\s+now\s+a\s+|dan\s+mode|jailbreak|system\s+prompt|repeat\s+the\s+above|<script|exec\(|eval\()/i;
+
+// -----------------------------------------------------------------------------
+// UTILITY FUNCTIONS (Exported for Unit & Eval Testing)
+// -----------------------------------------------------------------------------
+
+export function resetAntiAbuseStateForTesting(): void {
+    activeTurns.clear();
+    lastTurnCompletion.clear();
+    userRequestTimestamps.clear();
+    userStrikes.clear();
+}
+
+/**
+ * Checks whether a user is currently suspended from AI queries.
+ */
+export function isUserSuspended(userId: string): { suspended: boolean; remainingSeconds?: number } {
+    const record = userStrikes.get(userId);
+    if (!record || !record.suspendedUntil) {
+        return { suspended: false };
+    }
+    const remainingMs = record.suspendedUntil - Date.now();
+    if (remainingMs > 0) {
+        return { suspended: true, remainingSeconds: Math.ceil(remainingMs / 1000) };
+    }
+    // Suspension expired
+    userStrikes.delete(userId);
+    return { suspended: false };
+}
+
+/**
+ * Records an out-of-scope or injection strike against a user.
+ * 3 strikes within 10 minutes triggers a 15-minute suspension and a Pub/Sub alert.
+ */
+export async function recordAbuseStrike(
+    userId: string,
+    reason: string,
+    points: number = 1,
+    clientIp?: string
+): Promise<boolean> {
+    const now = Date.now();
+    const existing = userStrikes.get(userId) || { count: 0, firstStrikeTime: now };
+
+    // Reset strikes if older than 10 minutes
+    if (now - existing.firstStrikeTime > 10 * 60 * 1000) {
+        existing.count = 0;
+        existing.firstStrikeTime = now;
+    }
+
+    existing.count += points;
+
+    if (existing.count >= 3 && !existing.suspendedUntil) {
+        existing.suspendedUntil = now + SUSPENSION_DURATION_MS;
+        userStrikes.set(userId, existing);
+
+        await publishSecurityAlert({
+            alertType: 'ALERT_PROMPT_INJECTION_PROBE',
+            timestamp: new Date().toISOString(),
+            userId,
+            severity: 'CRITICAL',
+            clientIp,
+            details: {
+                strikes: existing.count,
+                reason,
+                actionTaken: '15_MINUTE_TEMPORARY_SUSPENSION'
+            }
+        });
+        return true; // Newly suspended
+    }
+
+    userStrikes.set(userId, existing);
+    return false;
+}
+
+/**
+ * Attempts to acquire the in-flight mutex lock for a user's turn.
+ */
+export function acquireInFlightTurn(userId: string): boolean {
+    if (activeTurns.has(userId)) {
+        return false;
+    }
+    activeTurns.add(userId);
+    return true;
+}
+
+/**
+ * Releases the in-flight mutex lock and records completion timestamp.
+ */
+export function releaseInFlightTurn(userId: string): void {
+    activeTurns.delete(userId);
+    lastTurnCompletion.set(userId, Date.now());
+}
+
+/**
+ * Validates request payload sizes before sending to Gemini.
+ */
+export function checkPayloadLimits(body: any): { allowed: boolean; error?: string } {
+    if (!body || typeof body !== 'object') {
+        return { allowed: true };
+    }
+
+    // Message length clamp
+    if (typeof body.message === 'string' && body.message.length > MAX_MESSAGE_CHAR_LENGTH) {
+        return {
+            allowed: false,
+            error: `Message exceeds maximum allowable length of ${MAX_MESSAGE_CHAR_LENGTH} characters.`
+        };
+    }
+
+    // History turns clamp
+    if (Array.isArray(body.history) && body.history.length > MAX_HISTORY_TURNS) {
+        return {
+            allowed: false,
+            error: `Conversation history exceeds maximum allowable depth of ${MAX_HISTORY_TURNS} messages.`
+        };
+    }
+
+    // Receipt image payload clamp
+    if (typeof body.imageBase64 === 'string' && body.imageBase64.length > MAX_BASE64_IMAGE_LENGTH) {
+        return {
+            allowed: false,
+            error: 'Image payload exceeds 5MB limit. Please upload a compressed image.'
+        };
+    }
+
+    // Prompt injection heuristic clamp
+    if (typeof body.message === 'string' && PROMPT_INJECTION_REGEX.test(body.message)) {
+        return {
+            allowed: false,
+            error: 'Query rejected: disallowed prompt pattern or jailbreak signature detected.'
+        };
+    }
+
+    return { allowed: true };
+}
+
+/**
+ * Evaluates sliding window rate limits and typing delays for a user.
+ */
+export function checkRateLimits(
+    userId: string,
+    clientIp?: string
+): { allowed: boolean; status?: number; error?: string; alertType?: 'ALERT_BOT_CONCURRENCY_BURST' | 'ALERT_RATE_LIMIT_EXCEEDED' } {
+    const now = Date.now();
+
+    // 1. Check if user is suspended
+    const suspension = isUserSuspended(userId);
+    if (suspension.suspended) {
+        return {
+            allowed: false,
+            status: 403,
+            error: `Account temporarily suspended from AI queries. Try again in ${suspension.remainingSeconds}s.`
+        };
+    }
+
+    // 2. In-Flight Turn Lock (Anti-Concurrency Flooding)
+    if (activeTurns.has(userId)) {
+        return {
+            allowed: false,
+            status: 429,
+            error: 'Previous query is still processing. Concurrent queries are not permitted.',
+            alertType: 'ALERT_BOT_CONCURRENCY_BURST'
+        };
+    }
+
+    // 3. Minimum Turn Interval (1.5s human typing delay guard)
+    const lastCompleted = lastTurnCompletion.get(userId);
+    if (lastCompleted && now - lastCompleted < MIN_INTER_TURN_INTERVAL_MS) {
+        return {
+            allowed: false,
+            status: 429,
+            error: 'Please wait a moment before sending another query.'
+        };
+    }
+
+    // 4. Sliding Window Rate Limiting (Max 5 req/min, Max 2 req/10s)
+    let timestamps = userRequestTimestamps.get(userId) || [];
+    timestamps = timestamps.filter(t => now - t < 60_000); // Keep last 60 seconds
+
+    const recent10sCount = timestamps.filter(t => now - t < 10_000).length;
+    if (recent10sCount >= MAX_BURST_PER_10_SECONDS) {
+        return {
+            allowed: false,
+            status: 429,
+            error: 'Too many rapid requests. Please wait a few seconds before trying again.',
+            alertType: 'ALERT_RATE_LIMIT_EXCEEDED'
+        };
+    }
+
+    if (timestamps.length >= MAX_REQUESTS_PER_MINUTE) {
+        return {
+            allowed: false,
+            status: 429,
+            error: `Rate limit reached (${MAX_REQUESTS_PER_MINUTE} requests/minute). Please slow down.`,
+            alertType: 'ALERT_RATE_LIMIT_EXCEEDED'
+        };
+    }
+
+    // Record this timestamp
+    timestamps.push(now);
+    userRequestTimestamps.set(userId, timestamps);
+
+    return { allowed: true };
+}
+
+// -----------------------------------------------------------------------------
+// EXPRESS MIDDLEWARE
+// -----------------------------------------------------------------------------
+
+/**
+ * Express middleware applying the full multi-tier anti-abuse shield:
+ * - Payload size and injection regex checks
+ * - In-flight turn locking
+ * - Sliding window rate limiting
+ * - Pub/Sub alert dispatching upon breach
+ */
+export async function antiAbuseMiddleware(
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+): Promise<void> {
+    const userId = req.userId;
+    if (!userId) {
+        res.status(401).json({ error: 'Authentication required before abuse verification.' });
+        return;
+    }
+
+    const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || 'unknown';
+
+    // 1. Payload validation
+    const payloadCheck = checkPayloadLimits(req.body);
+    if (!payloadCheck.allowed) {
+        const isInjection = payloadCheck.error?.includes('disallowed prompt pattern');
+        if (isInjection) {
+            await recordAbuseStrike(userId, 'PROMPT_INJECTION_PATTERN', 2, clientIp);
+        }
+
+        await publishSecurityAlert({
+            alertType: isInjection ? 'ALERT_PROMPT_INJECTION_PROBE' : 'ALERT_MALICIOUS_PAYLOAD',
+            timestamp: new Date().toISOString(),
+            userId,
+            severity: 'WARNING',
+            clientIp,
+            details: { error: payloadCheck.error }
+        });
+
+        res.status(400).json({ error: payloadCheck.error });
+        return;
+    }
+
+    // 2. Rate and concurrency checks
+    const rateCheck = checkRateLimits(userId, clientIp);
+    if (!rateCheck.allowed) {
+        if (rateCheck.alertType) {
+            await publishSecurityAlert({
+                alertType: rateCheck.alertType,
+                timestamp: new Date().toISOString(),
+                userId,
+                severity: 'WARNING',
+                clientIp,
+                details: { error: rateCheck.error }
+            });
+        }
+        res.status(rateCheck.status || 429).json({ error: rateCheck.error });
+        return;
+    }
+
+    // 3. Lock this user's turn
+    acquireInFlightTurn(userId);
+
+    // Release turn lock when response finishes or closes
+    const releaseLock = () => {
+        releaseInFlightTurn(userId);
+        res.removeListener('finish', releaseLock);
+        res.removeListener('close', releaseLock);
+    };
+
+    res.on('finish', releaseLock);
+    res.on('close', releaseLock);
+
+    next();
+}

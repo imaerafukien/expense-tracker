@@ -81,7 +81,8 @@ export const deleteContact = async (userId: string, contactId: string) => {
 
 export const subscribeToContacts = (
     userId: string,
-    callback: (contacts: Contact[]) => void
+    callback: (contacts: Contact[]) => void,
+    onError?: (error: Error) => void
 ): (() => void) => {
     const q = query(collection(db, 'users', userId, 'contacts'), orderBy('name', 'asc'));
     return onSnapshot(
@@ -100,6 +101,7 @@ export const subscribeToContacts = (
         },
         (error) => {
             console.error("Error subscribing to contacts: ", error);
+            if (onError) onError(error);
         }
     );
 };

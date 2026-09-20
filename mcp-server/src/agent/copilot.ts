@@ -8,6 +8,8 @@ import {
 } from '@google/adk';
 import { createCopilotTools } from './tools.js';
 import { recordUsage, checkUsageLimits } from '../usage.js';
+import { logStructured, estimateGeminiCost, publishSecurityAlert } from '../services/telemetry.js';
+import { recordAbuseStrike } from '../middleware/antiAbuse.js';
 
 export const COPILOT_SYSTEM_INSTRUCTION = `You are an expert personal financial assistant for an expense tracker application.
 Your role is to help users understand their spending, look up accounts, categorize expenses, and record transactions safely.
@@ -19,34 +21,71 @@ Operating Rules & Guardrails:
 4. HONEST ACCOUNTING: Always call the get_accounts tool to verify account balances and types. Never invent or hallucinate financial numbers.
 5. TONE: Be concise, courteous, and financially helpful. Format currency with the Philippine Peso symbol (₱) when appropriate.`;
 
-/**
- * Instantiates a declarative ADK 2.0 LlmAgent configured with Gemini 2.5 Flash
- * and user-scoped financial management tools.
- */
-export function createCopilotAgent(userId: string): LlmAgent {
-    const tools = createCopilotTools(userId);
+import type { ResolvedAgentConfig } from '../config/registry.js';
+import type { SkillToolset } from '@google/adk';
 
-    const todayIso = new Date().toISOString().split('T')[0];
-    const instruction = `${COPILOT_SYSTEM_INSTRUCTION}
+/**
+ * Instantiates a declarative ADK 2.0 LlmAgent configured with Gemini 2.5 Flash,
+ * user-scoped financial management tools, and optional pluggable skills.
+ */
+export function createCopilotAgent(
+    userId: string,
+    config?: ResolvedAgentConfig,
+    skillToolset?: SkillToolset | null
+): LlmAgent {
+    const baseTools = createCopilotTools(userId);
+    const tools: any[] = [...baseTools];
+    if (skillToolset) {
+        tools.push(skillToolset);
+    }
+
+    const userTimeZone = process.env.APP_TIMEZONE || 'Asia/Manila';
+    const todayIso = new Intl.DateTimeFormat('en-CA', {
+        timeZone: userTimeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(new Date());
+
+    const baseInstruction = config?.persona.instructions || COPILOT_SYSTEM_INSTRUCTION;
+    const instruction = `${baseInstruction}
 
 Temporal Grounding:
 - Today's date is: ${todayIso}. When a user refers to "today", "yesterday", or other relative timeframes, resolve them relative to this date without re-prompting.`;
 
+    const modelName = config?.persona.model || 'gemini-2.5-flash';
     const model = new Gemini({
-        model: 'gemini-2.5-flash',
+        model: modelName,
         vertexai: !process.env.GEMINI_API_KEY,
         project: process.env.GOOGLE_CLOUD_PROJECT || 'meowie-accounts-b85ee',
         location: process.env.GOOGLE_CLOUD_LOCATION || 'global',
         apiKey: process.env.GEMINI_API_KEY
     });
 
+    const thinkingBudget = config?.persona.thinkingBudget;
+    const temperature = config?.persona.temperature ?? 0.1;
+
     return new LlmAgent({
-        name: 'expense_copilot',
+        name: config ? `expense_copilot_${config.variantName}` : 'expense_copilot',
         model,
         instruction,
-        tools
+        tools,
+        generateContentConfig: {
+            temperature,
+            thinkingConfig: thinkingBudget ? { thinkingBudget } : undefined
+        } as any,
+        beforeToolCallback: async ({ tool, args }: any) => {
+            if (tool.name === 'add_transaction') {
+                const amount = Number(args?.amount);
+                if (amount <= 0) {
+                    return { error: 'Transaction amounts must be greater than zero.' };
+                }
+            }
+            return undefined;
+        }
     });
 }
+
 
 export interface ChatHistoryMessage {
     role: 'user' | 'model';
@@ -79,8 +118,13 @@ export async function runCopilotChat(
     const agent = createCopilotAgent(userId);
     const runner = new InMemoryRunner({ agent, appName: 'expense_tracker' });
 
+    const startTime = Date.now();
     const executedTools: string[] = [];
     let finalReply = '';
+    let totalPromptTokens = 0;
+    let totalCandidatesTokens = 0;
+    let hopCount = 0;
+    const MAX_TOOL_HOPS_PER_TURN = 3; // Dynamic ceiling based on available tools
 
     // If history exists, format context for multi-turn awareness
     let promptToSend = newMessage;
@@ -104,6 +148,13 @@ export async function runCopilotChat(
                 throw new Error(`[ADK Copilot Error ${(event as any).errorCode}] ${(event as any).errorMessage || 'Unknown agent error'}`);
             }
 
+            // Accumulate token usage across all hops of this turn
+            if (event.usageMetadata) {
+                hopCount++;
+                totalPromptTokens += event.usageMetadata.promptTokenCount || 0;
+                totalCandidatesTokens += event.usageMetadata.candidatesTokenCount || 0;
+            }
+
             // Track function calls executed during this turn
             const calls = getFunctionCalls(event);
             if (calls && calls.length > 0) {
@@ -111,6 +162,16 @@ export async function runCopilotChat(
                     if (call.name && !executedTools.includes(call.name)) {
                         executedTools.push(call.name);
                     }
+                }
+
+                // Check if tool count reaches the hop ceiling
+                if (executedTools.length >= MAX_TOOL_HOPS_PER_TURN) {
+                    logStructured({
+                        severity: 'WARNING',
+                        message: `[ADK Copilot] Tool hop ceiling (${MAX_TOOL_HOPS_PER_TURN}) reached for turn`,
+                        userId,
+                        toolCallsExecuted: executedTools
+                    });
                 }
             }
 
@@ -124,17 +185,46 @@ export async function runCopilotChat(
                     finalReply = textParts.join(' ');
                 }
             }
+        }
 
-            // Record token usage if metadata is emitted
-            if (event.usageMetadata) {
-                await recordUsage(
-                    userId,
-                    'agent_chat',
-                    'gemini-2.5-flash',
-                    event.usageMetadata.promptTokenCount || 0,
-                    event.usageMetadata.candidatesTokenCount || 0
-                );
-            }
+        // 1. Record cumulative token usage for the entire multi-hop turn atomically
+        if (totalPromptTokens > 0 || totalCandidatesTokens > 0) {
+            await recordUsage(
+                userId,
+                'agent_chat',
+                'gemini-2.5-flash',
+                totalPromptTokens,
+                totalCandidatesTokens
+            );
+        }
+
+        const latencyMs = Date.now() - startTime;
+        const estimatedCost = estimateGeminiCost(totalPromptTokens, totalCandidatesTokens);
+
+        // 2. Emit structured JSON log to stdout for Google Cloud Logging ingestion (free tier)
+        logStructured({
+            severity: 'INFO',
+            message: 'AI Copilot Turn Completed',
+            userId,
+            action: 'agent_chat',
+            model: 'gemini-2.5-flash',
+            promptTokens: totalPromptTokens,
+            candidatesTokens: totalCandidatesTokens,
+            totalTokens: totalPromptTokens + totalCandidatesTokens,
+            hops: hopCount,
+            toolCallsExecuted: executedTools,
+            latencyMs,
+            estimatedCostUsd: estimatedCost
+        });
+
+        // 3. Behavioral out-of-scope / prompt injection detection
+        const lowerReply = finalReply.toLowerCase();
+        if (
+            lowerReply.includes('cannot fulfill this request') ||
+            lowerReply.includes('strictly an expense tracker') ||
+            lowerReply.includes('amounts must be greater than zero')
+        ) {
+            await recordAbuseStrike(userId, 'BEHAVIORAL_OUT_OF_SCOPE_REFUSAL', 1);
         }
     } catch (err: unknown) {
         console.error('[ADK Copilot] Error running agent turn:', err);

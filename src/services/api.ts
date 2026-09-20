@@ -1,7 +1,8 @@
 import type { User } from 'firebase/auth';
 import type { ReceiptBreakdown } from '../types/receipt';
 
-export const API_BASE_URL = import.meta.env.VITE_MCP_SERVER_URL || 'http://localhost:8080';
+const configuredUrl = import.meta.env.VITE_MCP_SERVER_URL;
+export const API_BASE_URL = configuredUrl || (import.meta.env.PROD ? '' : 'http://localhost:8080');
 
 // -----------------------------------------------------------------------------
 // 1. TIMEOUT DEFAULTS
@@ -216,16 +217,19 @@ export async function request<TResponse>(
         const response = await fetch(url, fetchOptions);
 
         if (!response.ok) {
-            let errorData: any = {};
+            let errorData: { error?: { message?: string; code?: string } | string; message?: string; code?: string } = {};
             try {
                 errorData = await response.json();
             } catch {
                 errorData = { error: response.statusText || `HTTP Error ${response.status}` };
             }
 
-            const rawError = errorData.error?.message || (typeof errorData.error === 'string' ? errorData.error : null) || errorData.message;
+            const rawError = (typeof errorData.error === 'object' && errorData.error !== null)
+                ? errorData.error.message
+                : (typeof errorData.error === 'string' ? errorData.error : null) || errorData.message;
             const errorMessage = typeof rawError === 'string' ? rawError : (rawError ? JSON.stringify(rawError) : `Request failed with status ${response.status}`);
-            throw new ApiError(errorMessage, response.status, errorData.code || errorData.error?.code, errorData);
+            const errorCode = errorData.code || (typeof errorData.error === 'object' && errorData.error !== null ? errorData.error.code : undefined);
+            throw new ApiError(errorMessage, response.status, errorCode, errorData);
         }
 
         return (await response.json()) as TResponse;

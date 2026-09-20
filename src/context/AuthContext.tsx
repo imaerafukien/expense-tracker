@@ -55,6 +55,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
      * Generates a real cryptographic ID token without needing Google OAuth popups.
      */
     const loginWithTestUser = async () => {
+        if (!import.meta.env.DEV) {
+            throw new Error('Test user login is disabled in production.');
+        }
         const testEmail = 'dev@expensetracker.local';
         const testPassword = 'dev-password-123';
         try {
