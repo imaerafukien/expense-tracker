@@ -42,7 +42,7 @@ try {
         --concurrency 80 `
         --cpu 1 `
         --memory 512Mi `
-        --set-env-vars GOOGLE_CLOUD_PROJECT=$ProjectID,NODE_ENV=production,USE_FIREBASE_EMULATORS=false `
+        --set-env-vars "GOOGLE_CLOUD_PROJECT=$ProjectID,NODE_ENV=production,USE_FIREBASE_EMULATORS=false" `
         --quiet
 } finally {
     Pop-Location

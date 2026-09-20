@@ -15,6 +15,9 @@ if (process.env.USE_FIREBASE_EMULATORS === 'true' || process.env.FIREBASE_AUTH_E
     }
 }
 
+const rawProjectId = process.env.GOOGLE_CLOUD_PROJECT || process.env.GCP_PROJECT;
+const resolvedProjectId = rawProjectId ? rawProjectId.trim().split(/\s+/)[0] : undefined;
+
 // Initialize Firebase Admin SDK
 // On Google Cloud Run, it automatically picks up Application Default Credentials (ADC)
 // In local development, it can use serviceAccountKey.json or GOOGLE_APPLICATION_CREDENTIALS
@@ -24,17 +27,17 @@ if (getApps().length === 0) {
             const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
             initializeApp({
                 credential: cert(serviceAccount),
-                projectId: process.env.GOOGLE_CLOUD_PROJECT || serviceAccount.project_id
+                projectId: resolvedProjectId || serviceAccount.project_id
             });
         } catch (e) {
             console.warn("Could not parse FIREBASE_SERVICE_ACCOUNT_KEY JSON, falling back to default credentials.", e);
             initializeApp({
-                projectId: process.env.GOOGLE_CLOUD_PROJECT
+                projectId: resolvedProjectId
             });
         }
     } else {
         initializeApp({
-            projectId: process.env.GOOGLE_CLOUD_PROJECT
+            projectId: resolvedProjectId
         });
     }
 }
