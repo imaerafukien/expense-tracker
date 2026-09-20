@@ -325,7 +325,8 @@ app.post('/api/chat', authenticateToken, antiAbuseMiddleware, async (req: Authen
 
         const result = await agentApp.runTurn(userId, message, {
             clientIp,
-            overrideVariant
+            overrideVariant,
+            history
         });
 
         res.json({ success: true, ...result });

@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../services/api';
-import { Sparkles, X, Send, Bot, Database } from 'lucide-react';
+import { Sparkles, X, Send, Bot, Database, RotateCcw } from 'lucide-react';
 import './AiChatDrawer.css';
 
 interface Message {
@@ -15,14 +15,14 @@ interface AiChatDrawerProps {
     onClose: () => void;
 }
 
+const INITIAL_MESSAGE: Message = {
+    role: 'model',
+    text: 'Hello! I am your Expense Tracker AI Co-Pilot powered by Gemini 2.5 Flash & ADK 2.0. You can ask me about your accounts, spending categories, or recent transactions.'
+};
+
 export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
     const { user } = useAuth();
-    const [messages, setMessages] = useState<Message[]>([
-        {
-            role: 'model',
-            text: 'Hello! I am your Expense Tracker AI Co-Pilot powered by Gemini 2.5 Flash & ADK 2.0. You can ask me about your accounts, spending categories, or recent transactions.'
-        }
-    ]);
+    const [messages, setMessages] = useState<Message[]>([INITIAL_MESSAGE]);
     const [input, setInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -32,6 +32,10 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
     }, [messages, isLoading]);
 
     if (!isOpen) return null;
+
+    const handleResetChat = () => {
+        setMessages([INITIAL_MESSAGE]);
+    };
 
     const handleSend = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -44,11 +48,14 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
         setIsLoading(true);
 
         try {
-            // Prepare history payload
-            const historyPayload = messages.map(m => ({
-                role: m.role,
-                text: m.text
-            }));
+            // Prepare history payload: filter out warning/error notices and take sliding window of last 20 messages
+            const historyPayload = messages
+                .filter(m => !m.text.startsWith('⚠️'))
+                .slice(-20)
+                .map(m => ({
+                    role: m.role,
+                    text: m.text
+                }));
 
             // Send to centralized API client with Bearer auth token
             const data = await api.chat({
@@ -89,9 +96,20 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
                         <Sparkles size={18} color="var(--accent-primary)" />
                         AI Financial Co-Pilot
                     </h3>
-                    <button className="receipt-modal-close" onClick={onClose}>
-                        <X size={18} />
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <button 
+                            className="receipt-modal-close" 
+                            onClick={handleResetChat}
+                            title="Start new conversation"
+                            style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.8rem', padding: '4px 8px' }}
+                        >
+                            <RotateCcw size={14} />
+                            <span>New</span>
+                        </button>
+                        <button className="receipt-modal-close" onClick={onClose} title="Close drawer">
+                            <X size={18} />
+                        </button>
+                    </div>
                 </div>
 
                 <div className="ai-drawer-messages">

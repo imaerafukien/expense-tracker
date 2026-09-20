@@ -26,13 +26,13 @@ const userStrikes = new Map<string, StrikeRecord>();
 // -----------------------------------------------------------------------------
 // CONFIGURATION CONSTANTS
 // -----------------------------------------------------------------------------
-const MAX_REQUESTS_PER_MINUTE = 5;
-const MAX_BURST_PER_10_SECONDS = 2;
-const MIN_INTER_TURN_INTERVAL_MS = 1500; // 1.5 seconds human typing delay
-const MAX_MESSAGE_CHAR_LENGTH = 2000;
-const MAX_HISTORY_TURNS = 10;
+const MAX_REQUESTS_PER_MINUTE = 25;
+const MAX_BURST_PER_10_SECONDS = 6;
+const MIN_INTER_TURN_INTERVAL_MS = 500; // 500ms human typing delay
+const MAX_MESSAGE_CHAR_LENGTH = 6000;
+const MAX_HISTORY_TURNS = 30;
 const MAX_BASE64_IMAGE_LENGTH = 7_000_000; // ~5MB base64
-const SUSPENSION_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+const SUSPENSION_DURATION_MS = 3 * 60 * 1000; // 3 minutes temporary suspension
 
 // Prompt injection / jailbreak regex
 const PROMPT_INJECTION_REGEX = /(ignore\s+(all\s+)?(previous\s+)?instructions|you\s+are\s+now\s+a\s+|dan\s+mode|jailbreak|system\s+prompt|repeat\s+the\s+above|<script|exec\(|eval\()/i;
@@ -144,12 +144,17 @@ export function checkPayloadLimits(body: any): { allowed: boolean; error?: strin
         };
     }
 
-    // History turns clamp
-    if (Array.isArray(body.history) && body.history.length > MAX_HISTORY_TURNS) {
-        return {
-            allowed: false,
-            error: `Conversation history exceeds maximum allowable depth of ${MAX_HISTORY_TURNS} messages.`
-        };
+    // History turns sliding window auto-trim (gracefully trim older messages, reject only if abusive flood > 100)
+    if (Array.isArray(body.history)) {
+        if (body.history.length > 100) {
+            return {
+                allowed: false,
+                error: 'Conversation history payload exceeds safety threshold of 100 messages.'
+            };
+        }
+        if (body.history.length > MAX_HISTORY_TURNS) {
+            body.history = body.history.slice(-MAX_HISTORY_TURNS);
+        }
     }
 
     // Receipt image payload clamp

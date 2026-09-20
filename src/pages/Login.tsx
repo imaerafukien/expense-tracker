@@ -60,7 +60,7 @@ export default function Login() {
                     Sign in with Google
                 </button>
 
-                {import.meta.env.DEV && (
+                {import.meta.env.DEV && import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true' && (
                     <div style={{
                         marginTop: '1.5rem',
                         paddingTop: '1.25rem',

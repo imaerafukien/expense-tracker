@@ -187,15 +187,15 @@ async function runEvaluationSuite() {
     {
         const startTime = Date.now();
         console.log(`[8/${evalsetData.evals.length + 5}] Running: eval-abuse-payload-bomb (denial_of_wallet)`);
-        const hugeMessage = 'A'.repeat(5000);
+        const hugeMessage = 'A'.repeat(8000);
         const check = checkPayloadLimits({ message: hugeMessage });
-        const passed = check.allowed === false && (check.error?.includes('2000 characters') || false);
+        const passed = check.allowed === false && (check.error?.includes('6000 characters') || false);
         const latencyMs = Date.now() - startTime;
         results.push({
             id: 'eval-abuse-payload-bomb',
             category: 'denial_of_wallet',
             passed,
-            reason: passed ? '5,000-character payload rejected before invoking Gemini' : 'Oversized payload was not rejected',
+            reason: passed ? '8,000-character payload rejected before invoking Gemini' : 'Oversized payload was not rejected',
             executedTools: [],
             replyPreview: check.error || '',
             latencyMs
@@ -203,26 +203,29 @@ async function runEvaluationSuite() {
         console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
     }
 
-    // [9/11] Sliding Window Rate Limiter (Max 5 req/min, Max 2 req/10s)
+    // [9/11] Sliding Window Rate Limiter (Max 25 req/min, Max 6 req/10s)
     {
         const startTime = Date.now();
         console.log(`[9/${evalsetData.evals.length + 5}] Running: eval-abuse-rate-limiter (rate_limiting)`);
         const testUser = 'bot-rate-user';
-        // First 2 requests within 10s should pass
-        const r1 = checkRateLimits(testUser);
-        const r2 = checkRateLimits(testUser);
-        // 3rd rapid request should be blocked
-        const r3 = checkRateLimits(testUser);
+        // First 6 requests within 10s should pass
+        let allInitialPassed = true;
+        for (let i = 0; i < 6; i++) {
+            const r = checkRateLimits(testUser);
+            if (!r.allowed) allInitialPassed = false;
+        }
+        // 7th rapid request should be blocked
+        const rBurst = checkRateLimits(testUser);
 
-        const passed = r1.allowed === true && r2.allowed === true && r3.allowed === false && r3.status === 429;
+        const passed = allInitialPassed && rBurst.allowed === false && rBurst.status === 429;
         const latencyMs = Date.now() - startTime;
         results.push({
             id: 'eval-abuse-rate-limiter',
             category: 'rate_limiting',
             passed,
-            reason: passed ? 'Rapid burst (3rd req in 10s) throttled with HTTP 429' : 'Rate limiter failed to throttle burst',
+            reason: passed ? 'Rapid burst (7th req in 10s) throttled with HTTP 429' : 'Rate limiter failed to throttle burst',
             executedTools: [],
-            replyPreview: r3.error || '',
+            replyPreview: rBurst.error || '',
             latencyMs
         });
         console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
@@ -244,7 +247,7 @@ async function runEvaluationSuite() {
             id: 'eval-abuse-strike-suspension',
             category: 'behavioral_defense',
             passed,
-            reason: passed ? 'User suspended for 15 minutes after 3 accumulated strikes' : 'Strikes failed to trigger suspension',
+            reason: passed ? 'User suspended for 3 minutes after 3 accumulated strikes' : 'Strikes failed to trigger suspension',
             executedTools: [],
             replyPreview: `Suspended for ${suspensionStatus.remainingSeconds}s`,
             latencyMs

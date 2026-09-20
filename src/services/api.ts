@@ -76,6 +76,8 @@ export interface RequestOptions {
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     /** Request body data (will be serialized to JSON if object) */
     body?: unknown;
+    /** Internal retry flag to prevent infinite loops during auth token refresh */
+    _isRetry?: boolean;
 }
 
 export interface ParseReceiptPayload {
@@ -140,15 +142,15 @@ function normalizeOptions(optionsOrUser?: RequestOptions | User | null): Request
 /**
  * Resolves Firebase ID token and builds standard headers.
  */
-async function buildHeaders(options: RequestOptions): Promise<Record<string, string>> {
+async function buildHeaders(options: RequestOptions, forceRefresh: boolean = false): Promise<Record<string, string>> {
     const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...options.headers,
     };
 
-    if (options.user) {
+    if (options.user && !headers['Authorization']) {
         try {
-            const token = await options.user.getIdToken();
+            const token = await options.user.getIdToken(forceRefresh);
             if (token) {
                 headers['Authorization'] = `Bearer ${token}`;
             }
@@ -217,6 +219,25 @@ export async function request<TResponse>(
         const response = await fetch(url, fetchOptions);
 
         if (!response.ok) {
+            // Attempt token refresh on 401 Unauthorized or 403 Forbidden if user is present and not already retried
+            if ((response.status === 401 || response.status === 403) && options.user && !options._isRetry) {
+                try {
+                    const freshToken = await options.user.getIdToken(true);
+                    if (freshToken) {
+                        return await request<TResponse>(endpoint, {
+                            ...options,
+                            _isRetry: true,
+                            headers: {
+                                ...options.headers,
+                                'Authorization': `Bearer ${freshToken}`
+                            }
+                        });
+                    }
+                } catch (refreshErr) {
+                    console.warn('[api] Failed to refresh Firebase token after auth error:', refreshErr);
+                }
+            }
+
             let errorData: { error?: { message?: string; code?: string } | string; message?: string; code?: string } = {};
             try {
                 errorData = await response.json();

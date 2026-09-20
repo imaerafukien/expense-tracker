@@ -29,6 +29,7 @@ export interface AgentTurnOptions {
     overrideVariant?: string;
     clientIp?: string;
     sessionId?: string;
+    history?: Array<{ role: 'user' | 'model'; text: string }>;
 }
 
 export interface AgentTurnResponse {
@@ -161,10 +162,24 @@ export class ExpenseTrackerAgentApp {
                 plugins: this.plugins
             });
 
+            // 4. Ground multi-turn conversation history context
+            let promptToSend = message;
+            if (options.history && options.history.length > 0) {
+                const validHistory = options.history
+                    .filter(h => h.text && !h.text.startsWith('⚠️'))
+                    .slice(-10);
+                if (validHistory.length > 0) {
+                    const contextStr = validHistory
+                        .map(h => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.text}`)
+                        .join('\n');
+                    promptToSend = `[Conversation Context]\n${contextStr}\n\n[Current User Message]\n${message}`;
+                }
+            }
+
             for await (const event of runner.runEphemeral({
                 userId,
                 newMessage: {
-                    parts: [{ text: message }]
+                    parts: [{ text: promptToSend }]
                 }
             })) {
                 if ((event as any).errorCode) {

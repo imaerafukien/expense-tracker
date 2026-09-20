@@ -121,7 +121,7 @@ export default function Topbar() {
                         )}
                     </div>
 
-                    {import.meta.env.DEV && (
+                    {import.meta.env.DEV && import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true' && (
                         <button
                             type="button"
                             onClick={handleSeedEmulator}

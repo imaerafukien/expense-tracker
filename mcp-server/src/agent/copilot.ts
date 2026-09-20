@@ -217,14 +217,15 @@ export async function runCopilotChat(
             estimatedCostUsd: estimatedCost
         });
 
-        // 3. Behavioral out-of-scope / prompt injection detection
+        // 3. Behavioral auditing (logged for telemetry, without penalizing honest typos)
         const lowerReply = finalReply.toLowerCase();
-        if (
-            lowerReply.includes('cannot fulfill this request') ||
-            lowerReply.includes('strictly an expense tracker') ||
-            lowerReply.includes('amounts must be greater than zero')
-        ) {
-            await recordAbuseStrike(userId, 'BEHAVIORAL_OUT_OF_SCOPE_REFUSAL', 1);
+        if (lowerReply.includes('cannot fulfill this request') || lowerReply.includes('strictly an expense tracker')) {
+            logStructured({
+                severity: 'INFO',
+                message: 'Out-of-scope query handled gracefully',
+                userId,
+                reply: finalReply.slice(0, 120)
+            });
         }
     } catch (err: unknown) {
         console.error('[ADK Copilot] Error running agent turn:', err);
