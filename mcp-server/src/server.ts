@@ -39,7 +39,7 @@ app.use(express.json({ limit: '25mb' }));
 // -----------------------------------------------------------------------------
 // 1. HEALTH CHECK ENDPOINT (For Cloud Run Liveness & Readiness Probes)
 // -----------------------------------------------------------------------------
-app.get('/health', (_req, res) => {
+app.get(['/health', '/api/health'], (_req, res) => {
     res.status(200).json({ status: 'ok', service: 'expense-tracker-mcp', timestamp: new Date().toISOString() });
 });
 
@@ -233,7 +233,7 @@ app.post('/messages', authenticateToken, async (req: AuthenticatedRequest, res: 
 // -----------------------------------------------------------------------------
 // 4. DIRECT HTTP TOOL EXECUTION ENDPOINT (Alternative REST / JSON-RPC calling)
 // -----------------------------------------------------------------------------
-app.post('/tools/:toolName', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+app.post(['/tools/:toolName', '/api/tools/:toolName'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     const { toolName } = req.params;
 
@@ -274,7 +274,7 @@ app.post('/tools/:toolName', authenticateToken, async (req: AuthenticatedRequest
 // -----------------------------------------------------------------------------
 // 5. USAGE SUMMARY REST ENDPOINT (For Settings UI)
 // -----------------------------------------------------------------------------
-app.get('/usage', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+app.get(['/usage', '/api/usage'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     try {
         const summary = await getUserUsageSummary(userId);
@@ -302,6 +302,8 @@ app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware, async (re
         return;
     }
 
+    console.log(`[RECEIPT] Processing receipt OCR for user ${userId}, image payload size: ${imageBase64.length}`);
+    const start = Date.now();
     try {
         const breakdown = await parseReceiptWithGemini(
             userId,
@@ -309,6 +311,7 @@ app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware, async (re
             mimeType || 'image/jpeg',
             userCategories || []
         );
+        console.log(`[RECEIPT] Successfully parsed in ${Date.now() - start}ms: ${breakdown.items.length} items, total: ${breakdown.total}`);
 
         logStructured({
             severity: 'INFO',
@@ -319,10 +322,9 @@ app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware, async (re
             itemsCount: breakdown.items?.length || 0,
             total: breakdown.total
         });
-
         res.json({ success: true, breakdown });
     } catch (error: any) {
-        console.error('Error parsing receipt with Gemini:', error);
+        console.error(`[RECEIPT] Error after ${Date.now() - start}ms:`, error);
         res.status(500).json({ error: error?.message || 'Failed to parse receipt.' });
     }
 });

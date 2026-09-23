@@ -56,15 +56,13 @@ const ReceiptBreakdownSchema: Schema = {
             items: {
                 type: Type.OBJECT,
                 properties: {
-                    id: { type: Type.STRING, description: 'Unique item identifier like item-1, item-2' },
                     name: { type: Type.STRING, description: 'Item name or description' },
                     quantity: { type: Type.NUMBER, description: 'Quantity purchased (default 1)' },
                     unitPrice: { type: Type.NUMBER, description: 'Price per individual unit' },
                     totalPrice: { type: Type.NUMBER, description: 'Total price for this line item' },
-                    suggestedCategory: { type: Type.STRING, description: 'Closest matching category from user categories' },
-                    selected: { type: Type.BOOLEAN, description: 'Always true by default' }
+                    suggestedCategory: { type: Type.STRING, description: 'Closest matching category from user categories' }
                 },
-                required: ['id', 'name', 'quantity', 'unitPrice', 'totalPrice', 'suggestedCategory', 'selected']
+                required: ['name', 'quantity', 'totalPrice', 'suggestedCategory']
             }
         },
         confidenceScore: { type: Type.NUMBER, description: 'Confidence score between 0.0 and 1.0' }
@@ -94,10 +92,15 @@ export async function parseReceiptWithGemini(
 
     const systemPrompt = `You are a high-precision OCR receipt parser. 
 Extract the merchant name, date (YYYY-MM-DD), currency, line items, taxes, service charges, discounts, and total.
+If the transaction date is missing, torn, or illegible on the receipt, output an empty string "". NEVER output the literal string "null" or placeholder words.
 For each item, assign the closest category from this list: ${userCategories.join(', ')}.
-Determine if item prices already include tax (e.g. Philippines 12% VAT, EU, UK, Australia):
-- If item prices already include tax, set isTaxInclusive = true. On these receipts: total = subtotal - discount + serviceCharge.
-- If tax is added on top of item prices (e.g. US, Canada), set isTaxInclusive = false. On these receipts: total = subtotal - discount + tax + serviceCharge.
+
+CRITICAL RULES FOR SUBTOTAL, DISCOUNTS & TAXES:
+- "subtotal" is the gross sum of all purchased line items before discounts are subtracted. On Philippine receipts (BIR) or receipts with tax summaries, DO NOT use "VATable Sales" or "Net Sales" as the subtotal.
+- "discount" is any savings, promotional reductions (e.g. "TOTAL SAVINGS", "B1T1", promos), or vouchers applied.
+- "tax" is the VAT or sales tax printed.
+- If item prices already include tax (e.g. Philippines 12% VAT, EU, UK, Australia): set isTaxInclusive = true. On these receipts, total = subtotal - discount + serviceCharge. The VAT amount is an informational breakdown, NOT an extra surcharge.
+- If tax is added on top of item prices (e.g. US, Canada): set isTaxInclusive = false. On these receipts: total = subtotal - discount + tax + serviceCharge.
 Generate unique item IDs like item-1, item-2, etc.`;
 
     // Strip data URL prefix if present (e.g. data:image/jpeg;base64,...)
@@ -124,7 +127,10 @@ Generate unique item IDs like item-1, item-2, etc.`;
         config: {
             responseMimeType: 'application/json',
             responseSchema: ReceiptBreakdownSchema,
-            temperature: 0.1
+            temperature: 0.1,
+            thinkingConfig: {
+                thinkingBudget: 1024
+            }
         }
     });
 
@@ -137,6 +143,50 @@ Generate unique item IDs like item-1, item-2, etc.`;
     }
 
     const text = response.text?.trim() || '{}';
-    return JSON.parse(text) as ReceiptBreakdown;
+    const parsed = JSON.parse(text) as ReceiptBreakdown;
+    
+    // Defensive sanitization: Prevent literal "null" or non-ISO dates from polluting ledger
+    if (parsed && (parsed.date === 'null' || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.date))) {
+        parsed.date = '';
+    }
+
+    // Normalize items: populate UI identifiers, selection status, and safe price defaults
+    if (parsed && Array.isArray(parsed.items)) {
+        parsed.items = parsed.items.map((item, index) => ({
+            id: item.id || `item-${index + 1}`,
+            name: item.name || 'Unnamed item',
+            quantity: typeof item.quantity === 'number' && item.quantity > 0 ? item.quantity : 1,
+            unitPrice: typeof item.unitPrice === 'number' ? item.unitPrice : ((item.totalPrice || 0) / (item.quantity || 1)),
+            totalPrice: typeof item.totalPrice === 'number' ? item.totalPrice : 0,
+            suggestedCategory: item.suggestedCategory || (userCategories[0] || 'Food & Dining'),
+            selected: true
+        }));
+
+        // Reconcile subtotal, tax inclusiveness, and discounts against actual parsed items
+        if (parsed.items.length > 0) {
+            const rawItemsSum = parsed.items.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
+            const roundedItemsSum = Math.round(rawItemsSum * 100) / 100;
+            const disc = typeof parsed.discount === 'number' ? parsed.discount : 0;
+            const tax = typeof parsed.tax === 'number' ? parsed.tax : 0;
+            const sc = typeof parsed.serviceCharge === 'number' ? parsed.serviceCharge : 0;
+            const tot = typeof parsed.total === 'number' ? parsed.total : 0;
+
+            // Check if raw items sum minus discount matches total (Tax inclusive)
+            if (Math.abs((roundedItemsSum - disc + sc) - tot) <= 1.0) {
+                parsed.isTaxInclusive = true;
+                parsed.subtotal = roundedItemsSum;
+            } else if (Math.abs((roundedItemsSum - disc + tax + sc) - tot) <= 1.0) {
+                // Raw items sum minus discount plus tax matches total (Tax exclusive)
+                parsed.isTaxInclusive = false;
+                parsed.subtotal = roundedItemsSum;
+            } else if (!parsed.subtotal || Math.abs(parsed.subtotal - roundedItemsSum) > 5) {
+                // Fallback: If subtotal was set to VATable base (e.g. 4710.71 instead of 6494.62),
+                // always trust the true sum of line items as the subtotal.
+                parsed.subtotal = roundedItemsSum;
+            }
+        }
+    }
+
+    return parsed;
 }
 

@@ -142,11 +142,18 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         return breakdown.items.filter(item => itemSelection[item.id] !== false);
     }, [breakdown, itemSelection]);
 
-    // Scaling factor for individual item proration: (total / subtotal)
-    const scalingFactor = useMemo<number>(() => {
-        if (!breakdown || breakdown.subtotal <= 0) return 1;
-        return breakdown.total / breakdown.subtotal;
+    // Raw items subtotal: The true mathematical sum of all items extracted from the receipt
+    const rawItemsSubtotal = useMemo<number>(() => {
+        if (!breakdown?.items || breakdown.items.length === 0) return breakdown?.subtotal || 0;
+        return breakdown.items.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
     }, [breakdown]);
+
+    // Scaling factor for individual item proration: (total / rawItemsSubtotal)
+    // As specified in receipt-parsing skill: k = Receipt Grand Total / Raw Items Subtotal
+    const scalingFactor = useMemo<number>(() => {
+        if (!breakdown || rawItemsSubtotal <= 0) return 1;
+        return breakdown.total / rawItemsSubtotal;
+    }, [breakdown, rawItemsSubtotal]);
 
     // Helper: calculate prorated price for an amount
     const getProratedItemPrice = useCallback((price: number): number => {
@@ -171,10 +178,17 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
             };
         }
 
-        const selectedSubtotal = selectedItems.reduce((sum, item) => sum + item.totalPrice, 0);
-        const ratio = breakdown.subtotal > 0 ? selectedSubtotal / breakdown.subtotal : 1;
+        const selectedSubtotal = selectedItems.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
+        
+        // Golden Invariant: When 100% of items are selected, ratio is strictly 1.0!
+        const totalItemsCount = breakdown.items?.length || 0;
+        const isAllSelected = totalItemsCount > 0 && selectedItems.length === totalItemsCount;
+        
+        // Compute selection ratio anchored to the raw items sum, never exceeding 1.0
+        const ratio = isAllSelected 
+            ? 1.0 
+            : (rawItemsSubtotal > 0 ? Math.min(1, Math.max(0, selectedSubtotal / rawItemsSubtotal)) : 1);
 
-        const sub = breakdown.subtotal || 0;
         const disc = breakdown.discount || 0;
         const tax = breakdown.tax || 0;
         const sc = breakdown.serviceCharge || 0;
@@ -182,17 +196,21 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
 
         // Detect whether the items subtotal already includes VAT (e.g. Philippines/EU)
         // or if tax is added on top (e.g. US sales tax).
-        const diffInclusive = Math.abs((sub - disc + sc) - tot);
-        const diffExclusive = Math.abs((sub - disc + tax + sc) - tot);
-        const isVatInclusive = tax === 0 || diffInclusive < diffExclusive;
+        // First check explicit flag from breakdown, or compare differences using rawItemsSubtotal
+        const diffInclusive = Math.abs((rawItemsSubtotal - disc + sc) - tot);
+        const diffExclusive = Math.abs((rawItemsSubtotal - disc + tax + sc) - tot);
+        const isVatInclusive = breakdown.isTaxInclusive !== undefined 
+            ? breakdown.isTaxInclusive 
+            : (tax === 0 || diffInclusive < diffExclusive);
 
-        const proratedDiscount = disc * ratio;
-        const proratedService = sc * ratio;
-        const proratedTax = tax * ratio;
+        const proratedDiscount = Math.round(disc * ratio * 100) / 100;
+        const proratedService = Math.round(sc * ratio * 100) / 100;
+        const proratedTax = Math.round(tax * ratio * 100) / 100;
 
         // Core principle: Your payable share is ALWAYS the exact proportional share of what was actually paid!
-        const payableTotal = Math.round(tot * ratio * 100) / 100;
-        const excludedTotal = Math.max(0, tot - payableTotal);
+        // When all items are selected, payableTotal MUST be exactly tot!
+        const payableTotal = isAllSelected ? tot : Math.round(tot * ratio * 100) / 100;
+        const excludedTotal = Math.max(0, Math.round((tot - payableTotal) * 100) / 100);
         const hasAddons = (tax > 0) || (sc > 0) || (disc > 0);
 
         return {
@@ -208,7 +226,7 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
             isVatInclusive,
             scalingFactor
         };
-    }, [breakdown, selectedItems, scalingFactor]);
+    }, [breakdown, selectedItems, rawItemsSubtotal, scalingFactor]);
 
     // Selected items with prorated price (ready for transaction itemized breakdown)
     const proratedSelectedItems = useMemo<ProratedItem[]>(() => {

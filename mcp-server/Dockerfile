@@ -20,8 +20,7 @@ ENV GOOGLE_CLOUD_PROJECT=meowie-accounts-b85ee
 ENV USE_FIREBASE_EMULATORS=false
 
 COPY package*.json ./
-RUN npm ci --omit=dev
-
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY config/ ./config/
 

@@ -1,14 +1,23 @@
 import type { User } from 'firebase/auth';
 import type { ReceiptBreakdown } from '../types/receipt';
 
-const configuredUrl = import.meta.env.VITE_MCP_SERVER_URL;
-export const API_BASE_URL = configuredUrl || (import.meta.env.PROD ? '' : 'http://localhost:8080');
+// Relative reverse-proxy URL by default:
+// In development: Vite proxies /api/* -> http://localhost:8080/api/*
+// In production/staging: Firebase Hosting rewrites /api/** -> Cloud Run
+export const API_BASE_URL = import.meta.env.VITE_MCP_SERVER_URL || '';
+
+// Fail-fast assertion: Prevent production builds from ever accidentally targeting localhost
+if (import.meta.env.PROD && API_BASE_URL.includes('localhost')) {
+    throw new Error(
+        `[FATAL] Production build cannot target localhost: "${API_BASE_URL}". Remove VITE_MCP_SERVER_URL to use relative reverse-proxy routing.`
+    );
+}
 
 // -----------------------------------------------------------------------------
 // 1. TIMEOUT DEFAULTS
 // -----------------------------------------------------------------------------
 export const DEFAULT_TIMEOUT_MS = 30_000;      // 30 seconds for standard requests
-export const RECEIPT_TIMEOUT_MS = 60_000;      // 60 seconds for Gemini vision OCR
+export const RECEIPT_TIMEOUT_MS = 120_000;     // 120 seconds (2 mins) for Gemini OCR on dense receipts & cold starts
 export const CHAT_TIMEOUT_MS = 45_000;         // 45 seconds for agentic LLM reasoning
 
 // -----------------------------------------------------------------------------
@@ -333,7 +342,7 @@ export const api = {
         optionsOrUser?: RequestOptions | User | null
     ): Promise<UsageResponse> {
         const options = normalizeOptions(optionsOrUser);
-        return request<UsageResponse>('/usage', {
+        return request<UsageResponse>('/api/usage', {
             method: 'GET',
             ...options,
         });

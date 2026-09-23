@@ -6,13 +6,31 @@ import {
     addDebtRecord
 } from '../firebase/db';
 import { useFinancialData } from '../context/FinancialDataContext';
-import { storage } from '../firebase/config';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { api, ApiError } from '../services/api';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { useBillSplitting } from '../hooks/useBillSplitting';
+import { optimizeReceiptImage } from '../utils/imageOptimizer';
+import {
+    checkReceiptStorageQuota,
+    purgeOldestReceiptPhotos,
+    uploadReceiptPhoto,
+    type QuotaStatus
+} from '../firebase/receiptStorage';
 import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
-import { X, UploadCloud, Sparkles, CheckSquare, Square, ShoppingBag, ArrowRight, AlertCircle, Info, Users } from 'lucide-react';
+import {
+    X,
+    UploadCloud,
+    Sparkles,
+    CheckSquare,
+    Square,
+    ShoppingBag,
+    ArrowRight,
+    AlertCircle,
+    Info,
+    Users,
+    AlertTriangle,
+    Crown
+} from 'lucide-react';
 import './ReceiptScannerModal.css';
 
 export type { ReceiptItem, ReceiptBreakdown };
@@ -21,6 +39,25 @@ interface ReceiptScannerModalProps {
     isOpen: boolean;
     onClose: () => void;
     onTransactionAdded: () => void;
+}
+
+/**
+ * Validates a receipt date semantically to avoid calendar overflows (e.g. 2026-02-31).
+ * Falls back to today's local date while flagging isEstimated for user visibility.
+ */
+export function parseReceiptDate(rawDate?: string | null): { dateStr: string; isEstimated: boolean } {
+    if (rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+        const [y, m, d] = rawDate.split('-').map(Number);
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (
+            parsed.getUTCFullYear() === y &&
+            parsed.getUTCMonth() === m - 1 &&
+            parsed.getUTCDate() === d
+        ) {
+            return { dateStr: rawDate, isEstimated: false };
+        }
+    }
+    return { dateStr: formatLocalDateToInput(), isEstimated: true };
 }
 
 export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdded }: ReceiptScannerModalProps) {
@@ -34,6 +71,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     // Upload & Analysis state
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+    const [compressionProgress, setCompressionProgress] = useState<string | null>(null);
     const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
     const [isSaving, setIsSaving] = useState<boolean>(false);
     const [breakdown, setBreakdown] = useState<ReceiptBreakdown | null>(null);
@@ -42,6 +80,13 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     // Form editing state
     const [merchant, setMerchant] = useState<string>('');
     const [date, setDate] = useState<string>('');
+    const [isDateEstimated, setIsDateEstimated] = useState<boolean>(false);
+
+    // Quota & Storage lifecycle state
+    const [quotaStatus, setQuotaStatus] = useState<QuotaStatus | null>(null);
+    const [isPurging, setIsPurging] = useState<boolean>(false);
+    const [purgeSuccessMsg, setPurgeSuccessMsg] = useState<string | null>(null);
+    const [showUpgradeModal, setShowUpgradeModal] = useState<boolean>(false);
 
     // Bill-Splitting Hook: encapsulates selection state, proportional math, and debt allocation
     const {
@@ -63,20 +108,48 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         }
     }, [accounts, selectedAccountId]);
 
+    // Check storage quota when modal opens
+    useEffect(() => {
+        if (isOpen && user) {
+            checkReceiptStorageQuota(user.uid)
+                .then(status => setQuotaStatus(status))
+                .catch(err => console.warn('Could not check storage quota:', err));
+        }
+    }, [isOpen, user]);
+
     const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
 
-        setSelectedFile(file);
         setErrorMessage(null);
         setBreakdown(null);
-        const reader = new FileReader();
-        reader.onload = async (event) => {
-            const base64Data = (event.target?.result as string) || '';
-            setPreviewUrl(base64Data);
-            await analyzeReceipt(base64Data, file.type);
-        };
-        reader.readAsDataURL(file);
+        setPurgeSuccessMsg(null);
+        setCompressionProgress('Optimizing receipt image...');
+
+        try {
+            // 1. Aspect-ratio and EXIF-aware image optimization
+            const optimized = await optimizeReceiptImage(file);
+            setSelectedFile(optimized.file);
+            const preview = URL.createObjectURL(optimized.blob);
+            setPreviewUrl(preview);
+            setCompressionProgress(null);
+
+            // 2. Transmit optimized base64 to Gemini backend
+            await analyzeReceipt(optimized.base64, optimized.mimeType);
+        } catch (err: unknown) {
+            console.error('Image optimization failed, falling back to direct reader:', err);
+            setCompressionProgress(null);
+            
+            // Fallback: standard FileReader if canvas fails
+            const reader = new FileReader();
+            reader.onload = async (event) => {
+                const base64Data = (event.target?.result as string) || '';
+                setPreviewUrl(base64Data);
+                setSelectedFile(file);
+                await analyzeReceipt(base64Data, file.type);
+            };
+            reader.readAsDataURL(file);
+        }
     };
 
     const analyzeReceipt = async (base64String: string, mimeType: string) => {
@@ -105,14 +178,18 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
             setBreakdown(data);
             setMerchant(data.merchant || '');
-            setDate(data.date || formatLocalDateToInput());
+
+            // Semantic date parsing with fallback & warning flag
+            const parsedDate = parseReceiptDate(data.date);
+            setDate(parsedDate.dateStr);
+            setIsDateEstimated(parsedDate.isEstimated);
 
         } catch (error: unknown) {
             console.error('Failed to parse receipt:', error);
             let msg = 'Failed to connect to the backend parser. Please ensure the MCP server is running.';
             if (error instanceof ApiError) {
                 if (error.isTimeout) {
-                    msg = 'Receipt parsing timed out. The AI model or network took longer than expected. Please try again or use a smaller image.';
+                    msg = 'Receipt parsing timed out. The AI model or network took longer than expected. Please try again.';
                 } else if (error.isUnauthorized) {
                     msg = 'Your session has expired. Please refresh the page and log in again.';
                 } else {
@@ -124,6 +201,24 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
             setErrorMessage(msg);
         } finally {
             setIsAnalyzing(false);
+        }
+    };
+
+    const handleAutoPurge = async () => {
+        if (!user) return;
+        setIsPurging(true);
+        setErrorMessage(null);
+        try {
+            const result = await purgeOldestReceiptPhotos(user.uid, 5);
+            setPurgeSuccessMsg(`Successfully purged ${result.purgedCount} oldest receipt photos. Financial records remain 100% safe!`);
+            // Refresh quota
+            const updatedQuota = await checkReceiptStorageQuota(user.uid);
+            setQuotaStatus(updatedQuota);
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'Failed to auto-purge oldest receipts.';
+            setErrorMessage(msg);
+        } finally {
+            setIsPurging(false);
         }
     };
 
@@ -162,16 +257,17 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 itemizedBreakdown: proratedSelectedItems
             });
 
-            // 3. Asynchronously upload receipt photo in background (fire-and-forget patch)
+            // 3. Asynchronously upload receipt photo in background if quota allows
             if (selectedFile && transactionId) {
-                const fileToUpload = selectedFile;
-                const fileExt = fileToUpload.name.split('.').pop() || 'jpg';
-                const storageRef = ref(storage, `receipts/${user.uid}/${transactionId}_receipt.${fileExt}`);
-
-                uploadBytes(storageRef, fileToUpload)
-                    .then(res => getDownloadURL(res.ref))
-                    .then(url => updateTransaction(transactionId, { receiptUrl: url }))
-                    .catch(err => console.warn('Background receipt photo upload skipped or failed:', err));
+                if (quotaStatus && !quotaStatus.allowed) {
+                    console.info('[StorageQuota] Storage quota reached; photo upload omitted for free tier limit.');
+                } else {
+                    uploadReceiptPhoto(user.uid, transactionId, selectedFile)
+                        .then(({ downloadUrl, storagePath }) => {
+                            updateTransaction(transactionId, { receiptUrl: downloadUrl, storagePath });
+                        })
+                        .catch(err => console.warn('Background receipt photo upload skipped or failed:', err));
+                }
             }
 
             // 4. Create debt records for unselected items assigned to contacts
@@ -210,9 +306,11 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setSelectedFile(null);
         resetBillSplitting();
         setErrorMessage(null);
+        setCompressionProgress(null);
+        setPurgeSuccessMsg(null);
+        setIsDateEstimated(false);
         onClose();
     };
-
 
     if (!isOpen) return null;
 
@@ -232,6 +330,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
                 {/* Body */}
                 <div className="receipt-modal-content">
+                    {/* Error Banner */}
                     {errorMessage && (
                         <div style={{
                             padding: '12px 16px',
@@ -250,7 +349,82 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                         </div>
                     )}
 
-                    {!breakdown && !isAnalyzing && (
+                    {/* Storage Quota Warning Banner */}
+                    {quotaStatus && quotaStatus.requiresPurge && (
+                        <div style={{
+                            padding: '12px 16px',
+                            background: '#FFFBEB',
+                            border: '1px solid #FCD34D',
+                            borderRadius: '8px',
+                            color: '#92400E',
+                            marginBottom: '1rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '8px',
+                            fontSize: '0.875rem'
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
+                                <AlertTriangle size={18} color="#D97706" />
+                                <span>Free Storage Limit Reached ({quotaStatus.currentCount}/{quotaStatus.maxCount} receipt photos)</span>
+                            </div>
+                            <p style={{ margin: 0, fontSize: '0.8rem', color: '#78350F' }}>
+                                Your transactions and itemized breakdowns are always preserved. Auto-delete your 5 oldest receipt photos to save this new photo, or upgrade to Pro for higher limits.
+                            </p>
+                            <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                                <button
+                                    type="button"
+                                    onClick={handleAutoPurge}
+                                    disabled={isPurging}
+                                    style={{
+                                        padding: '6px 12px',
+                                        background: '#D97706',
+                                        color: '#FFFFFF',
+                                        border: 'none',
+                                        borderRadius: '6px',
+                                        fontSize: '0.8rem',
+                                        fontWeight: 600,
+                                        cursor: isPurging ? 'not-allowed' : 'pointer'
+                                    }}
+                                >
+                                    {isPurging ? 'Purging 5 Oldest...' : 'Auto-Purge 5 Oldest & Continue'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowUpgradeModal(true)}
+                                    style={{
+                                        padding: '6px 12px',
+                                        background: 'transparent',
+                                        color: '#92400E',
+                                        border: '1px solid #D97706',
+                                        borderRadius: '6px',
+                                        fontSize: '0.8rem',
+                                        fontWeight: 600,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    Upgrade Plan (Coming Soon)
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Purge Success Banner */}
+                    {purgeSuccessMsg && (
+                        <div style={{
+                            padding: '10px 14px',
+                            background: '#ECFDF5',
+                            border: '1px solid #6EE7B7',
+                            borderRadius: '8px',
+                            color: '#065F46',
+                            marginBottom: '1rem',
+                            fontSize: '0.85rem'
+                        }}>
+                            ✅ {purgeSuccessMsg}
+                        </div>
+                    )}
+
+                    {/* Dropzone */}
+                    {!breakdown && !isAnalyzing && !compressionProgress && (
                         <label className="receipt-dropzone">
                             <input
                                 type="file"
@@ -262,17 +436,31 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                             <div>
                                 <h4 style={{ margin: 0, fontWeight: 600 }}>Upload Receipt Image</h4>
                                 <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                                    PNG, JPG, or HEIC up to 20MB. Gemini 2.5 Flash will itemize lines and calculate taxes.
+                                    PNG, JPG, or HEIC. Photos are automatically optimized for high-speed OCR.
                                 </p>
                             </div>
                         </label>
                     )}
 
+                    {/* Image Optimization / Compression Progress State */}
+                    {compressionProgress && (
+                        <div className="receipt-analyzing-state">
+                            <div className="receipt-spinner" />
+                            <div>
+                                <h4 style={{ margin: 0, fontWeight: 600 }}>{compressionProgress}</h4>
+                                <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                                    Downscaling photo for fast upload while preserving monospace text readability...
+                                </p>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Analysis Progress State */}
                     {isAnalyzing && (
                         <div className="receipt-analyzing-state">
                             <div className="receipt-spinner" />
                             <div>
-                                <h4 style={{ margin: 0, fontWeight: 600 }}>Gemini 2.5 Flash is analyzing receipt...</h4>
+                                <h4 style={{ margin: 0, fontWeight: 600 }}>Gemini is analyzing receipt...</h4>
                                 <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
                                     Extracting line items, merchant details, and matching categories.
                                 </p>
@@ -301,8 +489,16 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                     <input
                                         type="date"
                                         value={date}
-                                        onChange={(e) => setDate(e.target.value)}
+                                        onChange={(e) => {
+                                            setDate(e.target.value);
+                                            setIsDateEstimated(false);
+                                        }}
                                     />
+                                    {isDateEstimated && (
+                                        <span style={{ fontSize: '0.75rem', color: '#D97706', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                            ⚠️ Date unreadable from receipt; defaulted to today. Please verify.
+                                        </span>
+                                    )}
                                 </div>
                                 <div className="receipt-meta-field">
                                     <label>Category</label>
@@ -487,6 +683,58 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                     )}
                 </div>
             </div>
+
+            {/* Upgrade Preview Modal */}
+            {showUpgradeModal && (
+                <div
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        backgroundColor: 'rgba(0, 0, 0, 0.6)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        zIndex: 9999
+                    }}
+                    onClick={() => setShowUpgradeModal(false)}
+                >
+                    <div
+                        style={{
+                            background: 'var(--bg-card, #1E293B)',
+                            border: '1px solid var(--border-color, #334155)',
+                            borderRadius: '12px',
+                            padding: '24px',
+                            maxWidth: '440px',
+                            width: '90%',
+                            color: '#F8FAFC'
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px' }}>
+                            <Crown size={24} color="#F59E0B" />
+                            <h3 style={{ margin: 0 }}>Pro Plan (Coming Soon)</h3>
+                        </div>
+                        <p style={{ fontSize: '0.9rem', color: '#94A3B8', lineHeight: 1.5 }}>
+                            Upgrade to Pro to expand your personal finance capabilities:
+                        </p>
+                        <ul style={{ fontSize: '0.875rem', color: '#CBD5E1', paddingLeft: '20px', lineHeight: 1.8 }}>
+                            <li><strong>2,000 Receipt Photos</strong> in high resolution</li>
+                            <li><strong>250 AI Scans</strong> per week (up from 30)</li>
+                            <li><strong>1,000 Copilot Interactions</strong> per week</li>
+                            <li>Priority Gemini OCR vision inference</li>
+                        </ul>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px' }}>
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                onClick={() => setShowUpgradeModal(false)}
+                            >
+                                Got it
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

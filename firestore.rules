@@ -3,7 +3,17 @@ service cloud.firestore {
   match /databases/{database}/documents {
     // User profile and subcollections (accounts, categories, contacts, debt_records, debt_payments, investments, etc.)
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null && request.auth.uid == userId;
+      // Prevent client self-granting of pro plans or entitlements in DevTools
+      allow update: if request.auth != null && request.auth.uid == userId
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['plan', 'tier', 'entitlements']));
+
+      // Subscriptions and entitlements are strictly server/admin managed
+      match /subscription/{document=**} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
 
       // Disallow client writes to server-managed AI usage tracking
       match /usage_summary/{document=**} {
@@ -16,16 +26,18 @@ service cloud.firestore {
         allow write: if false;
       }
 
-      // Allow read and write to all other user subcollections (accounts, categories, contacts, etc.)
+      // Allow read and write to all user business subcollections (accounts, categories, contacts, etc.)
       match /{subcollection}/{docId} {
         allow read: if request.auth != null && request.auth.uid == userId;
         allow write: if request.auth != null && request.auth.uid == userId
+          && subcollection != 'subscription'
           && subcollection != 'usage_summary'
           && subcollection != 'usage_logs';
 
         match /{nested=**} {
           allow read: if request.auth != null && request.auth.uid == userId;
           allow write: if request.auth != null && request.auth.uid == userId
+            && subcollection != 'subscription'
             && subcollection != 'usage_summary'
             && subcollection != 'usage_logs';
         }
