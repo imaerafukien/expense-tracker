@@ -10,8 +10,6 @@ import { createCopilotTools } from './tools.js';
 import { recordUsage, checkUsageLimits } from '../usage.js';
 import { logStructured, estimateGeminiCost, publishSecurityAlert } from '../services/telemetry.js';
 import { recordAbuseStrike } from '../middleware/antiAbuse.js';
-import { findSimilarCategory } from '../tools/categoryMatcher.js';
-import { handleGetCategories } from '../tools/index.js';
 
 export const COPILOT_SYSTEM_INSTRUCTION = `You are an expert personal financial assistant for an expense tracker application.
 Your role is to help users understand their spending, look up accounts, categorize expenses, and record transactions safely.
@@ -105,19 +103,6 @@ Category Disambiguation & Verification:
                 }
                 if (amount >= cap && !args?.confirmed) {
                     return { error: `Transaction of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling add_transaction.` };
-                }
-                if (args?.category && !args?.confirmed) {
-                    try {
-                        const existingCats = await handleGetCategories(userId, { type: 'all' });
-                        const similar = findSimilarCategory(args.category, existingCats);
-                        if (similar) {
-                            return {
-                                error: `Category '${args.category}' is very similar to existing category '${similar}'. Do NOT create a duplicate category without user confirmation. Please ask the user if they would like to record this under their existing '${similar}' category instead.`
-                            };
-                        }
-                    } catch (catErr) {
-                        console.warn('[Copilot] Could not check categories in beforeToolCallback:', catErr);
-                    }
                 }
             }
             return undefined;
