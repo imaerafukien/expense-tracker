@@ -271,6 +271,8 @@ app.post('/api/parse-receipt', authenticateToken, async (req: AuthenticatedReque
         return;
     }
 
+    console.log(`[RECEIPT] Processing receipt OCR for user ${userId}, image payload size: ${imageBase64.length}`);
+    const start = Date.now();
     try {
         const breakdown = await parseReceiptWithGemini(
             userId,
@@ -278,9 +280,10 @@ app.post('/api/parse-receipt', authenticateToken, async (req: AuthenticatedReque
             mimeType || 'image/jpeg',
             userCategories || []
         );
+        console.log(`[RECEIPT] Successfully parsed in ${Date.now() - start}ms: ${breakdown.items.length} items, total: ${breakdown.total}`);
         res.json({ success: true, breakdown });
     } catch (error: any) {
-        console.error('Error parsing receipt with Gemini:', error);
+        console.error(`[RECEIPT] Error after ${Date.now() - start}ms:`, error);
         res.status(500).json({ error: error?.message || 'Failed to parse receipt.' });
     }
 });

@@ -66,15 +66,13 @@ const ReceiptBreakdownSchema: Schema = {
             items: {
                 type: Type.OBJECT,
                 properties: {
-                    id: { type: Type.STRING, description: 'Unique item identifier like item-1, item-2' },
                     name: { type: Type.STRING, description: 'Item name or description' },
                     quantity: { type: Type.NUMBER, description: 'Quantity purchased (default 1)' },
                     unitPrice: { type: Type.NUMBER, description: 'Price per individual unit' },
                     totalPrice: { type: Type.NUMBER, description: 'Total price for this line item' },
-                    suggestedCategory: { type: Type.STRING, description: 'Closest matching category from user categories' },
-                    selected: { type: Type.BOOLEAN, description: 'Always true by default' }
+                    suggestedCategory: { type: Type.STRING, description: 'Closest matching category from user categories' }
                 },
-                required: ['id', 'name', 'quantity', 'unitPrice', 'totalPrice', 'suggestedCategory', 'selected']
+                required: ['name', 'quantity', 'totalPrice', 'suggestedCategory']
             }
         },
         confidenceScore: { type: Type.NUMBER, description: 'Confidence score between 0.0 and 1.0' }
@@ -153,6 +151,19 @@ Generate unique item IDs like item-1, item-2, etc.`;
     // Defensive sanitization: Prevent literal "null" or non-ISO dates from polluting ledger
     if (parsed && (parsed.date === 'null' || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.date))) {
         parsed.date = '';
+    }
+
+    // Normalize items: populate UI identifiers, selection status, and safe price defaults
+    if (parsed && Array.isArray(parsed.items)) {
+        parsed.items = parsed.items.map((item, index) => ({
+            id: item.id || `item-${index + 1}`,
+            name: item.name || 'Unnamed item',
+            quantity: typeof item.quantity === 'number' && item.quantity > 0 ? item.quantity : 1,
+            unitPrice: typeof item.unitPrice === 'number' ? item.unitPrice : ((item.totalPrice || 0) / (item.quantity || 1)),
+            totalPrice: typeof item.totalPrice === 'number' ? item.totalPrice : 0,
+            suggestedCategory: item.suggestedCategory || (userCategories[0] || 'Food & Dining'),
+            selected: true
+        }));
     }
 
     return parsed;
