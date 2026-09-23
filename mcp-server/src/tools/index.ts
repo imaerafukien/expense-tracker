@@ -54,7 +54,9 @@ export const AddTransactionSchema = z.object({
             price: z.number(),
             proratedTotal: z.number().optional()
         })
-    ).optional().describe("Optional list of itemized receipt line items.")
+    ).optional().describe("Optional list of itemized receipt line items."),
+    confirmed: z.boolean().optional()
+        .describe("Set to true if user has explicitly confirmed this high-value transaction in the conversation.")
 });
 
 // -----------------------------------------------------------------------------

@@ -54,7 +54,7 @@ export function createPolicyAuditNode(policy: PolicyConfig): FunctionNode<AuditI
             ctx.state.set('audit_status', auditStatus);
             ctx.state.set('pending_confirmation', pendingConfirmation);
 
-            return reply || 'I processed your request.';
+            return reply || 'I could not complete the request. Please provide more details or confirm the transaction.';
         }
     );
 }

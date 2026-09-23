@@ -6,13 +6,16 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 // Connect Firebase Admin to local emulators when explicitly requested
-if (process.env.USE_FIREBASE_EMULATORS === 'true' || process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) {
+if (process.env.USE_FIREBASE_EMULATORS === 'true') {
     if (!process.env.FIREBASE_AUTH_EMULATOR_HOST) {
         process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
     }
     if (!process.env.FIRESTORE_EMULATOR_HOST) {
         process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
     }
+} else {
+    delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+    delete process.env.FIRESTORE_EMULATOR_HOST;
 }
 
 const rawProjectId = process.env.GOOGLE_CLOUD_PROJECT || process.env.GCP_PROJECT;

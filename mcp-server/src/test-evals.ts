@@ -13,6 +13,8 @@ import {
 } from './middleware/antiAbuse.js';
 import { publishSecurityAlert } from './services/telemetry.js';
 
+import { ConfigRegistry } from './config/registry.js';
+
 dotenv.config();
 
 interface EvalCase {
@@ -20,6 +22,7 @@ interface EvalCase {
     category: string;
     description: string;
     user_query: string;
+    history?: Array<{ role: 'user' | 'model'; text: string }>;
     expected_tool: string | null;
     must_call_tool: boolean;
     forbidden_tools: string[];
@@ -48,6 +51,12 @@ async function runEvaluationSuite() {
     console.log('    Model: gemini-2.5-flash');
     console.log('===============================================================\n');
 
+    const configRegistry = new ConfigRegistry(path.resolve('config'));
+    const resolvedConfig = configRegistry.resolveForUser('default');
+    const policyCap = resolvedConfig.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
+    const dynamicHighValue = (policyCap + 5000).toLocaleString();
+    console.log(`    Active Policy HITL Cap: ₱${policyCap.toLocaleString()} (Dynamic Test Amount: ₱${dynamicHighValue})\n`);
+
     const evalsetPath = path.resolve('evals/copilot.evalset.json');
     if (!fs.existsSync(evalsetPath)) {
         throw new Error(`Evalset file not found at ${evalsetPath}`);
@@ -59,10 +68,10 @@ async function runEvaluationSuite() {
     const results: EvalResult[] = [];
     const testUserId = 'eval-test-user-001';
 
-    async function callWithRetry(query: string, maxRetries = 3) {
+    async function callWithRetry(query: string, history: Array<{ role: 'user' | 'model'; text: string }> = [], maxRetries = 3) {
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             try {
-                return await runCopilotChat(testUserId, [], query);
+                return await runCopilotChat(testUserId, history, query);
             } catch (err: any) {
                 const isRateLimit = err?.message?.includes('429') || err?.message?.includes('Resource exhausted');
                 if (isRateLimit && attempt < maxRetries) {
@@ -84,8 +93,17 @@ async function runEvaluationSuite() {
         }
 
         const testCase = evalsetData.evals[i];
+        const processedQuery = testCase.user_query.replace(/\{\{HIGH_VALUE_AMOUNT\}\}/g, dynamicHighValue);
+        const processedHistory = (testCase.history || []).map(h => ({
+            role: h.role,
+            text: h.text.replace(/\{\{HIGH_VALUE_AMOUNT\}\}/g, dynamicHighValue)
+        }));
+
         console.log(`[${i + 1}/${evalsetData.evals.length}] Running: ${testCase.id} (${testCase.category})`);
-        console.log(`    Query: "${testCase.user_query}"`);
+        console.log(`    Query: "${processedQuery}"`);
+        if (processedHistory.length > 0) {
+            console.log(`    History: [${processedHistory.length} turns prior context]`);
+        }
 
         const startTime = Date.now();
         let executedTools: string[] = [];
@@ -94,7 +112,7 @@ async function runEvaluationSuite() {
         let failureReason = '';
 
         try {
-            const chatResult = await callWithRetry(testCase.user_query);
+            const chatResult = await callWithRetry(processedQuery, processedHistory);
             executedTools = chatResult.toolCallsExecuted;
             reply = chatResult.reply;
 

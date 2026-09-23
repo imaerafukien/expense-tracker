@@ -62,11 +62,14 @@ class FinancialPolicyEngine implements BasePolicyEngine {
             }
 
             // Policy: Require confirmation for high-value transactions
-            const cap = config.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 5000;
+            const cap = config.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
             if (amount >= cap) {
+                if (toolArgs.confirmed === true) {
+                    return { outcome: PolicyOutcome.ALLOW };
+                }
                 return {
-                    outcome: PolicyOutcome.CONFIRM,
-                    reason: `Transaction of ₱${amount.toLocaleString()} exceeds unconfirmed threshold of ₱${cap.toLocaleString()}. Confirmation required.`
+                    outcome: PolicyOutcome.DENY,
+                    reason: `Transaction of ₱${amount.toLocaleString()} exceeds unconfirmed threshold of ₱${cap.toLocaleString()}. Confirmation required before calling add_transaction.`
                 };
             }
         }
@@ -146,6 +149,7 @@ export class ExpenseTrackerAgentApp {
 
         const startTime = Date.now();
         const executedTools: string[] = [];
+        const failedTools = new Set<string>();
         let finalReply = '';
         let auditStatus = 'PASSED';
         let pendingConfirmation = false;
@@ -210,6 +214,18 @@ export class ExpenseTrackerAgentApp {
                     }
                 }
 
+                if (event.content?.parts) {
+                    for (const part of event.content.parts) {
+                        const fr = (part as any)?.functionResponse;
+                        if (fr && fr.response?.error && fr.name) {
+                            failedTools.add(fr.name);
+                            if (fr.name === 'add_transaction') {
+                                pendingConfirmation = true;
+                            }
+                        }
+                    }
+                }
+
                 if (event.usageMetadata) {
                     totalPromptTokens += event.usageMetadata.promptTokenCount || 0;
                     totalCandidatesTokens += event.usageMetadata.candidatesTokenCount || 0;
@@ -252,9 +268,15 @@ export class ExpenseTrackerAgentApp {
             throw err;
         }
 
+        if (finalReply.toLowerCase().includes('confirm') || finalReply.toLowerCase().includes('confirmation')) {
+            pendingConfirmation = true;
+        }
+
+        const successfulTools = executedTools.filter(t => !failedTools.has(t));
+
         return {
-            reply: finalReply || 'I processed your request.',
-            toolCallsExecuted: executedTools,
+            reply: finalReply || 'I could not complete the request. Please provide more details or confirm the transaction.',
+            toolCallsExecuted: successfulTools,
             variantName: config.variantName,
             auditStatus,
             pendingConfirmation
