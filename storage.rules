@@ -1,12 +1,17 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Receipts isolated per authenticated user (max 15MB, valid image MIME types only)
-    match /receipts/{userId}/{allPaths=**} {
+    // Receipts isolated per authenticated user
+    // Capped at 2.5MB (optimized webp/jpeg), strictly matching receipt filename conventions
+    match /receipts/{userId}/{fileName} {
       allow read: if request.auth != null && request.auth.uid == userId;
+      
       allow write: if request.auth != null && request.auth.uid == userId
-        && request.resource.size < 15 * 1024 * 1024
-        && request.resource.contentType.matches('image/(jpeg|png|webp|heic)');
+        && request.resource.size <= 2500 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp|heic)')
+        && fileName.matches('^[a-zA-Z0-9_-]+_receipt\\.(webp|jpg|jpeg|png)$');
+
+      allow delete: if request.auth != null && request.auth.uid == userId;
     }
   }
 }

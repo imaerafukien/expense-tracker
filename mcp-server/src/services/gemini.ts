@@ -104,6 +104,7 @@ export async function parseReceiptWithGemini(
 
     const systemPrompt = `You are a high-precision OCR receipt parser. 
 Extract the merchant name, date (YYYY-MM-DD), currency, line items, taxes, service charges, discounts, and total.
+If the transaction date is missing, torn, or illegible on the receipt, output an empty string "". NEVER output the literal string "null" or placeholder words.
 For each item, assign the closest category from this list: ${userCategories.join(', ')}.
 Determine if item prices already include tax (e.g. Philippines 12% VAT, EU, UK, Australia):
 - If item prices already include tax, set isTaxInclusive = true. On these receipts: total = subtotal - discount + serviceCharge.
@@ -147,7 +148,14 @@ Generate unique item IDs like item-1, item-2, etc.`;
     }
 
     const text = response.text?.trim() || '{}';
-    return JSON.parse(text) as ReceiptBreakdown;
+    const parsed = JSON.parse(text) as ReceiptBreakdown;
+    
+    // Defensive sanitization: Prevent literal "null" or non-ISO dates from polluting ledger
+    if (parsed && (parsed.date === 'null' || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.date))) {
+        parsed.date = '';
+    }
+
+    return parsed;
 }
 
 

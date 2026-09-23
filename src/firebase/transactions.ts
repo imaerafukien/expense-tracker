@@ -39,7 +39,10 @@ export interface Transaction {
     date: Date;
     merchant?: string;
     note?: string;
-    receiptUrl?: string;
+    receiptUrl?: string | null;
+    storagePath?: string;
+    receiptPurged?: boolean;
+    receiptPurgedAt?: Date;
     itemizedBreakdown?: TransactionItem[];
     createdAt?: Date;
 }

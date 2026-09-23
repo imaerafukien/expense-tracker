@@ -7,7 +7,7 @@ export const API_BASE_URL = import.meta.env.VITE_MCP_SERVER_URL || 'http://local
 // 1. TIMEOUT DEFAULTS
 // -----------------------------------------------------------------------------
 export const DEFAULT_TIMEOUT_MS = 30_000;      // 30 seconds for standard requests
-export const RECEIPT_TIMEOUT_MS = 60_000;      // 60 seconds for Gemini vision OCR
+export const RECEIPT_TIMEOUT_MS = 45_000;      // 45 seconds for Gemini OCR (stays within 60s proxy and cell tower limits)
 export const CHAT_TIMEOUT_MS = 45_000;         // 45 seconds for agentic LLM reasoning
 
 // -----------------------------------------------------------------------------
