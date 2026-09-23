@@ -1,5 +1,9 @@
 node_modules
 dist
 .env
+.env.*
+*.log
 .git
-npm-debug.log
+.github
+tests
+scratch
