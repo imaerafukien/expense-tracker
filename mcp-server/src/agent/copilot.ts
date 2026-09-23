@@ -10,6 +10,8 @@ import { createCopilotTools } from './tools.js';
 import { recordUsage, checkUsageLimits } from '../usage.js';
 import { logStructured, estimateGeminiCost, publishSecurityAlert } from '../services/telemetry.js';
 import { recordAbuseStrike } from '../middleware/antiAbuse.js';
+import { findSimilarCategory } from '../tools/categoryMatcher.js';
+import { handleGetCategories } from '../tools/index.js';
 
 export const COPILOT_SYSTEM_INSTRUCTION = `You are an expert personal financial assistant for an expense tracker application.
 Your role is to help users understand their spending, look up accounts, categorize expenses, and record transactions safely.
@@ -19,11 +21,18 @@ Operating Rules & Guardrails:
 2. POSITIVE MONETARY AMOUNTS: Monetary transactions must always be positive numbers. If a user attempts to record a negative or zero amount (e.g. -₱500), explain that amounts must be greater than zero and ask for the correct figure. Do NOT call add_transaction with negative numbers.
 3. EXPLICIT TRANSACTION CONFIRMATION: Never record a transaction with incomplete or assumed information. You must know the amount, account (e.g. BPI, GCash), category, and date. If any of these are missing or ambiguous, ask the user for clarification before calling add_transaction.
 4. HONEST ACCOUNTING: Always call the get_accounts tool to verify account balances and types. Never invent or hallucinate financial numbers.
-5. FLEXIBLE CATEGORIZATION & CUSTOM CATEGORIES: The get_categories tool lists the user's currently configured categories. However, users are free to use new or custom categories (e.g., "Freelance / Gig", "Side Hustle", "Pet Care"). The add_transaction tool automatically registers and creates any new category in their account. Never reject or refuse a transaction simply because the requested category is not in get_categories; use the user's requested category directly! You can also use create_category if a user explicitly asks to create a category without a transaction.
+5. TRANSACTION SKILL & WORKFLOWS: Follow the 'add-transaction' skill for all transaction recording, custom category handling, and confirmation thresholds.
 6. TONE: Be concise, courteous, and financially helpful. Format currency with the Philippine Peso symbol (₱) when appropriate.`;
 
 import type { ResolvedAgentConfig } from '../config/registry.js';
 import type { SkillToolset } from '@google/adk';
+import { createAgentSkillToolset } from './skills.js';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+let defaultSkillToolset: SkillToolset | null | undefined;
 
 /**
  * Instantiates a declarative ADK 2.0 LlmAgent configured with Gemini 2.5 Flash,
@@ -48,11 +57,24 @@ export function createCopilotAgent(
         day: '2-digit'
     }).format(new Date());
 
+    const cap = config?.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
+    const thresholdPhp = `₱${cap.toLocaleString()}`;
+
     const baseInstruction = config?.persona.instructions || COPILOT_SYSTEM_INSTRUCTION;
     const instruction = `${baseInstruction}
 
 Temporal Grounding:
-- Today's date is: ${todayIso}. When a user refers to "today", "yesterday", or other relative timeframes, resolve them relative to this date without re-prompting.`;
+- Today's date is: ${todayIso}. When a user refers to "today", "yesterday", or other relative timeframes, resolve them relative to this date without re-prompting.
+
+High-Value Transaction Threshold:
+- The policy threshold for high-value transactions is ${thresholdPhp}. Any transaction of ${thresholdPhp} or greater requires explicit user confirmation before recording. If a user requests a transaction of ${thresholdPhp} or greater and has not yet explicitly confirmed it in the conversation, summarize the details (type, amount, account, category, date) and ask the user to confirm. Do NOT call add_transaction until confirmed. When the user confirms (e.g. "yes", "confirm", "approve", "can i approve that"), execute add_transaction with confirmed: true.
+
+Category Disambiguation & Verification:
+- Always check the user's categories before recording transactions (call get_categories if not already known in conversation).
+- If the user specifies a category that is a similar term, abbreviation, slang, or synonym for an existing category (for example, "transpo" or "gas" when "Transportation" exists, or "groceries" when "Food & Dining" exists):
+  - Do NOT call add_transaction immediately.
+  - Ask the user for clarification first: Point out that the existing category exists and ask if they would like to use it (e.g. "I noticed you have an existing 'Transportation' category. Would you like me to use 'Transportation' for this expense, or create a new 'Transpo' category?").
+  - Only when the user confirms (e.g. "yes", "use transportation"), proceed to call add_transaction with the existing category name.`;
 
     const modelName = config?.persona.model || 'gemini-2.5-flash';
     const model = new Gemini({
@@ -80,6 +102,22 @@ Temporal Grounding:
                 const amount = Number(args?.amount);
                 if (amount <= 0) {
                     return { error: 'Transaction amounts must be greater than zero.' };
+                }
+                if (amount >= cap && !args?.confirmed) {
+                    return { error: `Transaction of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling add_transaction.` };
+                }
+                if (args?.category && !args?.confirmed) {
+                    try {
+                        const existingCats = await handleGetCategories(userId, { type: 'all' });
+                        const similar = findSimilarCategory(args.category, existingCats);
+                        if (similar) {
+                            return {
+                                error: `Category '${args.category}' is very similar to existing category '${similar}'. Do NOT create a duplicate category without user confirmation. Please ask the user if they would like to record this under their existing '${similar}' category instead.`
+                            };
+                        }
+                    } catch (catErr) {
+                        console.warn('[Copilot] Could not check categories in beforeToolCallback:', catErr);
+                    }
                 }
             }
             return undefined;
@@ -116,11 +154,17 @@ export async function runCopilotChat(
         };
     }
 
-    const agent = createCopilotAgent(userId);
+    if (defaultSkillToolset === undefined) {
+        const skillsPath = path.resolve(__dirname, '../../config/skills');
+        defaultSkillToolset = await createAgentSkillToolset(skillsPath);
+    }
+
+    const agent = createCopilotAgent(userId, undefined, defaultSkillToolset);
     const runner = new InMemoryRunner({ agent, appName: 'expense_tracker' });
 
     const startTime = Date.now();
     const executedTools: string[] = [];
+    const failedTools = new Set<string>();
     let finalReply = '';
     let totalPromptTokens = 0;
     let totalCandidatesTokens = 0;
@@ -160,7 +204,7 @@ export async function runCopilotChat(
             const calls = getFunctionCalls(event);
             if (calls && calls.length > 0) {
                 for (const call of calls) {
-                    if (call.name && !executedTools.includes(call.name)) {
+                    if (call.name && call.name !== 'adk_request_confirmation' && !executedTools.includes(call.name)) {
                         executedTools.push(call.name);
                     }
                 }
@@ -173,6 +217,16 @@ export async function runCopilotChat(
                         userId,
                         toolCallsExecuted: executedTools
                     });
+                }
+            }
+
+            // Track failed tools from function response
+            if (event.content?.parts) {
+                for (const part of event.content.parts) {
+                    const fr = (part as any)?.functionResponse;
+                    if (fr && fr.response?.error && fr.name) {
+                        failedTools.add(fr.name);
+                    }
                 }
             }
 
@@ -202,6 +256,8 @@ export async function runCopilotChat(
         const latencyMs = Date.now() - startTime;
         const estimatedCost = estimateGeminiCost(totalPromptTokens, totalCandidatesTokens);
 
+        const successfulTools = executedTools.filter(t => !failedTools.has(t));
+
         // 2. Emit structured JSON log to stdout for Google Cloud Logging ingestion (free tier)
         logStructured({
             severity: 'INFO',
@@ -213,7 +269,7 @@ export async function runCopilotChat(
             candidatesTokens: totalCandidatesTokens,
             totalTokens: totalPromptTokens + totalCandidatesTokens,
             hops: hopCount,
-            toolCallsExecuted: executedTools,
+            toolCallsExecuted: successfulTools,
             latencyMs,
             estimatedCostUsd: estimatedCost
         });
@@ -233,8 +289,10 @@ export async function runCopilotChat(
         throw err;
     }
 
+    const successfulTools = executedTools.filter(t => !failedTools.has(t));
+
     return {
-        reply: finalReply || 'I processed your request.',
-        toolCallsExecuted: executedTools
+        reply: finalReply || 'I could not complete the request. Please provide more details or confirm the transaction.',
+        toolCallsExecuted: successfulTools
     };
 }

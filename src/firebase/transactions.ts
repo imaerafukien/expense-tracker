@@ -2,7 +2,6 @@ import {
     collection,
     doc,
     query,
-    where,
     orderBy,
     getDocs,
     Timestamp,
@@ -73,7 +72,7 @@ export const addTransaction = async (transaction: Transaction): Promise<string> 
             }
 
             // 2. All Writes
-            const newDocRef = doc(collection(db, 'transactions'));
+            const newDocRef = doc(collection(db, 'users', transaction.userId, 'transactions'));
             const rawPayload: Record<string, unknown> = {
                 ...transaction,
                 date: Timestamp.fromDate(transaction.date),
@@ -100,17 +99,29 @@ export const addTransaction = async (transaction: Transaction): Promise<string> 
     }
 };
 
-export const updateTransaction = async (transactionId: string, updates: Partial<Transaction>): Promise<void> => {
+export async function updateTransaction(
+    userIdOrTxId: string,
+    txIdOrUpdates: string | Partial<Transaction>,
+    maybeUpdates?: Partial<Transaction>
+): Promise<void> {
+    const isThreeArgs = typeof txIdOrUpdates === 'string';
+    const userId = isThreeArgs ? userIdOrTxId : (txIdOrUpdates as Partial<Transaction>).userId;
+    const transactionId = isThreeArgs ? txIdOrUpdates : userIdOrTxId;
+    const updates = isThreeArgs ? (maybeUpdates || {}) : (txIdOrUpdates as Partial<Transaction>);
+
+    if (!userId) {
+        throw new Error(`Cannot update transaction ${transactionId}: userId is required.`);
+    }
+
     try {
         await runTransaction(db, async (txn) => {
-            const txRef = doc(db, 'transactions', transactionId);
+            const txRef = doc(db, 'users', userId, 'transactions', transactionId);
             const txSnap = await txn.get(txRef);
             if (!txSnap.exists()) {
                 throw new Error(`Transaction ${transactionId} not found`);
             }
 
             const oldTx = txSnap.data() as Transaction;
-            const userId = oldTx.userId || updates.userId;
 
             // Merged values for new transaction state
             const newType = updates.type ?? oldTx.type;
@@ -189,17 +200,16 @@ export const updateTransaction = async (transactionId: string, updates: Partial<
     }
 };
 
-export const deleteTransaction = async (transactionId: string): Promise<void> => {
+export const deleteTransaction = async (userId: string, transactionId: string): Promise<void> => {
     try {
         await runTransaction(db, async (txn) => {
-            const docRef = doc(db, 'transactions', transactionId);
+            const docRef = doc(db, 'users', userId, 'transactions', transactionId);
             const snap = await txn.get(docRef);
             if (!snap.exists()) {
                 return;
             }
 
             const data = snap.data() as Transaction;
-            const userId = data.userId;
 
             let sourceAccRef: DocumentReference | undefined;
             let sourceAccountType: Account['type'] | undefined;
@@ -242,11 +252,11 @@ export const deleteTransaction = async (transactionId: string): Promise<void> =>
 
 export const subscribeToTransactions = (
     userId: string,
-    callback: (transactions: Transaction[]) => void
+    callback: (transactions: Transaction[]) => void,
+    onError?: (error: Error) => void
 ): (() => void) => {
     const q = query(
-        collection(db, 'transactions'),
-        where('userId', '==', userId),
+        collection(db, 'users', userId, 'transactions'),
         orderBy('date', 'desc')
     );
 
@@ -266,6 +276,7 @@ export const subscribeToTransactions = (
         },
         (error) => {
             console.error("Error fetching transactions loop: ", error);
+            if (onError) onError(error);
         }
     );
 };
@@ -273,8 +284,7 @@ export const subscribeToTransactions = (
 export const getUserTransactions = async (userId: string) => {
     try {
         const q = query(
-            collection(db, 'transactions'),
-            where('userId', '==', userId),
+            collection(db, 'users', userId, 'transactions'),
             orderBy('date', 'desc')
         );
 

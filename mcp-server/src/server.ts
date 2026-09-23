@@ -115,7 +115,8 @@ function createMcpServerForUser(userId: string) {
                             date: { type: 'string', description: 'ISO Date YYYY-MM-DD' },
                             merchant: { type: 'string', description: 'Store/Merchant name' },
                             note: { type: 'string', description: 'Optional notes' },
-                            receiptUrl: { type: 'string', description: 'Storage URL of receipt' }
+                            receiptUrl: { type: 'string', description: 'Storage URL of receipt' },
+                            confirmed: { type: 'boolean', description: 'Set to true if user has explicitly confirmed this high-value transaction in the conversation.' }
                         },
                         required: ['type', 'amount', 'date']
                     }

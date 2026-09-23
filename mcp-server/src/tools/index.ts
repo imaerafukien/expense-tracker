@@ -54,7 +54,9 @@ export const AddTransactionSchema = z.object({
             price: z.number(),
             proratedTotal: z.number().optional()
         })
-    ).optional().describe("Optional list of itemized receipt line items.")
+    ).optional().describe("Optional list of itemized receipt line items."),
+    confirmed: z.boolean().optional()
+        .describe("Set to true if user has explicitly confirmed this high-value transaction in the conversation.")
 });
 
 // -----------------------------------------------------------------------------
@@ -287,11 +289,14 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
         // --- Resolve source account ---
         let sourceAccountId = args.accountId;
         let sourceAccountType: string | undefined;
+        let needCreateAccount = false;
         if (!sourceAccountId && args.account) {
             const accSnap = await txn.get(accountsRef.where('name', '==', args.account).limit(1));
             if (!accSnap.empty) {
                 sourceAccountId = accSnap.docs[0].id;
                 sourceAccountType = (accSnap.docs[0].data() as AccountDoc).type;
+            } else {
+                needCreateAccount = true;
             }
         } else if (sourceAccountId) {
             const accDoc = await txn.get(accountsRef.doc(sourceAccountId));
@@ -339,13 +344,30 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
             resolvedCategoryId = newCatRef.id;
         }
 
+        // --- Auto-create account in users/{userId}/accounts if new ---
+        if (needCreateAccount && args.account) {
+            const newAccRef = accountsRef.doc();
+            sourceAccountId = newAccRef.id;
+            sourceAccountType = 'bank';
+            txn.set(newAccRef, {
+                userId,
+                name: args.account.trim(),
+                type: 'bank',
+                balance: 0,
+                color: '#3B82F6',
+                createdAt: Timestamp.now()
+            });
+            payload.accountId = sourceAccountId;
+        }
+
         // --- Create transaction document ---
         payload.category = resolvedCategoryName;
         if (resolvedCategoryId) {
             payload.categoryId = resolvedCategoryId;
         }
 
-        const newDocRef = adminDb.collection('transactions').doc();
+        const transactionsRef = adminDb.collection('users').doc(userId).collection('transactions');
+        const newDocRef = transactionsRef.doc();
         txn.set(newDocRef, payload);
 
         // --- Update source account balance ---

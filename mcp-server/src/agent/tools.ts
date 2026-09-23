@@ -64,15 +64,19 @@ export function createCopilotTools(userId: string): FunctionTool[] {
         execute: async (args: any, toolContext?: Context) => {
             const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
 
-            // Track high value transactions in state for audit / confirmation
-            if (args.amount >= 5000 && toolContext?.state) {
-                toolContext.state.set('pending_high_value_transaction', {
-                    amount: args.amount,
-                    accountId: args.accountId,
-                    categoryId: args.categoryId,
-                    description: args.description,
-                    date: args.date
-                });
+            // Track high value transactions in state for audit / confirmation only if not yet confirmed
+            if (toolContext?.state) {
+                if (args.confirmed) {
+                    toolContext.state.set('pending_high_value_transaction', undefined);
+                } else if (args.amount >= 5000) {
+                    toolContext.state.set('pending_high_value_transaction', {
+                        amount: args.amount,
+                        accountId: args.accountId,
+                        categoryId: args.categoryId,
+                        description: args.description,
+                        date: args.date
+                    });
+                }
             }
 
             const result = await handleAddTransaction(effectiveUserId, args);
