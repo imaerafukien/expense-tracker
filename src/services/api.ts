@@ -1,7 +1,11 @@
 import type { User } from 'firebase/auth';
 import type { ReceiptBreakdown } from '../types/receipt';
 
-export const API_BASE_URL = import.meta.env.VITE_MCP_SERVER_URL || 'http://localhost:8080';
+export const API_BASE_URL = 
+    import.meta.env.VITE_MCP_SERVER_URL || 
+    (import.meta.env.PROD 
+        ? 'https://expense-tracker-mcp-763402240771.us-central1.run.app' 
+        : 'http://localhost:8080');
 
 // -----------------------------------------------------------------------------
 // 1. TIMEOUT DEFAULTS
