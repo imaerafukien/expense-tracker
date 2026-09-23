@@ -42,7 +42,7 @@ export function createPolicyAuditNode(policy: PolicyConfig): FunctionNode<AuditI
             let auditStatus: 'PASSED' | 'FLAGGED' = 'PASSED';
             let pendingConfirmation = false;
 
-            if (pendingHighValue) {
+            if (pendingHighValue && !pendingHighValue.confirmed) {
                 const amount = Number(pendingHighValue.amount || 0);
                 if (amount >= policy.hitlThresholds.unconfirmedAmountCapPhp) {
                     reply = `${reply}\n\n⚠️ **High-Value Transaction Notice**: This transaction is ₱${amount.toLocaleString()} (≥ ₱${policy.hitlThresholds.unconfirmedAmountCapPhp.toLocaleString()}). Please confirm before proceeding.`;

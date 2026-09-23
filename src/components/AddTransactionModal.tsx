@@ -109,7 +109,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
             };
 
             if (transactionToEdit && transactionToEdit.id) {
-                await updateTransaction(transactionToEdit.id, txPayload);
+                await updateTransaction(user.uid, transactionToEdit.id, txPayload);
                 console.log('Transaction updated successfully!');
             } else {
                 await addTransaction(txPayload as Transaction);

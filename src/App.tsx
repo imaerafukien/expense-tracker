@@ -27,8 +27,30 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function App() {
+  const isStaging = import.meta.env.VITE_APP_ENV === 'staging';
+
   return (
     <Router>
+      {isStaging && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          zIndex: 99999,
+          backgroundColor: '#ff9800',
+          color: '#1a1a1a',
+          fontSize: '11px',
+          fontWeight: 700,
+          textAlign: 'center',
+          padding: '2px 0',
+          letterSpacing: '0.05em',
+          pointerEvents: 'none',
+          boxShadow: '0 1px 4px rgba(0,0,0,0.2)'
+        }}>
+          🧪 STAGING ENVIRONMENT &bull; Isolated Database (staging-db)
+        </div>
+      )}
       <ErrorBoundary>
         <Suspense fallback={<div className="loading-screen">Loading application...</div>}>
           <Routes>

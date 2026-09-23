@@ -35,6 +35,24 @@ export async function authenticateToken(
         const decodedToken = await adminAuth.verifyIdToken(token);
         req.userId = decodedToken.uid;
         req.userEmail = decodedToken.email;
+
+        // In staging environment, restrict backend access to authorized developer email(s)
+        if (process.env.APP_ENV === 'staging' && process.env.STAGING_ALLOWED_EMAIL) {
+            const allowed = process.env.STAGING_ALLOWED_EMAIL.split(',').map(e => e.trim().toLowerCase());
+            const userEmail = (decodedToken.email || '').toLowerCase();
+            if (!userEmail || !allowed.includes(userEmail)) {
+                console.warn(`[Staging Security] Blocked unauthorized email "${userEmail}" on staging MCP backend.`);
+                res.status(403).json({
+                    jsonrpc: '2.0',
+                    error: {
+                        code: -32003,
+                        message: `Access denied. Staging environment is restricted to authorized tester(s).`
+                    }
+                });
+                return;
+            }
+        }
+
         next();
     } catch (error) {
         console.error('Firebase Auth verification failed:', error);

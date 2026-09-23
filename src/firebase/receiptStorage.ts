@@ -54,8 +54,7 @@ export async function checkReceiptStorageQuota(
     
     // Count transactions that currently hold an active receipt image
     const q = query(
-        collection(db, 'transactions'),
-        where('userId', '==', userId),
+        collection(db, 'users', userId, 'transactions'),
         where('receiptUrl', '!=', null)
     );
     
@@ -81,8 +80,7 @@ export async function purgeOldestReceiptPhotos(
 ): Promise<PurgeResult> {
     // 1. Find the oldest transactions with active receipt images
     const q = query(
-        collection(db, 'transactions'),
-        where('userId', '==', userId),
+        collection(db, 'users', userId, 'transactions'),
         where('receiptUrl', '!=', null),
         orderBy('date', 'asc'),
         limit(countToPurge)
@@ -105,7 +103,7 @@ export async function purgeOldestReceiptPhotos(
         });
 
         // 2. Mark in Firestore: clear receiptUrl, preserve transaction
-        batch.update(doc(db, 'transactions', docSnap.id), {
+        batch.update(doc(db, 'users', userId, 'transactions', docSnap.id), {
             receiptUrl: null,
             receiptPurged: true,
             receiptPurgedAt: Timestamp.now()

@@ -15,7 +15,8 @@ const firebaseConfig = {
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app);
+const firestoreDatabaseId = import.meta.env.VITE_FIRESTORE_DATABASE_ID || '(default)';
+export const db = getFirestore(app, firestoreDatabaseId);
 export const storage = getStorage(app);
 storage.maxUploadRetryTime = 25000; // 25s timeout instead of Firebase default 10 minutes
 storage.maxOperationRetryTime = 25000;

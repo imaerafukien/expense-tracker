@@ -264,7 +264,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 } else {
                     uploadReceiptPhoto(user.uid, transactionId, selectedFile)
                         .then(({ downloadUrl, storagePath }) => {
-                            updateTransaction(transactionId, { receiptUrl: downloadUrl, storagePath });
+                            updateTransaction(user.uid, transactionId, { receiptUrl: downloadUrl, storagePath });
                         })
                         .catch(err => console.warn('Background receipt photo upload skipped or failed:', err));
                 }

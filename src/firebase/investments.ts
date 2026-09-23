@@ -221,7 +221,7 @@ export const recordInvestmentLog = async (
                     const delta = calculateAccountBalanceDelta(accountType, 'expense', log.amount, false);
                     txn.update(accRef, { balance: increment(delta) });
 
-                    const txDocRef = doc(collection(db, 'transactions'));
+                    const txDocRef = doc(collection(db, 'users', userId, 'transactions'));
                     const txPayload = cleanFirestoreData({
                         userId,
                         type: 'expense',
@@ -239,7 +239,7 @@ export const recordInvestmentLog = async (
                     const delta = calculateAccountBalanceDelta(accountType, 'income', log.amount, false);
                     txn.update(accRef, { balance: increment(delta) });
 
-                    const txDocRef = doc(collection(db, 'transactions'));
+                    const txDocRef = doc(collection(db, 'users', userId, 'transactions'));
                     const txPayload = cleanFirestoreData({
                         userId,
                         type: 'income',
@@ -257,7 +257,7 @@ export const recordInvestmentLog = async (
                     const delta = calculateAccountBalanceDelta(accountType, 'income', log.amount, false);
                     txn.update(accRef, { balance: increment(delta) });
 
-                    const txDocRef = doc(collection(db, 'transactions'));
+                    const txDocRef = doc(collection(db, 'users', userId, 'transactions'));
                     const txPayload = cleanFirestoreData({
                         userId,
                         type: 'income',

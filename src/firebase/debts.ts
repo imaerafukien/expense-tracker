@@ -151,7 +151,7 @@ export const recordDebtPayment = async (
                 const delta = calculateAccountBalanceDelta(accountType, txType, params.amount, false);
                 txn.update(accRef, { balance: increment(delta) });
 
-                const txDocRef = doc(collection(db, 'transactions'));
+                const txDocRef = doc(collection(db, 'users', userId, 'transactions'));
                 const payload = cleanFirestoreData({
                     userId,
                     type: txType,

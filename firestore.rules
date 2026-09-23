@@ -1,42 +1,53 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Database access policy:
+    // - Production (default) allows all authenticated users according to their userId.
+    // - Staging (staging-db) is strictly locked down to the developer's personal email.
+    function isAllowedDatabaseAccess() {
+      return database == '(default)' || (
+        request.auth != null && 
+        request.auth.token.email != null && 
+        request.auth.token.email.lower() == 'marvenp.manzano@gmail.com'
+      );
+    }
+
     // User profile and subcollections (accounts, categories, contacts, debt_records, debt_payments, investments, etc.)
     match /users/{userId} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      allow create: if request.auth != null && request.auth.uid == userId;
+      allow read: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId;
+      allow create: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId;
       // Prevent client self-granting of pro plans or entitlements in DevTools
-      allow update: if request.auth != null && request.auth.uid == userId
+      allow update: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['plan', 'tier', 'entitlements']));
 
       // Subscriptions and entitlements are strictly server/admin managed
       match /subscription/{document=**} {
-        allow read: if request.auth != null && request.auth.uid == userId;
+        allow read: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId;
         allow write: if false;
       }
 
       // Disallow client writes to server-managed AI usage tracking
       match /usage_summary/{document=**} {
-        allow read: if request.auth != null && request.auth.uid == userId;
+        allow read: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId;
         allow write: if false;
       }
 
       match /usage_logs/{document=**} {
-        allow read: if request.auth != null && request.auth.uid == userId;
+        allow read: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId;
         allow write: if false;
       }
 
       // Allow read and write to all user business subcollections (accounts, categories, contacts, etc.)
       match /{subcollection}/{docId} {
-        allow read: if request.auth != null && request.auth.uid == userId;
-        allow write: if request.auth != null && request.auth.uid == userId
+        allow read: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId;
+        allow write: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId
           && subcollection != 'subscription'
           && subcollection != 'usage_summary'
           && subcollection != 'usage_logs';
 
         match /{nested=**} {
-          allow read: if request.auth != null && request.auth.uid == userId;
-          allow write: if request.auth != null && request.auth.uid == userId
+          allow read: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId;
+          allow write: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId
             && subcollection != 'subscription'
             && subcollection != 'usage_summary'
             && subcollection != 'usage_logs';
@@ -46,9 +57,9 @@ service cloud.firestore {
 
     // Transactions collection
     match /transactions/{transactionId} {
-      allow read, delete: if request.auth != null && request.auth.uid == resource.data.userId;
-      allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
-      allow update: if request.auth != null 
+      allow read, delete: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == resource.data.userId;
+      allow create: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == request.resource.data.userId;
+      allow update: if isAllowedDatabaseAccess() && request.auth != null 
         && request.auth.uid == resource.data.userId 
         && request.resource.data.userId == resource.data.userId;
     }

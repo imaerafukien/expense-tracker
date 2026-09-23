@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { ArrowUpRight, ArrowDownRight, ArrowRightLeft, MoreHorizontal, Edit2, Trash2 } from 'lucide-react';
 import { format } from 'date-fns';
+import { useAuth } from '../context/AuthContext';
 import { deleteTransaction } from '../firebase/db';
 import type { Transaction } from '../firebase/db';
 import { formatCurrency } from '../utils/formatters';
@@ -13,6 +14,7 @@ interface RecentTransactionsProps {
 }
 
 export default function RecentTransactions({ transactions, onEditTransaction, onViewAll }: RecentTransactionsProps) {
+    const { user } = useAuth();
     const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const menuRef = useRef<HTMLDivElement | null>(null);
@@ -31,10 +33,11 @@ export default function RecentTransactions({ transactions, onEditTransaction, on
 
     const handleDelete = async (txId: string) => {
         if (!window.confirm('Are you sure you want to delete this transaction?')) return;
+        if (!user) return;
 
         setDeletingId(txId);
         try {
-            await deleteTransaction(txId);
+            await deleteTransaction(user.uid, txId);
             setActiveMenuId(null);
         } catch (error) {
             console.error('Error deleting transaction:', error);

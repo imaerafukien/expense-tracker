@@ -46,4 +46,5 @@ if (getApps().length === 0) {
 }
 
 export const adminAuth = getAuth();
-export const adminDb = getFirestore();
+const firestoreDbId = process.env.FIRESTORE_DATABASE_ID || '(default)';
+export const adminDb = getFirestore(firestoreDbId);
