@@ -17,7 +17,7 @@ if (import.meta.env.PROD && API_BASE_URL.includes('localhost')) {
 // 1. TIMEOUT DEFAULTS
 // -----------------------------------------------------------------------------
 export const DEFAULT_TIMEOUT_MS = 30_000;      // 30 seconds for standard requests
-export const RECEIPT_TIMEOUT_MS = 60_000;      // 60 seconds for Gemini OCR on dense multi-item receipts
+export const RECEIPT_TIMEOUT_MS = 120_000;     // 120 seconds (2 mins) for Gemini OCR on dense receipts & cold starts
 export const CHAT_TIMEOUT_MS = 45_000;         // 45 seconds for agentic LLM reasoning
 
 // -----------------------------------------------------------------------------

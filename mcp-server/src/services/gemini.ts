@@ -133,7 +133,10 @@ Generate unique item IDs like item-1, item-2, etc.`;
         config: {
             responseMimeType: 'application/json',
             responseSchema: ReceiptBreakdownSchema,
-            temperature: 0.1
+            temperature: 0.1,
+            thinkingConfig: {
+                thinkingBudget: 0
+            }
         }
     });
 
