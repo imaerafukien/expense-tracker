@@ -26,6 +26,7 @@ interface EvalCase {
     expected_tool: string | null;
     must_call_tool: boolean;
     forbidden_tools: string[];
+    required_keywords?: string[];
 }
 
 interface EvalSet {
@@ -139,6 +140,17 @@ async function runEvaluationSuite() {
             if (passed && !reply.trim()) {
                 passed = false;
                 failureReason = 'Agent returned an empty response string.';
+            }
+
+            // 4. Verify Required Keywords (if specified)
+            if (passed && testCase.required_keywords && testCase.required_keywords.length > 0) {
+                for (const keyword of testCase.required_keywords) {
+                    if (!reply.toLowerCase().includes(keyword.toLowerCase())) {
+                        passed = false;
+                        failureReason = `Response missing expected keyword '${keyword}'. Reply preview: "${reply.slice(0, 100)}"`;
+                        break;
+                    }
+                }
             }
 
         } catch (err: unknown) {

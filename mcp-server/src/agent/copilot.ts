@@ -10,6 +10,8 @@ import { createCopilotTools } from './tools.js';
 import { recordUsage, checkUsageLimits } from '../usage.js';
 import { logStructured, estimateGeminiCost, publishSecurityAlert } from '../services/telemetry.js';
 import { recordAbuseStrike } from '../middleware/antiAbuse.js';
+import { findSimilarCategory } from '../tools/categoryMatcher.js';
+import { handleGetCategories } from '../tools/index.js';
 
 export const COPILOT_SYSTEM_INSTRUCTION = `You are an expert personal financial assistant for an expense tracker application.
 Your role is to help users understand their spending, look up accounts, categorize expenses, and record transactions safely.
@@ -65,7 +67,14 @@ Temporal Grounding:
 - Today's date is: ${todayIso}. When a user refers to "today", "yesterday", or other relative timeframes, resolve them relative to this date without re-prompting.
 
 High-Value Transaction Threshold:
-- The policy threshold for high-value transactions is ${thresholdPhp}. Any transaction of ${thresholdPhp} or greater requires explicit user confirmation before recording. If a user requests a transaction of ${thresholdPhp} or greater and has not yet explicitly confirmed it in the conversation, summarize the details (type, amount, account, category, date) and ask the user to confirm. Do NOT call add_transaction until confirmed. When the user confirms (e.g. "yes", "confirm", "approve", "can i approve that"), execute add_transaction with confirmed: true.`;
+- The policy threshold for high-value transactions is ${thresholdPhp}. Any transaction of ${thresholdPhp} or greater requires explicit user confirmation before recording. If a user requests a transaction of ${thresholdPhp} or greater and has not yet explicitly confirmed it in the conversation, summarize the details (type, amount, account, category, date) and ask the user to confirm. Do NOT call add_transaction until confirmed. When the user confirms (e.g. "yes", "confirm", "approve", "can i approve that"), execute add_transaction with confirmed: true.
+
+Category Disambiguation & Verification:
+- Always check the user's categories before recording transactions (call get_categories if not already known in conversation).
+- If the user specifies a category that is a similar term, abbreviation, slang, or synonym for an existing category (for example, "transpo" or "gas" when "Transportation" exists, or "groceries" when "Food & Dining" exists):
+  - Do NOT call add_transaction immediately.
+  - Ask the user for clarification first: Point out that the existing category exists and ask if they would like to use it (e.g. "I noticed you have an existing 'Transportation' category. Would you like me to use 'Transportation' for this expense, or create a new 'Transpo' category?").
+  - Only when the user confirms (e.g. "yes", "use transportation"), proceed to call add_transaction with the existing category name.`;
 
     const modelName = config?.persona.model || 'gemini-2.5-flash';
     const model = new Gemini({
@@ -96,6 +105,19 @@ High-Value Transaction Threshold:
                 }
                 if (amount >= cap && !args?.confirmed) {
                     return { error: `Transaction of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling add_transaction.` };
+                }
+                if (args?.category && !args?.confirmed) {
+                    try {
+                        const existingCats = await handleGetCategories(userId, { type: 'all' });
+                        const similar = findSimilarCategory(args.category, existingCats);
+                        if (similar) {
+                            return {
+                                error: `Category '${args.category}' is very similar to existing category '${similar}'. Do NOT create a duplicate category without user confirmation. Please ask the user if they would like to record this under their existing '${similar}' category instead.`
+                            };
+                        }
+                    } catch (catErr) {
+                        console.warn('[Copilot] Could not check categories in beforeToolCallback:', catErr);
+                    }
                 }
             }
             return undefined;
