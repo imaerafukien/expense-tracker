@@ -1,11 +1,17 @@
 import type { User } from 'firebase/auth';
 import type { ReceiptBreakdown } from '../types/receipt';
 
-export const API_BASE_URL = 
-    import.meta.env.VITE_MCP_SERVER_URL || 
-    (import.meta.env.PROD 
-        ? 'https://expense-tracker-mcp-763402240771.us-central1.run.app' 
-        : 'http://localhost:8080');
+// Relative reverse-proxy URL by default:
+// In development: Vite proxies /api/* -> http://localhost:8080/api/*
+// In production/staging: Firebase Hosting rewrites /api/** -> Cloud Run
+export const API_BASE_URL = import.meta.env.VITE_MCP_SERVER_URL || '';
+
+// Fail-fast assertion: Prevent production builds from ever accidentally targeting localhost
+if (import.meta.env.PROD && API_BASE_URL.includes('localhost')) {
+    throw new Error(
+        `[FATAL] Production build cannot target localhost: "${API_BASE_URL}". Remove VITE_MCP_SERVER_URL to use relative reverse-proxy routing.`
+    );
+}
 
 // -----------------------------------------------------------------------------
 // 1. TIMEOUT DEFAULTS
@@ -312,7 +318,7 @@ export const api = {
         optionsOrUser?: RequestOptions | User | null
     ): Promise<UsageResponse> {
         const options = normalizeOptions(optionsOrUser);
-        return request<UsageResponse>('/usage', {
+        return request<UsageResponse>('/api/usage', {
             method: 'GET',
             ...options,
         });

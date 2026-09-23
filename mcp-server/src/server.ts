@@ -33,7 +33,7 @@ app.use(express.json({ limit: '25mb' }));
 // -----------------------------------------------------------------------------
 // 1. HEALTH CHECK ENDPOINT (For Cloud Run Liveness & Readiness Probes)
 // -----------------------------------------------------------------------------
-app.get('/health', (_req, res) => {
+app.get(['/health', '/api/health'], (_req, res) => {
     res.status(200).json({ status: 'ok', service: 'expense-tracker-mcp', timestamp: new Date().toISOString() });
 });
 
@@ -202,7 +202,7 @@ app.post('/messages', async (req, res) => {
 // -----------------------------------------------------------------------------
 // 4. DIRECT HTTP TOOL EXECUTION ENDPOINT (Alternative REST / JSON-RPC calling)
 // -----------------------------------------------------------------------------
-app.post('/tools/:toolName', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+app.post(['/tools/:toolName', '/api/tools/:toolName'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     const { toolName } = req.params;
 
@@ -243,7 +243,7 @@ app.post('/tools/:toolName', authenticateToken, async (req: AuthenticatedRequest
 // -----------------------------------------------------------------------------
 // 5. USAGE SUMMARY REST ENDPOINT (For Settings UI)
 // -----------------------------------------------------------------------------
-app.get('/usage', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+app.get(['/usage', '/api/usage'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     try {
         const summary = await getUserUsageSummary(userId);
