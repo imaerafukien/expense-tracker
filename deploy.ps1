@@ -115,8 +115,8 @@ Set-Content -Path ".env.local" -Value $envContent -Encoding Ascii
 
 npm run build
 
-Write-Host "`n[4/5] Deploying Firestore Security Rules, Indexes, and Storage Rules..." -ForegroundColor Cyan
-npx -y firebase-tools@latest deploy --only firestore:rules,firestore:indexes,storage --project $ProjectID
+Write-Host "`n[4/5] Deploying Firestore Security Rules and Indexes..." -ForegroundColor Cyan
+npx -y firebase-tools@latest deploy --only firestore:rules,firestore:indexes --project $ProjectID
 
 Write-Host "`n[5/5] Deploying to Firebase Hosting ($HostingTarget)..." -ForegroundColor Cyan
 if ($Environment -eq "staging") {
