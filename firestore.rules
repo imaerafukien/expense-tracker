@@ -15,8 +15,9 @@ service cloud.firestore {
     // User profile and subcollections (accounts, categories, contacts, debt_records, debt_payments, investments, etc.)
     match /users/{userId} {
       allow read: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId;
-      allow create: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId;
-      // Prevent client self-granting of pro plans or entitlements in DevTools
+      // Prevent client self-granting of pro plans or entitlements in DevTools on both create and update
+      allow create: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId
+        && (!request.resource.data.keys().hasAny(['plan', 'tier', 'entitlements']));
       allow update: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == userId
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['plan', 'tier', 'entitlements']));
 
@@ -55,13 +56,9 @@ service cloud.firestore {
       }
     }
 
-    // Transactions collection
+    // Legacy Transactions collection (deprecated; active data lives in /users/{userId}/transactions)
     match /transactions/{transactionId} {
-      allow read, delete: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == resource.data.userId;
-      allow create: if isAllowedDatabaseAccess() && request.auth != null && request.auth.uid == request.resource.data.userId;
-      allow update: if isAllowedDatabaseAccess() && request.auth != null 
-        && request.auth.uid == resource.data.userId 
-        && request.resource.data.userId == resource.data.userId;
+      allow read, write: if false;
     }
   }
 }

@@ -33,8 +33,37 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 8080;
 
-app.use(cors({ origin: '*' }));
-app.use(express.json({ limit: '25mb' }));
+const ALLOWED_ORIGINS = [
+    'https://meowie-accounts-b85ee.web.app',
+    'https://meowie-accounts-b85ee.firebaseapp.com'
+];
+
+app.use(cors({
+    origin: (origin, callback) => {
+        // Allow requests with no origin (e.g. mobile apps, curl, server-to-server, Cloud Run health probes)
+        if (!origin) return callback(null, true);
+
+        // Allow localhost and local IP in development
+        if (process.env.NODE_ENV !== 'production' || origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
+            return callback(null, true);
+        }
+
+        // Allow verified production domains
+        if (ALLOWED_ORIGINS.includes(origin)) {
+            return callback(null, true);
+        }
+
+        // Allow Firebase Hosting preview/staging channels (e.g. https://meowie-accounts-b85ee--staging-xxx.web.app)
+        if (/^https:\/\/meowie-accounts-b85ee(--[a-zA-Z0-9_-]+)?\.(web\.app|firebaseapp\.com)$/.test(origin)) {
+            return callback(null, true);
+        }
+
+        return callback(null, false);
+    },
+    credentials: true
+}));
+
+app.use(express.json({ limit: '10mb' }));
 
 // -----------------------------------------------------------------------------
 // 1. HEALTH CHECK ENDPOINT (For Cloud Run Liveness & Readiness Probes)

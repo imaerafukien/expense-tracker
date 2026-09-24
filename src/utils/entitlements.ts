@@ -33,7 +33,7 @@ export const TIER_ENTITLEMENTS: Record<SubscriptionTier, UserEntitlements> = {
         maxWeeklyScans: 250,
         maxWeeklyCopilotCalls: 1000,
         canAutoPurge: false, // Pro users don't need to auto-purge
-        maxFileSizeBytes: 5 * 1024 * 1024 // 5MB
+        maxFileSizeBytes: 2.5 * 1024 * 1024 // 2.5MB (aligned with Cloud Storage rules)
     }
 };
 
