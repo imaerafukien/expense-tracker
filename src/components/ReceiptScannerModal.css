@@ -82,6 +82,32 @@
     background: rgba(59, 130, 246, 0.05);
 }
 
+.receipt-dropzone.drag-active {
+    border-color: var(--accent-primary);
+    background: rgba(99, 102, 241, 0.12);
+    transform: scale(1.01);
+    box-shadow: 0 0 20px rgba(99, 102, 241, 0.25);
+}
+
+.receipt-item-category-select {
+    font-size: 0.75rem;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.4);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: var(--text-secondary);
+    cursor: pointer;
+    margin-left: 6px;
+    max-width: 140px;
+}
+
+.receipt-item-category-select:hover,
+.receipt-item-category-select:focus {
+    border-color: var(--accent-primary);
+    color: var(--text-primary);
+}
+
+
 .receipt-preview-thumbnail {
     max-height: 180px;
     border-radius: 0.5rem;

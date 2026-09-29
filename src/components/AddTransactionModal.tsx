@@ -207,11 +207,20 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                     className={fieldErrors.account ? 'input-has-error' : ''}
                                 >
                                     <option value="" disabled>Select source account</option>
-                                    {accountsList.map(acc => (
-                                        <option key={acc.id || acc.name} value={acc.name}>
-                                            {acc.name}
-                                        </option>
-                                    ))}
+                                    <optgroup label="🏦 Liquid Assets (Banks, Wallets, Cash)">
+                                        {accountsList.filter(a => a.type !== 'credit').map(acc => (
+                                            <option key={acc.id || acc.name} value={acc.name}>
+                                                {acc.name}
+                                            </option>
+                                        ))}
+                                    </optgroup>
+                                    <optgroup label="💳 Liabilities (Credit Cards)">
+                                        {accountsList.filter(a => a.type === 'credit').map(acc => (
+                                            <option key={acc.id || acc.name} value={acc.name}>
+                                                {acc.name}
+                                            </option>
+                                        ))}
+                                    </optgroup>
                                 </select>
                                 {fieldErrors.account && <span className="field-error-text">{fieldErrors.account}</span>}
                             </div>
@@ -226,11 +235,20 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                     className={fieldErrors.toAccount ? 'input-has-error' : ''}
                                 >
                                     <option value="" disabled>Select destination account</option>
-                                    {accountsList.map(acc => (
-                                        <option key={acc.id || acc.name} value={acc.name} disabled={acc.name === account}>
-                                            {acc.name} {acc.name === account ? '(Source)' : ''}
-                                        </option>
-                                    ))}
+                                    <optgroup label="🏦 Liquid Assets (Banks, Wallets, Cash)">
+                                        {accountsList.filter(a => a.type !== 'credit').map(acc => (
+                                            <option key={acc.id || acc.name} value={acc.name} disabled={acc.name === account}>
+                                                {acc.name} {acc.name === account ? '(Source)' : ''}
+                                            </option>
+                                        ))}
+                                    </optgroup>
+                                    <optgroup label="💳 Liabilities (Pay Credit Card Bill)">
+                                        {accountsList.filter(a => a.type === 'credit').map(acc => (
+                                            <option key={acc.id || acc.name} value={acc.name} disabled={acc.name === account}>
+                                                {acc.name} (Credit Card Payment)
+                                            </option>
+                                        ))}
+                                    </optgroup>
                                 </select>
                                 {fieldErrors.toAccount && <span className="field-error-text">{fieldErrors.toAccount}</span>}
                             </div>
@@ -279,11 +297,22 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                 >
                                     <option value="" disabled>Select account</option>
                                     {accountsList.length > 0 ? (
-                                        accountsList.map(acc => (
-                                            <option key={acc.id || acc.name} value={acc.name}>
-                                                {acc.name}
-                                            </option>
-                                        ))
+                                        <>
+                                            <optgroup label="🏦 Liquid Assets (Banks, Wallets, Cash)">
+                                                {accountsList.filter(a => a.type !== 'credit').map(acc => (
+                                                    <option key={acc.id || acc.name} value={acc.name}>
+                                                        {acc.name}
+                                                    </option>
+                                                ))}
+                                            </optgroup>
+                                            <optgroup label="💳 Liabilities (Credit Cards)">
+                                                {accountsList.filter(a => a.type === 'credit').map(acc => (
+                                                    <option key={acc.id || acc.name} value={acc.name}>
+                                                        {acc.name}
+                                                    </option>
+                                                ))}
+                                            </optgroup>
+                                        </>
                                     ) : (
                                         <>
                                             <option value="Cash on Hand">Cash on Hand</option>

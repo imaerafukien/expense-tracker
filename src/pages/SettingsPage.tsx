@@ -329,71 +329,149 @@ export default function SettingsPage() {
                                 )}
                             </form>
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '250px', overflowY: 'auto' }}>
-                                {accounts.map(acc => (
-                                    <div key={acc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.9rem' }}>
-                                        {editingAccountId === acc.id ? (
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', width: '100%' }}>
-                                                <input
-                                                    type="text"
-                                                    value={editAccountName}
-                                                    onChange={(e) => setEditAccountName(e.target.value)}
-                                                    autoFocus
-                                                    style={{ padding: '0.25rem 0.5rem', fontSize: '0.85rem' }}
-                                                />
-                                                <button
-                                                    onClick={() => acc.id && handleSaveAccountEdit(acc.id)}
-                                                    style={{ color: 'var(--success)', padding: '0.25rem' }}
-                                                    title="Save"
-                                                >
-                                                    <Check size={16} />
-                                                </button>
-                                                <button
-                                                    onClick={() => setEditingAccountId(null)}
-                                                    style={{ color: 'var(--text-muted)', padding: '0.25rem' }}
-                                                    title="Cancel"
-                                                >
-                                                    <X size={16} />
-                                                </button>
-                                            </div>
-                                        ) : (
-                                            <>
-                                                <div>
-                                                    <span style={{ fontWeight: 500 }}>{acc.name}</span>
-                                                    {acc.type === 'credit' ? (
-                                                        <div style={{ fontSize: '0.75rem', color: '#f87171' }}>
-                                                            CREDIT CARD LIABILITY • {formatCurrency(acc.balance || 0)} Owed
-                                                            {acc.creditLimit ? ` • Limit: ${formatCurrency(acc.creditLimit, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}` : ''}
-                                                        </div>
-                                                    ) : (
-                                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                                            {acc.type.toUpperCase()} • {formatCurrency(acc.balance || 0)}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                                <div style={{ display: 'flex', gap: '0.25rem' }}>
-                                                    <button
-                                                        onClick={() => {
-                                                            setEditingAccountId(acc.id || null);
-                                                            setEditAccountName(acc.name);
-                                                        }}
-                                                        style={{ color: 'var(--text-muted)', padding: '4px' }}
-                                                        title="Edit name"
-                                                    >
-                                                        <Edit2 size={14} />
-                                                    </button>
-                                                    <button
-                                                        onClick={() => acc.id && handleDeleteAccount(acc.id)}
-                                                        style={{ color: 'var(--danger)', padding: '4px' }}
-                                                        title="Delete account"
-                                                    >
-                                                        <Trash2 size={14} />
-                                                    </button>
-                                                </div>
-                                            </>
-                                        )}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxHeight: '360px', overflowY: 'auto' }}>
+                                {/* Hierarchy Group 1: Liquid Assets */}
+                                <div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', paddingBottom: '0.25rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                                        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--success)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                                            🏦 Assets ({accounts.filter(a => a.type !== 'credit').length})
+                                        </span>
+                                        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--success)' }}>
+                                            Total: {formatCurrency(accounts.filter(a => a.type !== 'credit').reduce((sum, a) => sum + (a.balance || 0), 0))}
+                                        </span>
                                     </div>
-                                ))}
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                                        {accounts.filter(a => a.type !== 'credit').map(acc => (
+                                            <div key={acc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.9rem' }}>
+                                                {editingAccountId === acc.id ? (
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', width: '100%' }}>
+                                                        <input
+                                                            type="text"
+                                                            value={editAccountName}
+                                                            onChange={(e) => setEditAccountName(e.target.value)}
+                                                            autoFocus
+                                                            style={{ padding: '0.25rem 0.5rem', fontSize: '0.85rem' }}
+                                                        />
+                                                        <button
+                                                            onClick={() => acc.id && handleSaveAccountEdit(acc.id)}
+                                                            style={{ color: 'var(--success)', padding: '0.25rem' }}
+                                                            title="Save"
+                                                        >
+                                                            <Check size={16} />
+                                                        </button>
+                                                        <button
+                                                            onClick={() => setEditingAccountId(null)}
+                                                            style={{ color: 'var(--text-muted)', padding: '0.25rem' }}
+                                                            title="Cancel"
+                                                        >
+                                                            <X size={16} />
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <>
+                                                        <div>
+                                                            <span style={{ fontWeight: 500 }}>{acc.name}</span>
+                                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                                                {acc.type.toUpperCase()} • {formatCurrency(acc.balance || 0)}
+                                                            </div>
+                                                        </div>
+                                                        <div style={{ display: 'flex', gap: '0.25rem' }}>
+                                                            <button
+                                                                onClick={() => {
+                                                                    setEditingAccountId(acc.id || null);
+                                                                    setEditAccountName(acc.name);
+                                                                }}
+                                                                style={{ color: 'var(--text-muted)', padding: '4px' }}
+                                                                title="Edit name"
+                                                            >
+                                                                <Edit2 size={14} />
+                                                            </button>
+                                                            <button
+                                                                onClick={() => acc.id && handleDeleteAccount(acc.id)}
+                                                                style={{ color: 'var(--danger)', padding: '4px' }}
+                                                                title="Delete account"
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        </div>
+                                                    </>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                {/* Hierarchy Group 2: Liabilities */}
+                                <div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', paddingBottom: '0.25rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                                        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#f87171', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                                            💳 Liabilities ({accounts.filter(a => a.type === 'credit').length})
+                                        </span>
+                                        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#f87171' }}>
+                                            Total Debt: {formatCurrency(accounts.filter(a => a.type === 'credit').reduce((sum, a) => sum + Math.abs(a.balance || 0), 0))}
+                                        </span>
+                                    </div>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                                        {accounts.filter(a => a.type === 'credit').map(acc => (
+                                            <div key={acc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.9rem' }}>
+                                                {editingAccountId === acc.id ? (
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', width: '100%' }}>
+                                                        <input
+                                                            type="text"
+                                                            value={editAccountName}
+                                                            onChange={(e) => setEditAccountName(e.target.value)}
+                                                            autoFocus
+                                                            style={{ padding: '0.25rem 0.5rem', fontSize: '0.85rem' }}
+                                                        />
+                                                        <button
+                                                            onClick={() => acc.id && handleSaveAccountEdit(acc.id)}
+                                                            style={{ color: 'var(--success)', padding: '0.25rem' }}
+                                                            title="Save"
+                                                        >
+                                                            <Check size={16} />
+                                                        </button>
+                                                        <button
+                                                            onClick={() => setEditingAccountId(null)}
+                                                            style={{ color: 'var(--text-muted)', padding: '0.25rem' }}
+                                                            title="Cancel"
+                                                        >
+                                                            <X size={16} />
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <>
+                                                        <div>
+                                                            <span style={{ fontWeight: 500 }}>{acc.name}</span>
+                                                            <div style={{ fontSize: '0.75rem', color: '#f87171' }}>
+                                                                CREDIT CARD LIABILITY • {formatCurrency(acc.balance || 0)} Owed
+                                                                {acc.creditLimit ? ` • Limit: ${formatCurrency(acc.creditLimit, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}` : ''}
+                                                            </div>
+                                                        </div>
+                                                        <div style={{ display: 'flex', gap: '0.25rem' }}>
+                                                            <button
+                                                                onClick={() => {
+                                                                    setEditingAccountId(acc.id || null);
+                                                                    setEditAccountName(acc.name);
+                                                                }}
+                                                                style={{ color: 'var(--text-muted)', padding: '4px' }}
+                                                                title="Edit name"
+                                                            >
+                                                                <Edit2 size={14} />
+                                                            </button>
+                                                            <button
+                                                                onClick={() => acc.id && handleDeleteAccount(acc.id)}
+                                                                style={{ color: 'var(--danger)', padding: '4px' }}
+                                                                title="Delete account"
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        </div>
+                                                    </>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
                             </div>
                         </div>
 

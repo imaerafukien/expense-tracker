@@ -87,12 +87,16 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const [purgeSuccessMsg, setPurgeSuccessMsg] = useState<string | null>(null);
     const [showUpgradeModal, setShowUpgradeModal] = useState<boolean>(false);
 
-    // Bill-Splitting Hook: encapsulates selection state, proportional math, and debt allocation
+    const [isDragOver, setIsDragOver] = useState(false);
+
+    // Bill-Splitting Hook: encapsulates selection state, proportional math, debt allocation, and per-item categories
     const {
         itemSelection,
         itemAssignments,
+        itemCategories,
         toggleItem,
         setItemAssignedContact,
+        setItemCategory,
         resetBillSplitting,
         calculations,
         proratedSelectedItems,
@@ -116,9 +120,14 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         }
     }, [isOpen, user]);
 
-    const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
+    const processReceiptFile = async (file: File) => {
         if (!file) return;
+
+        // Verify supported receipt image types (supports PNG, JPG, WebP, HEIC)
+        if (!file.type.startsWith('image/') && !file.name.toLowerCase().match(/\.(jpe?g|png|webp|heic)$/)) {
+            setErrorMessage('Please upload a valid receipt image (JPG, PNG, WebP, or HEIC).');
+            return;
+        }
 
         setErrorMessage(null);
         setBreakdown(null);
@@ -145,9 +154,16 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 const base64Data = (event.target?.result as string) || '';
                 setPreviewUrl(base64Data);
                 setSelectedFile(file);
-                await analyzeReceipt(base64Data, file.type);
+                await analyzeReceipt(base64Data, file.type || 'image/jpeg');
             };
             reader.readAsDataURL(file);
+        }
+    };
+
+    const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (file) {
+            await processReceiptFile(file);
         }
     };
 
@@ -293,7 +309,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                             amountSettled: 0,
                             remainingAmount: proratedAmount,
                             status: 'pending',
-                            notes: `Receipt share at ${merchant || breakdown.merchant}: ${item.name}`,
+                            notes: `Receipt share at ${merchant || breakdown.merchant}: ${item.name} (${itemCategories[item.id] || item.suggestedCategory || selectedCategoryName})`,
                             createdAt: new Date()
                         });
                     }
@@ -436,20 +452,43 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                         </div>
                     )}
 
-                    {/* Dropzone */}
+                    {/* Dropzone with Drag & Drop */}
                     {!breakdown && !isAnalyzing && !compressionProgress && (
-                        <label className="receipt-dropzone">
+                        <label
+                            className={`receipt-dropzone ${isDragOver ? 'drag-active' : ''}`}
+                            onDragOver={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setIsDragOver(true);
+                            }}
+                            onDragLeave={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setIsDragOver(false);
+                            }}
+                            onDrop={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setIsDragOver(false);
+                                const file = e.dataTransfer.files?.[0];
+                                if (file) {
+                                    processReceiptFile(file);
+                                }
+                            }}
+                        >
                             <input
                                 type="file"
-                                accept="image/*"
+                                accept="image/*,.heic,.HEIC"
                                 onChange={handleFileChange}
                                 style={{ display: 'none' }}
                             />
-                            <UploadCloud size={48} color="var(--accent-primary)" />
+                            <UploadCloud size={48} color={isDragOver ? 'var(--accent-secondary)' : 'var(--accent-primary)'} />
                             <div>
-                                <h4 style={{ margin: 0, fontWeight: 600 }}>Upload Receipt Image</h4>
+                                <h4 style={{ margin: 0, fontWeight: 600 }}>
+                                    {isDragOver ? 'Drop receipt photo here!' : 'Upload or Drag & Drop Receipt'}
+                                </h4>
                                 <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                                    PNG, JPG, or HEIC. Photos are automatically optimized for high-speed OCR.
+                                    Drag & drop your receipt image here, or click to browse. PNG, JPG, or HEIC.
                                 </p>
                             </div>
                         </label>
@@ -530,9 +569,16 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                         value={selectedAccountId}
                                         onChange={(e) => setSelectedAccountId(e.target.value)}
                                     >
-                                        {accounts.map(a => (
-                                            <option key={a.id} value={a.id}>{a.name} ({a.type})</option>
-                                        ))}
+                                        <optgroup label="🏦 Liquid Assets (Banks, Wallets, Cash)">
+                                            {accounts.filter(a => a.type !== 'credit').map(a => (
+                                                <option key={a.id} value={a.id}>{a.name} ({a.type})</option>
+                                            ))}
+                                        </optgroup>
+                                        <optgroup label="💳 Liabilities (Credit Cards)">
+                                            {accounts.filter(a => a.type === 'credit').map(a => (
+                                                <option key={a.id} value={a.id}>{a.name}</option>
+                                            ))}
+                                        </optgroup>
                                     </select>
                                 </div>
                             </div>
@@ -581,8 +627,22 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                                         )}
                                                         <div>
                                                             <div className="receipt-item-name">{item.name}</div>
-                                                            <div className="receipt-item-details">
-                                                                {item.quantity} pc(s) × {formatCurrency(item.unitPrice)} • {item.suggestedCategory}
+                                                            <div className="receipt-item-details" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
+                                                                <span>{item.quantity} pc(s) × {formatCurrency(item.unitPrice)} •</span>
+                                                                <select
+                                                                    value={itemCategories[item.id] || item.suggestedCategory || selectedCategoryName}
+                                                                    onChange={(e) => {
+                                                                        e.stopPropagation();
+                                                                        setItemCategory(item.id, e.target.value);
+                                                                    }}
+                                                                    onClick={(e) => e.stopPropagation()}
+                                                                    className="receipt-item-category-select"
+                                                                    title="Assign category to this specific item"
+                                                                >
+                                                                    {categories.filter(c => c.type === 'expense').map(c => (
+                                                                        <option key={c.id} value={c.name}>{c.name}</option>
+                                                                    ))}
+                                                                </select>
                                                                 {calculations.hasAddons && (
                                                                     <span className="receipt-item-net-badge">
                                                                         {calculations.isVatInclusive ? 'VAT Incl.' : 'Pre-Tax'}
