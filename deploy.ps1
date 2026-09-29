@@ -110,10 +110,21 @@ VITE_FIRESTORE_DATABASE_ID=$DbId
 VITE_APP_ENV=$AppEnv
 "@
 
-Set-Content -Path ".env.production" -Value $envContent -Encoding Ascii
-Set-Content -Path ".env.local" -Value $envContent -Encoding Ascii
+$localEnvBackup = $null
+if (Test-Path ".env.local") {
+    $localEnvBackup = Get-Content ".env.local" -Raw
+}
 
-npm run build
+try {
+    Set-Content -Path ".env.production" -Value $envContent -Encoding Ascii
+    Set-Content -Path ".env.local" -Value $envContent -Encoding Ascii
+    npm run build
+} finally {
+    if ($null -ne $localEnvBackup) {
+        Set-Content -Path ".env.local" -Value $localEnvBackup -Encoding Ascii
+        Write-Host " Restored local development .env.local" -ForegroundColor DarkGray
+    }
+}
 
 Write-Host "`n[4/5] Deploying Firestore Security Rules and Indexes..." -ForegroundColor Cyan
 npx -y firebase-tools@latest deploy --only firestore:rules,firestore:indexes --project $ProjectID
