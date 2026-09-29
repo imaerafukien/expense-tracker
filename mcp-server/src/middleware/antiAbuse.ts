@@ -174,7 +174,7 @@ export function releaseInFlightTurn(userId: string): void {
 /**
  * Validates request payload sizes before sending to Gemini.
  */
-export function checkPayloadLimits(body: any): { allowed: boolean; error?: string } {
+export function checkPayloadLimits(body: Record<string, unknown> | null | undefined): { allowed: boolean; error?: string } {
     if (!body || typeof body !== 'object') {
         return { allowed: true };
     }
@@ -224,7 +224,7 @@ export function checkPayloadLimits(body: any): { allowed: boolean; error?: strin
  */
 export function checkRateLimits(
     userId: string,
-    clientIp?: string
+    _clientIp?: string
 ): { allowed: boolean; status?: number; error?: string; alertType?: 'ALERT_BOT_CONCURRENCY_BURST' | 'ALERT_RATE_LIMIT_EXCEEDED' } {
     const now = Date.now();
 

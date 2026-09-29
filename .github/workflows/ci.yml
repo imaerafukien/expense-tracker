@@ -1,0 +1,41 @@
+name: CI - Code Quality & Build Checks
+
+on:
+  push:
+    branches:
+      - main
+      - staging
+  pull_request:
+    branches:
+      - main
+      - staging
+
+jobs:
+  quality-check:
+    name: Lint, Type Check & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Frontend Dependencies
+        run: npm ci
+
+      - name: Install MCP Server Dependencies
+        run: npm --prefix mcp-server ci
+
+      - name: Run ESLint (Full Codebase)
+        run: npm run lint
+
+      - name: Run TypeScript Type Check (Frontend & MCP Server)
+        run: npm run typecheck
+
+      - name: Verify Frontend Production Build
+        run: npm run build

@@ -28,7 +28,7 @@ export function createCopilotAgent(
 ): LlmAgent {
     const cap = config?.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
     const baseTools = createCopilotTools(userId, cap);
-    const tools: any[] = [...baseTools];
+    const tools: NonNullable<ConstructorParameters<typeof LlmAgent>[0]['tools']> = [...baseTools];
     if (skillToolset) {
         tools.push(skillToolset);
     }
@@ -79,8 +79,8 @@ Category Disambiguation & Verification:
         generateContentConfig: {
             temperature,
             thinkingConfig: thinkingBudget ? { thinkingBudget } : undefined
-        } as any,
-        beforeToolCallback: async ({ tool, args }: any) => {
+        } as ConstructorParameters<typeof LlmAgent>[0]['generateContentConfig'],
+        beforeToolCallback: async ({ tool, args }: { tool: { name: string }; args?: Record<string, unknown> }) => {
             if (tool.name === 'add_transaction') {
                 const amount = Number(args?.amount);
                 if (amount <= 0) {

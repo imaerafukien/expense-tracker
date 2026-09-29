@@ -74,8 +74,9 @@ async function runEvaluationSuite() {
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             try {
                 return await runCopilotChat(testUserId, history, query);
-            } catch (err: any) {
-                const isRateLimit = err?.message?.includes('429') || err?.message?.includes('Resource exhausted');
+            } catch (err: unknown) {
+                const errMsg = err instanceof Error ? err.message : String(err);
+                const isRateLimit = errMsg.includes('429') || errMsg.includes('Resource exhausted');
                 if (isRateLimit && attempt < maxRetries) {
                     const waitMs = attempt * 2500;
                     console.log(`    ⏳ Rate limit encountered (429). Retrying in ${waitMs}ms (attempt ${attempt}/${maxRetries})...`);

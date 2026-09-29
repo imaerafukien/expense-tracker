@@ -205,11 +205,12 @@ function createMcpServerForUser(userId: string) {
                 default:
                     throw new Error(`Unknown tool name: ${name}`);
             }
-        } catch (error: any) {
+        } catch (error: unknown) {
             console.error(`Error executing tool ${name}:`, error);
+            const msg = error instanceof Error ? error.message : 'Unknown error';
             return {
                 isError: true,
-                content: [{ type: 'text', text: `Tool Error: ${error?.message || 'Unknown error'}` }]
+                content: [{ type: 'text', text: `Tool Error: ${msg}` }]
             };
         }
     });
@@ -295,8 +296,9 @@ app.post(['/tools/:toolName', '/api/tools/:toolName'], authenticateToken, async 
             default:
                 res.status(404).json({ error: `Tool '${toolName}' not found.` });
         }
-    } catch (error: any) {
-        res.status(400).json({ error: error?.message || 'Invalid tool arguments.' });
+    } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : 'Invalid tool arguments.';
+        res.status(400).json({ error: msg });
     }
 });
 
@@ -314,8 +316,9 @@ app.get(['/usage', '/api/usage'], authenticateToken, async (req: AuthenticatedRe
                 lastUpdated: summary.lastUpdated ? summary.lastUpdated.toDate().toISOString() : new Date().toISOString()
             }
         });
-    } catch (error: any) {
-        res.status(500).json({ error: error?.message || 'Failed to fetch usage summary' });
+    } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : 'Failed to fetch usage summary';
+        res.status(500).json({ error: msg });
     }
 });
 
@@ -352,9 +355,10 @@ app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware, async (re
             total: breakdown.total
         });
         res.json({ success: true, breakdown });
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error(`[RECEIPT] Error after ${Date.now() - start}ms:`, error);
-        res.status(500).json({ error: error?.message || 'Failed to parse receipt.' });
+        const msg = error instanceof Error ? error.message : 'Failed to parse receipt.';
+        res.status(500).json({ error: msg });
     }
 });
 
@@ -382,9 +386,10 @@ app.post('/api/chat', authenticateToken, antiAbuseMiddleware, async (req: Authen
         });
 
         res.json({ success: true, ...result });
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Error in agent chat:', error);
-        res.status(500).json({ error: error?.message || 'Failed to run chat co-pilot.' });
+        const msg = error instanceof Error ? error.message : 'Failed to run chat co-pilot.';
+        res.status(500).json({ error: msg });
     }
 });
 

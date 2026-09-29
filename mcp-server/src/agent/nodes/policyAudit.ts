@@ -13,27 +13,28 @@ export interface AuditOutput {
     confirmationDetails?: Record<string, unknown>;
 }
 
-export function createPolicyAuditNode(policy: PolicyConfig): FunctionNode<AuditInput, AuditOutput> {
-    return new FunctionNode<AuditInput, AuditOutput>(
+export function createPolicyAuditNode(policy: PolicyConfig): FunctionNode<AuditInput, string> {
+    return new FunctionNode<AuditInput, string>(
         'policy_audit',
-        async (ctx: NodeContext, input: any): Promise<any> => {
+        async (ctx: NodeContext, input: unknown): Promise<string> => {
             let reply = '';
+            const raw = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : null;
             if (typeof input === 'string') {
                 reply = input;
-            } else if (input?.content?.parts) {
-                reply = input.content.parts
-                    .filter((p: any) => typeof p?.text === 'string')
-                    .map((p: any) => p.text)
+            } else if (raw?.content && typeof raw.content === 'object' && Array.isArray((raw.content as { parts?: unknown[] }).parts)) {
+                reply = ((raw.content as { parts: unknown[] }).parts)
+                    .filter((p: unknown): p is { text: string } => typeof (p as { text?: unknown })?.text === 'string')
+                    .map(p => p.text)
                     .join(' ');
-            } else if (input?.parts) {
-                reply = input.parts
-                    .filter((p: any) => typeof p?.text === 'string')
-                    .map((p: any) => p.text)
+            } else if (Array.isArray(raw?.parts)) {
+                reply = (raw.parts as unknown[])
+                    .filter((p: unknown): p is { text: string } => typeof (p as { text?: unknown })?.text === 'string')
+                    .map(p => p.text)
                     .join(' ');
-            } else if (input?.reply) {
-                reply = input.reply;
-            } else if (input?.output) {
-                reply = typeof input.output === 'string' ? input.output : JSON.stringify(input.output);
+            } else if (typeof raw?.reply === 'string') {
+                reply = raw.reply;
+            } else if (raw?.output) {
+                reply = typeof raw.output === 'string' ? raw.output : JSON.stringify(raw.output);
             }
 
             // Check if a high-value transaction was logged in session state
