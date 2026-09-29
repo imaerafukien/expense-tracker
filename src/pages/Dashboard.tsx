@@ -9,6 +9,8 @@ import BalanceChart from '../components/BalanceChart';
 import RecentTransactions from '../components/RecentTransactions';
 import AddTransactionModal from '../components/AddTransactionModal';
 import ReceiptScannerModal from '../components/ReceiptScannerModal';
+import { ReceiptDropOverlay } from '../components/ReceiptDropOverlay';
+import { useReceiptDropZone } from '../hooks/useReceiptDropZone';
 import { Wallet, TrendingUp, TrendingDown, CreditCard, Plus, Sparkles } from 'lucide-react';
 import type { Transaction } from '../firebase/db';
 import { useFinancialData } from '../context/FinancialDataContext';
@@ -20,7 +22,17 @@ export default function Dashboard() {
     const navigate = useNavigate();
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+    const [droppedReceiptFile, setDroppedReceiptFile] = useState<File | null>(null);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+
+    // Page-level drag and drop: dropping a receipt image anywhere on Dashboard launches scanner immediately
+    const { isDragging: isPageDragging, dragProps } = useReceiptDropZone({
+        disabled: isAddModalOpen || isReceiptModalOpen,
+        onFileDropped: (file) => {
+            setDroppedReceiptFile(file);
+            setIsReceiptModalOpen(true);
+        }
+    });
 
 
     // Period filtered transactions
@@ -68,7 +80,7 @@ export default function Dashboard() {
     };
 
     return (
-        <div className="app-container">
+        <div className="app-container" {...dragProps}>
             <Sidebar />
             <div className="main-wrapper">
                 <Topbar />
@@ -141,6 +153,7 @@ export default function Dashboard() {
                     </div>
                 </main>
             </div>
+            <ReceiptDropOverlay isVisible={isPageDragging && !isReceiptModalOpen} />
             <AddTransactionModal
                 isOpen={isAddModalOpen}
                 onClose={handleCloseModal}
@@ -148,8 +161,15 @@ export default function Dashboard() {
             />
             <ReceiptScannerModal
                 isOpen={isReceiptModalOpen}
-                onClose={() => setIsReceiptModalOpen(false)}
-                onTransactionAdded={() => setIsReceiptModalOpen(false)}
+                onClose={() => {
+                    setIsReceiptModalOpen(false);
+                    setDroppedReceiptFile(null);
+                }}
+                onTransactionAdded={() => {
+                    setIsReceiptModalOpen(false);
+                    setDroppedReceiptFile(null);
+                }}
+                initialFile={droppedReceiptFile}
             />
         </div>
     );

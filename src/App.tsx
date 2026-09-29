@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { PeriodProvider } from './context/PeriodContext';
@@ -28,6 +28,24 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
 function App() {
   const isStaging = import.meta.env.VITE_APP_ENV === 'staging';
+
+  // Global Drag-and-Drop Safety Shield:
+  // By default, browsers (Chrome, Edge, Firefox) treat dropped files as a navigation event,
+  // opening the file in a new tab or navigating the current page away, which wipes unsaved state.
+  // Calling preventDefault on window dragover and drop ensures dropped files never navigate away.
+  useEffect(() => {
+    const preventWindowDrop = (e: DragEvent) => {
+      e.preventDefault();
+    };
+
+    window.addEventListener('dragover', preventWindowDrop);
+    window.addEventListener('drop', preventWindowDrop);
+
+    return () => {
+      window.removeEventListener('dragover', preventWindowDrop);
+      window.removeEventListener('drop', preventWindowDrop);
+    };
+  }, []);
 
   return (
     <Router>

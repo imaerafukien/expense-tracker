@@ -89,6 +89,11 @@
     box-shadow: 0 0 20px rgba(99, 102, 241, 0.25);
 }
 
+/* Prevent child elements (svg, h4, p) from intercepting drag events and triggering false dragleave */
+.receipt-dropzone * {
+    pointer-events: none;
+}
+
 .receipt-item-category-select {
     font-size: 0.75rem;
     padding: 2px 6px;

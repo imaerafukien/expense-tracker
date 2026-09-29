@@ -40,6 +40,7 @@ interface ReceiptScannerModalProps {
     isOpen: boolean;
     onClose: () => void;
     onTransactionAdded: () => void;
+    initialFile?: File | null;
 }
 
 /**
@@ -61,7 +62,7 @@ function parseReceiptDate(rawDate?: string | null): { dateStr: string; isEstimat
     return { dateStr: formatLocalDateToInput(), isEstimated: true };
 }
 
-export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdded }: ReceiptScannerModalProps) {
+export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdded, initialFile }: ReceiptScannerModalProps) {
     const { user } = useAuth();
 
     // Cached reference data
@@ -227,6 +228,14 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
             await processReceiptFile(file);
         }
     };
+
+    // Auto-process file when modal is opened via page-level drag-drop
+    useEffect(() => {
+        if (isOpen && initialFile) {
+            processReceiptFile(initialFile);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen, initialFile]);
 
     const analyzeReceipt = async (base64String: string, mimeType: string) => {
         setIsAnalyzing(true);
@@ -407,14 +416,46 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setCompressionProgress(null);
         setPurgeSuccessMsg(null);
         setIsDateEstimated(false);
+        setIsDragOver(false);
         onClose();
     };
 
     if (!isOpen) return null;
 
     return (
-        <div className="receipt-modal-backdrop" onClick={handleClose}>
-            <div className="receipt-modal-container" onClick={(e) => e.stopPropagation()}>
+        <div
+            className="receipt-modal-backdrop"
+            onClick={handleClose}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => e.preventDefault()}
+        >
+            <div
+                className="receipt-modal-container"
+                onClick={(e) => e.stopPropagation()}
+                onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!breakdown && !isAnalyzing && !compressionProgress) {
+                        setIsDragOver(true);
+                    }
+                }}
+                onDragLeave={(e) => {
+                    e.preventDefault();
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setIsDragOver(false);
+                    }
+                }}
+                onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsDragOver(false);
+                    if (!breakdown && !isAnalyzing && !compressionProgress) {
+                        const file = e.dataTransfer.files?.[0];
+                        if (file) {
+                            processReceiptFile(file);
+                        }
+                    }
+                }}
+            >
                 {/* Header */}
                 <div className="receipt-modal-header">
                     <h2>
@@ -525,6 +566,11 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                     {!breakdown && !isAnalyzing && !compressionProgress && (
                         <label
                             className={`receipt-dropzone ${isDragOver ? 'drag-active' : ''}`}
+                            onDragEnter={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setIsDragOver(true);
+                            }}
                             onDragOver={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -533,7 +579,9 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                             onDragLeave={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                setIsDragOver(false);
+                                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                                    setIsDragOver(false);
+                                }
                             }}
                             onDrop={(e) => {
                                 e.preventDefault();
