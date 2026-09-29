@@ -2,9 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
     addTransaction,
-    updateTransaction
+    updateTransaction,
+    addCategory
 } from '../firebase/db';
 import { useFinancialData } from '../context/FinancialDataContext';
+import { CategoryPicker } from './CategoryPicker';
 import { api, ApiError } from '../services/api';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { useBillSplitting } from '../hooks/useBillSplitting';
@@ -44,7 +46,7 @@ interface ReceiptScannerModalProps {
  * Validates a receipt date semantically to avoid calendar overflows (e.g. 2026-02-31).
  * Falls back to today's local date while flagging isEstimated for user visibility.
  */
-export function parseReceiptDate(rawDate?: string | null): { dateStr: string; isEstimated: boolean } {
+function parseReceiptDate(rawDate?: string | null): { dateStr: string; isEstimated: boolean } {
     if (rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
         const [y, m, d] = rawDate.split('-').map(Number);
         const parsed = new Date(Date.UTC(y, m - 1, d));
@@ -63,9 +65,16 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const { user } = useAuth();
 
     // Cached reference data
-    const { accounts, categories, contacts } = useFinancialData();
+    const { accounts, categories, contacts, refreshCategories } = useFinancialData();
     const [selectedAccountId, setSelectedAccountId] = useState<string>('');
     const [selectedCategoryName, setSelectedCategoryName] = useState<string>('Food & Dining');
+
+    // Bulk Category Suggestion State
+    const [bulkSuggestion, setBulkSuggestion] = useState<{
+        targetCategory: string;
+        itemIds: string[];
+        commonWord: string;
+    } | null>(null);
 
     // Upload & Analysis state
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -119,6 +128,58 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 .catch(err => console.warn('Could not check storage quota:', err));
         }
     }, [isOpen, user]);
+
+    const handleCreateCategory = async (newCategoryName: string): Promise<string | void> => {
+        if (!user) return;
+        try {
+            const id = await addCategory({
+                userId: user.uid,
+                name: newCategoryName,
+                type: 'expense'
+            });
+            if (refreshCategories) {
+                await refreshCategories();
+            }
+            return id;
+        } catch (err) {
+            console.error('Error creating category permanently:', err);
+        }
+    };
+
+    const handleItemCategoryChange = (itemId: string, itemName: string, newCategory: string) => {
+        setItemCategory(itemId, newCategory);
+
+        if (!breakdown?.items || breakdown.items.length <= 1) {
+            setBulkSuggestion(null);
+            return;
+        }
+
+        // Look for significant words with length >= 4 (ignoring common grocery filler words)
+        const stopWords = new Set(['with', 'pack', 'pcs', 'piece', 'small', 'medium', 'large', 'mini', 'plus', 'free', 'corp', 'food']);
+        const words = itemName
+            .replace(/[^a-zA-Z0-9\s]/g, '')
+            .split(/\s+/)
+            .filter(w => w.length >= 4 && !stopWords.has(w.toLowerCase()));
+
+        for (const word of words) {
+            const matchingItems = breakdown.items.filter(
+                other =>
+                    other.id !== itemId &&
+                    other.name.toLowerCase().includes(word.toLowerCase()) &&
+                    (itemCategories[other.id] || other.suggestedCategory || selectedCategoryName) !== newCategory
+            );
+
+            if (matchingItems.length > 0) {
+                setBulkSuggestion({
+                    targetCategory: newCategory,
+                    itemIds: matchingItems.map(m => m.id),
+                    commonWord: word
+                });
+                return;
+            }
+        }
+        setBulkSuggestion(null);
+    };
 
     const processReceiptFile = async (file: File) => {
         if (!file) return;
@@ -258,6 +319,14 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 noteText += ` [Personal: ${formatCurrency(calculations.payableTotal)}, A/R Friends: ${formatCurrency(totalAssignedDebt)}]`;
             }
 
+            const itemsWithCategoryIds = proratedSelectedItems.map(item => {
+                const matchedCat = categories.find(c => c.name.toLowerCase() === (item.category || '').toLowerCase());
+                return {
+                    ...item,
+                    categoryId: matchedCat?.id
+                };
+            });
+
             // 2. Save transaction to Firestore first (instant sub-second response)
             const transactionId = await addTransaction({
                 userId: user.uid,
@@ -269,7 +338,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 accountId: selectedAccountId || undefined,
                 date: date ? new Date(`${date}T12:00:00`) : new Date(),
                 note: noteText,
-                itemizedBreakdown: proratedSelectedItems
+                itemizedBreakdown: itemsWithCategoryIds
             });
 
             // 3. Asynchronously upload receipt photo in background if quota allows
@@ -610,6 +679,36 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                     </span>
                                 </div>
 
+                                {/* Smart Bulk Category Suggestion Banner */}
+                                {bulkSuggestion && (
+                                    <div className="receipt-bulk-suggestion-banner">
+                                        <span>
+                                            💡 Apply <strong>"{bulkSuggestion.targetCategory}"</strong> to {bulkSuggestion.itemIds.length} other item{bulkSuggestion.itemIds.length > 1 ? 's' : ''} containing <em>"{bulkSuggestion.commonWord}"</em>?
+                                        </span>
+                                        <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                                            <button
+                                                type="button"
+                                                className="btn-primary"
+                                                style={{ padding: '3px 8px', fontSize: '0.74rem' }}
+                                                onClick={() => {
+                                                    bulkSuggestion.itemIds.forEach(id => setItemCategory(id, bulkSuggestion.targetCategory));
+                                                    setBulkSuggestion(null);
+                                                }}
+                                            >
+                                                Apply
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn-secondary"
+                                                style={{ padding: '3px 8px', fontSize: '0.74rem' }}
+                                                onClick={() => setBulkSuggestion(null)}
+                                            >
+                                                Dismiss
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
                                 <div>
                                     {breakdown.items.map((item) => {
                                         const isSelected = itemSelection[item.id] !== false;
@@ -629,20 +728,15 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                                             <div className="receipt-item-name">{item.name}</div>
                                                             <div className="receipt-item-details" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
                                                                 <span>{item.quantity} pc(s) × {formatCurrency(item.unitPrice)} •</span>
-                                                                <select
-                                                                    value={itemCategories[item.id] || item.suggestedCategory || selectedCategoryName}
-                                                                    onChange={(e) => {
-                                                                        e.stopPropagation();
-                                                                        setItemCategory(item.id, e.target.value);
+                                                                <CategoryPicker
+                                                                    currentCategory={itemCategories[item.id] || item.suggestedCategory || selectedCategoryName}
+                                                                    categories={categories}
+                                                                    onSelectCategory={(catName) => {
+                                                                        handleItemCategoryChange(item.id, item.name, catName);
                                                                     }}
-                                                                    onClick={(e) => e.stopPropagation()}
-                                                                    className="receipt-item-category-select"
-                                                                    title="Assign category to this specific item"
-                                                                >
-                                                                    {categories.filter(c => c.type === 'expense').map(c => (
-                                                                        <option key={c.id} value={c.name}>{c.name}</option>
-                                                                    ))}
-                                                                </select>
+                                                                    onCreateCategory={handleCreateCategory}
+                                                                    title="Click to change category or add new"
+                                                                />
                                                                 {calculations.hasAddons && (
                                                                     <span className="receipt-item-net-badge">
                                                                         {calculations.isVatInclusive ? 'VAT Incl.' : 'Pre-Tax'}

@@ -52,7 +52,9 @@ export const AddTransactionSchema = z.object({
         z.object({
             name: z.string(),
             price: z.number(),
-            proratedTotal: z.number().optional()
+            proratedTotal: z.number().optional(),
+            category: z.string().optional(),
+            categoryId: z.string().optional()
         })
     ).optional().describe("Optional list of itemized receipt line items."),
     confirmed: z.boolean().optional()
