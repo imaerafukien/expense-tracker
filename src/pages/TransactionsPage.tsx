@@ -1,6 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import RecentTransactions from '../components/RecentTransactions';
@@ -9,16 +8,15 @@ import ReceiptScannerModal from '../components/ReceiptScannerModal';
 import { Plus, Search, Filter, Sparkles } from 'lucide-react';
 import { usePeriod } from '../context/PeriodContext';
 import PeriodSelector from '../components/PeriodSelector';
-import { subscribeToTransactions } from '../firebase/db';
 import type { Transaction } from '../firebase/db';
+import { useFinancialData } from '../context/FinancialDataContext';
 
 export default function TransactionsPage() {
-    const { user } = useAuth();
     const { isInPeriod } = usePeriod();
+    const { transactions } = useFinancialData();
     const [searchParams] = useSearchParams();
     const urlQuery = searchParams.get('q') || '';
 
-    const [transactions, setTransactions] = useState<Transaction[]>([]);
     const [userSearchTerm, setUserSearchTerm] = useState<string | null>(null);
     const searchTerm = userSearchTerm !== null ? userSearchTerm : urlQuery;
     const [selectedType, setSelectedType] = useState<'all' | 'income' | 'expense' | 'transfer'>('all');
@@ -26,13 +24,6 @@ export default function TransactionsPage() {
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
 
-    useEffect(() => {
-        if (!user) return;
-        const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
-            setTransactions(txs);
-        });
-        return () => unsubscribe();
-    }, [user]);
 
     const filteredTransactions = transactions.filter((tx) => {
         const matchesPeriod = isInPeriod(tx.date);

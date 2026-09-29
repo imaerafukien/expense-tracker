@@ -25,7 +25,6 @@ import {
 } from './tools/index.js';
 import { getUserUsageSummary } from './usage.js';
 import { parseReceiptWithGemini } from './services/gemini.js';
-import { runCopilotChat } from './agent/copilot.js';
 import { getExpenseAgentApp } from './agent/app.js';
 
 dotenv.config();
@@ -413,11 +412,33 @@ app.get('/mcp', authenticateToken, async (req: AuthenticatedRequest, res: Respon
 });
 
 // -----------------------------------------------------------------------------
-// START SERVER
+// START SERVER & GRACEFUL SHUTDOWN (H8)
 // -----------------------------------------------------------------------------
-app.listen(PORT, () => {
+const httpServer = app.listen(PORT, () => {
     console.log(`🚀 Expense Tracker MCP Server listening on port ${PORT}`);
     console.log(`   Health Check: http://localhost:${PORT}/health`);
     console.log(`   MCP 2.0 Streamable HTTP: http://localhost:${PORT}/mcp`);
     console.log(`   Legacy SSE Endpoint: http://localhost:${PORT}/sse`);
 });
+
+const gracefulShutdown = (signal: string) => {
+    console.log(`[Server] Received ${signal}. Starting graceful shutdown...`);
+    httpServer.close((err) => {
+        if (err) {
+            console.error('[Server] Error during HTTP server close:', err);
+            process.exit(1);
+        }
+        console.log('[Server] HTTP server closed gracefully.');
+        process.exit(0);
+    });
+
+    // Force shutdown after 10s if connections hang
+    setTimeout(() => {
+        console.error('[Server] Graceful shutdown timed out after 10s. Forcing exit.');
+        process.exit(1);
+    }, 10000).unref();
+};
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+

@@ -6,8 +6,8 @@ import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import PeriodSelector from '../components/PeriodSelector';
 import { formatCurrency } from '../utils/formatters';
-import { getInvestments, subscribeToTransactions } from '../firebase/db';
-import type { Transaction, InvestmentHolding } from '../firebase/db';
+import { getInvestments } from '../firebase/db';
+import type { InvestmentHolding } from '../firebase/db';
 import {
     FileSpreadsheet,
     Scale,
@@ -26,10 +26,9 @@ import './InsightsPage.css';
 export default function InsightsPage() {
     const { user } = useAuth();
     const { isInPeriod, periodLabel, endDate, selectedYear } = usePeriod();
-    const { accounts, contacts } = useFinancialData();
+    const { accounts, contacts, transactions } = useFinancialData();
 
     const [activeTab, setActiveTab] = useState<'income_stmt' | 'balance_sheet' | 'annual_matrix' | 'categories'>('income_stmt');
-    const [transactions, setTransactions] = useState<Transaction[]>([]);
     const [investments, setInvestments] = useState<InvestmentHolding[]>([]);
 
     useEffect(() => {
@@ -42,13 +41,8 @@ export default function InsightsPage() {
             })
             .catch(err => console.error('Error loading investments for statements:', err));
 
-        const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
-            setTransactions(txs);
-        });
-
         return () => {
             cancelled = true;
-            unsubscribe();
         };
     }, [user]);
 

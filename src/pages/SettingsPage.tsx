@@ -132,6 +132,24 @@ export default function SettingsPage() {
         if (!user) return;
         if (!window.confirm('Are you sure you want to delete this account?')) return;
         try {
+            // Referential integrity check: prevent deletion if transactions reference this account
+            const { collection: col, query: q, where, getDocs, limit } = await import('firebase/firestore');
+            const { db: firestoreDb } = await import('../firebase/config');
+            const txQuery = q(
+                col(firestoreDb, 'users', user.uid, 'transactions'),
+                where('accountId', '==', accountId),
+                limit(1)
+            );
+            const txSnap = await getDocs(txQuery);
+            if (!txSnap.empty) {
+                const accountName = accounts.find(a => a.id === accountId)?.name || 'this account';
+                alert(
+                    `Cannot delete "${accountName}" because existing transactions reference it. ` +
+                    `Please reassign or delete those transactions first.`
+                );
+                return;
+            }
+
             await deleteAccount(user.uid, accountId);
             await refreshAccounts();
         } catch (err) {
@@ -182,6 +200,24 @@ export default function SettingsPage() {
         if (!user) return;
         if (!window.confirm('Are you sure you want to delete this category?')) return;
         try {
+            // Referential integrity check: prevent deletion if transactions reference this category
+            const { collection: col, query: q, where, getDocs, limit } = await import('firebase/firestore');
+            const { db: firestoreDb } = await import('../firebase/config');
+            const txQuery = q(
+                col(firestoreDb, 'users', user.uid, 'transactions'),
+                where('categoryId', '==', categoryId),
+                limit(1)
+            );
+            const txSnap = await getDocs(txQuery);
+            if (!txSnap.empty) {
+                const categoryName = categories.find(c => c.id === categoryId)?.name || 'this category';
+                alert(
+                    `Cannot delete "${categoryName}" because existing transactions reference it. ` +
+                    `Please reassign or delete those transactions first.`
+                );
+                return;
+            }
+
             await deleteCategory(user.uid, categoryId);
             await refreshCategories();
         } catch (err) {

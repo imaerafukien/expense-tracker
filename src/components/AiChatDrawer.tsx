@@ -22,19 +22,49 @@ const INITIAL_MESSAGE: Message = {
 
 export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
     const { user } = useAuth();
-    const [messages, setMessages] = useState<Message[]>([INITIAL_MESSAGE]);
+    const storageKey = `expense_copilot_chat_${user?.uid || 'guest'}`;
+
+    const [messages, setMessages] = useState<Message[]>(() => {
+        try {
+            const stored = sessionStorage.getItem(storageKey);
+            if (stored) {
+                const parsed = JSON.parse(stored);
+                if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+            }
+        } catch {
+            // ignore storage parsing errors
+        }
+        return [INITIAL_MESSAGE];
+    });
+
     const [input, setInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
+    // Persist chat history to sessionStorage whenever messages update
     useEffect(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, [messages, isLoading]);
+        try {
+            sessionStorage.setItem(storageKey, JSON.stringify(messages));
+        } catch {
+            // ignore storage quota errors
+        }
+    }, [messages, storageKey]);
+
+    useEffect(() => {
+        if (isOpen) {
+            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }
+    }, [messages, isLoading, isOpen]);
 
     if (!isOpen) return null;
 
     const handleResetChat = () => {
         setMessages([INITIAL_MESSAGE]);
+        try {
+            sessionStorage.removeItem(storageKey);
+        } catch {
+            // ignore
+        }
     };
 
     const handleSend = async (e: React.FormEvent) => {

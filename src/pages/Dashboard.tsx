@@ -1,6 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import { usePeriod } from '../context/PeriodContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
@@ -11,29 +10,18 @@ import RecentTransactions from '../components/RecentTransactions';
 import AddTransactionModal from '../components/AddTransactionModal';
 import ReceiptScannerModal from '../components/ReceiptScannerModal';
 import { Wallet, TrendingUp, TrendingDown, CreditCard, Plus, Sparkles } from 'lucide-react';
-import { subscribeToTransactions } from '../firebase/db';
 import type { Transaction } from '../firebase/db';
 import { useFinancialData } from '../context/FinancialDataContext';
 
 export default function Dashboard() {
-    const { user } = useAuth();
     const { isInPeriod, periodLabel, selectedMonth } = usePeriod();
-    const { accounts } = useFinancialData();
+
+    const { accounts, transactions } = useFinancialData();
     const navigate = useNavigate();
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
-    const [transactions, setTransactions] = useState<Transaction[]>([]);
 
-    useEffect(() => {
-        if (!user) return;
-
-        const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
-            setTransactions(txs);
-        });
-
-        return () => unsubscribe();
-    }, [user]);
 
     // Period filtered transactions
     const periodTransactions = useMemo(() => {

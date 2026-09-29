@@ -3,12 +3,12 @@ service cloud.firestore {
   match /databases/{database}/documents {
     // Database access policy:
     // - Production (default) allows all authenticated users according to their userId.
-    // - Staging (staging-db) is strictly locked down to the developer's personal email.
+    // - Staging (staging-db) requires the 'stagingAccess' custom claim set via Firebase Admin SDK.
+    //   To grant staging access: admin.auth().setCustomUserClaims(uid, { stagingAccess: true })
     function isAllowedDatabaseAccess() {
       return database == '(default)' || (
         request.auth != null && 
-        request.auth.token.email != null && 
-        request.auth.token.email.lower() == 'marvenp.manzano@gmail.com'
+        request.auth.token.stagingAccess == true
       );
     }
 

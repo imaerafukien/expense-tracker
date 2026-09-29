@@ -2,8 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
     addTransaction,
-    updateTransaction,
-    addDebtRecord
+    updateTransaction
 } from '../firebase/db';
 import { useFinancialData } from '../context/FinancialDataContext';
 import { api, ApiError } from '../services/api';
@@ -270,23 +269,37 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 }
             }
 
-            // 4. Create debt records for unselected items assigned to contacts
-            for (const { item, contactId, proratedAmount } of unselectedAssignedItems) {
-                const contact = contacts.find(c => c.id === contactId);
-                if (contact && contact.id) {
-                    await addDebtRecord({
-                        userId: user.uid,
-                        contactId: contact.id,
-                        contactName: contact.name,
-                        transactionId: transactionId || undefined,
-                        type: 'receivable',
-                        amount: proratedAmount,
-                        amountSettled: 0,
-                        remainingAmount: proratedAmount,
-                        status: 'pending',
-                        notes: `Receipt share at ${merchant || breakdown.merchant}: ${item.name}`
-                    }).catch(err => console.warn('Could not auto-create debt record for item:', err));
+            // 4. Create debt records atomically using writeBatch.
+            //    Previously these were written sequentially in a for-loop, meaning
+            //    a failure midway would leave partial debt records. writeBatch
+            //    ensures all-or-nothing: either every friend's debt is created, or
+            //    none are (and the user sees an error to retry).
+            if (unselectedAssignedItems.length > 0) {
+                const { writeBatch, doc: firestoreDoc, collection: firestoreCol } = await import('firebase/firestore');
+                const { db: firestoreDb } = await import('../firebase/config');
+                const batch = writeBatch(firestoreDb);
+
+                for (const { item, contactId, proratedAmount } of unselectedAssignedItems) {
+                    const contact = contacts.find(c => c.id === contactId);
+                    if (contact && contact.id) {
+                        const debtRef = firestoreDoc(firestoreCol(firestoreDb, 'users', user.uid, 'debt_records'));
+                        batch.set(debtRef, {
+                            userId: user.uid,
+                            contactId: contact.id,
+                            contactName: contact.name,
+                            transactionId: transactionId || null,
+                            type: 'receivable',
+                            amount: proratedAmount,
+                            amountSettled: 0,
+                            remainingAmount: proratedAmount,
+                            status: 'pending',
+                            notes: `Receipt share at ${merchant || breakdown.merchant}: ${item.name}`,
+                            createdAt: new Date()
+                        });
+                    }
                 }
+
+                await batch.commit();
             }
 
             onTransactionAdded();
