@@ -8,7 +8,8 @@ import {
     orderBy,
     getDocs,
     Timestamp,
-    onSnapshot
+    onSnapshot,
+    deleteField
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData } from './helpers';
@@ -23,7 +24,7 @@ export interface Account {
     creditLimit?: number;
     statementClosingDay?: number;
     paymentDueDay?: number;
-    parentAccountId?: string;
+    parentAccountId?: string | null;
     createdAt?: Date;
 }
 
@@ -59,11 +60,14 @@ export const addAccount = async (account: Account) => {
     }
 };
 
-export const updateAccount = async (userId: string, accountId: string, updates: Partial<Account>) => {
+export const updateAccount = async (userId: string, accountId: string, updates: Partial<Account> & { parentAccountId?: string | null }) => {
     try {
         const docRef = doc(db, 'users', userId, 'accounts', accountId);
-        const payload = { ...updates };
+        const payload: Record<string, unknown> = { ...updates };
         delete payload.id;
+        if (updates.parentAccountId === null || updates.parentAccountId === '') {
+            payload.parentAccountId = deleteField();
+        }
         await updateDoc(docRef, cleanFirestoreData(payload));
     } catch (error) {
         console.error("Error updating account: ", error);

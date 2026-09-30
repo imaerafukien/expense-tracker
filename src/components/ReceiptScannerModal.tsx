@@ -7,6 +7,7 @@ import {
 } from '../firebase/db';
 import { useFinancialData } from '../context/FinancialDataContext';
 import { CategoryPicker } from './CategoryPicker';
+import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
 import { api, ApiError } from '../services/api';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { useBillSplitting } from '../hooks/useBillSplitting';
@@ -305,7 +306,12 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 ? base64String.split('base64,')[1]
                 : base64String;
 
-            const categoryNames = categories.map(c => c.name);
+            const categoryNames = Array.from(new Set([
+                ...categories.map(c => c.name),
+                ...flattenCategoryTree(buildCategoryTree(categories, { filterType: 'expense' }))
+                    .filter(item => item.depth > 0)
+                    .map(item => item.fullPath)
+            ]));
 
             // Call centralized MCP backend API with Bearer token
             const resJson = await api.parseReceipt({
@@ -389,10 +395,14 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
             const itemsWithCategoryIds = proratedSelectedItems.map(item => {
                 const itemCatName = item.category || selectedCategoryName;
-                const matchedCat = categories.find(c => c.name.toLowerCase() === itemCatName.toLowerCase());
+                const leafName = itemCatName.includes('>') ? itemCatName.split('>').pop()!.trim() : itemCatName;
+                const matchedCat = categories.find(c =>
+                    c.name.toLowerCase() === itemCatName.toLowerCase() ||
+                    c.name.toLowerCase() === leafName.toLowerCase()
+                );
                 return {
                     ...item,
-                    category: itemCatName,
+                    category: matchedCat?.name || leafName,
                     categoryId: matchedCat?.id
                 };
             });

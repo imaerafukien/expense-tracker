@@ -7,9 +7,10 @@ import { publishSecurityAlert } from './services/telemetry.js';
 // -----------------------------------------------------------------------------
 
 /**
- * Whether to enforce usage limits. Defaults to true to protect the account proxy.
+ * Whether to enforce usage limits. Evaluated dynamically at runtime so test
+ * environments can reliably disable limit checks regardless of ESM import hoisting.
  */
-const ENFORCE_USAGE_LIMITS = process.env.ENFORCE_USAGE_LIMITS !== 'false';
+export const isUsageLimitsEnforced = (): boolean => process.env.ENFORCE_USAGE_LIMITS !== 'false';
 
 /** Weekly token limit per user (input + output combined). Default: 100k tokens/week. */
 const WEEKLY_TOKEN_LIMIT = parseInt(process.env.WEEKLY_TOKEN_LIMIT || '100000', 10);
@@ -185,7 +186,7 @@ export async function checkUsageLimits(
     action: UsageAction
 ): Promise<UsageLimitResult> {
     // Always allow if enforcement is disabled
-    if (!ENFORCE_USAGE_LIMITS) {
+    if (!isUsageLimitsEnforced()) {
         return { allowed: true };
     }
 

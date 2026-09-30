@@ -7,6 +7,7 @@ import { useFinancialData } from '../context/FinancialDataContext';
 import { validateTransactionForm } from '../utils/validators';
 import { formatLocalDateToInput } from '../utils/formatters';
 import { buildAccountHierarchy } from '../utils/accountHierarchy';
+import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
 import './AddTransactionModal.css';
 
 interface AddTransactionModalProps {
@@ -64,7 +65,9 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
 
     if (!isOpen) return null;
 
-    const filteredCategories = categoriesList.filter(c => c.type === (type === 'income' ? 'income' : 'expense'));
+    const filteredCategories = flattenCategoryTree(
+        buildCategoryTree(categoriesList, { filterType: type === 'income' ? 'income' : 'expense' })
+    );
     const assetHierarchy = buildAccountHierarchy(accountsList.filter(a => a.type !== 'credit'), accountsList);
     const liabilityHierarchy = buildAccountHierarchy(accountsList.filter(a => a.type === 'credit'), accountsList);
 
@@ -342,11 +345,14 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                 >
                                     <option value="" disabled>Select category</option>
                                     {filteredCategories.length > 0 ? (
-                                        filteredCategories.map(cat => (
-                                            <option key={cat.id || cat.name} value={cat.name}>
-                                                {cat.name}
-                                            </option>
-                                        ))
+                                        filteredCategories.map(catItem => {
+                                            const prefix = catItem.depth > 0 ? `${'\u00A0\u00A0'.repeat(catItem.depth)}↳ ` : '';
+                                            return (
+                                                <option key={catItem.id || catItem.name} value={catItem.name}>
+                                                    {prefix}{catItem.name}
+                                                </option>
+                                            );
+                                        })
                                     ) : (
                                         <>
                                             <option value="Food & Dining">Food & Dining</option>

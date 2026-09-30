@@ -18,6 +18,12 @@ import { formatCurrency, formatNumber } from '../utils/formatters';
 import { validateRequiredText, validatePositiveAmount } from '../utils/validators';
 import { Wallet, Tag, Plus, User, Edit2, Trash2, Check, X, Sparkles, RefreshCw, Building2, CornerDownRight, CreditCard, Banknote } from 'lucide-react';
 import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
+import {
+    buildCategoryTree,
+    flattenCategoryTree,
+    detectCycle,
+    getDescendantCategoryIds
+} from '../utils/categoryTree';
 
 export default function SettingsPage() {
     const { user } = useAuth();
@@ -45,10 +51,12 @@ export default function SettingsPage() {
     // New category form state
     const [newCategoryName, setNewCategoryName] = useState('');
     const [newCategoryType, setNewCategoryType] = useState<'expense' | 'income'>('expense');
+    const [newCategoryParentId, setNewCategoryParentId] = useState<string>('');
 
     // Editing category state
     const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
     const [editCategoryName, setEditCategoryName] = useState('');
+    const [editCategoryParentId, setEditCategoryParentId] = useState<string>('');
 
     const loadUsage = useCallback(async () => {
         if (!user) return;
@@ -166,7 +174,7 @@ export default function SettingsPage() {
         try {
             await updateAccount(user.uid, accountId, {
                 name: editAccountName.trim(),
-                parentAccountId: editParentAccountId || undefined
+                parentAccountId: editParentAccountId || null
             });
             setEditingAccountId(null);
             await refreshAccounts();
@@ -260,19 +268,30 @@ export default function SettingsPage() {
             userId: user.uid,
             name: catCheck.sanitizedText,
             type: newCategoryType,
+            parentCategoryId: newCategoryParentId || null,
             color: '#10B981'
         });
 
         setNewCategoryName('');
+        setNewCategoryParentId('');
         setCategoryError(null);
         await refreshCategories();
     };
 
     const handleSaveCategoryEdit = async (categoryId: string) => {
         if (!user || !editCategoryName.trim()) return;
+        const targetParentId = editCategoryParentId || null;
+        if (targetParentId && detectCycle(categoryId, targetParentId, categories)) {
+            alert('Cannot set this parent: it would create a circular dependency loop.');
+            return;
+        }
         try {
-            await updateCategory(user.uid, categoryId, { name: editCategoryName.trim() });
+            await updateCategory(user.uid, categoryId, {
+                name: editCategoryName.trim(),
+                parentCategoryId: targetParentId
+            });
             setEditingCategoryId(null);
+            setEditCategoryParentId('');
             await refreshCategories();
         } catch (err) {
             console.error('Error updating category:', err);
@@ -281,26 +300,43 @@ export default function SettingsPage() {
 
     const handleDeleteCategory = async (categoryId: string) => {
         if (!user) return;
-        if (!window.confirm('Are you sure you want to delete this category?')) return;
         try {
-            // Referential integrity check: prevent deletion if transactions reference this category
             const { collection: col, query: q, where, getDocs, limit } = await import('firebase/firestore');
             const { db: firestoreDb } = await import('../firebase/config');
-            const txQuery = q(
-                col(firestoreDb, 'users', user.uid, 'transactions'),
-                where('categoryId', '==', categoryId),
-                limit(1)
-            );
-            const txSnap = await getDocs(txQuery);
-            if (!txSnap.empty) {
-                const categoryName = categories.find(c => c.id === categoryId)?.name || 'this category';
-                alert(
-                    `Cannot delete "${categoryName}" because existing transactions reference it. ` +
-                    `Please reassign or delete those transactions first.`
+
+            // Find all descendants of this category (children, grandchildren, etc.)
+            const descendants = getDescendantCategoryIds(categoryId, categories);
+            const allTargetIds = [categoryId, ...descendants];
+
+            // Referential integrity check: check if transactions reference this category or any descendants
+            for (const catId of allTargetIds) {
+                const txQuery = q(
+                    col(firestoreDb, 'users', user.uid, 'transactions'),
+                    where('categoryId', '==', catId),
+                    limit(1)
                 );
-                return;
+                const txSnap = await getDocs(txQuery);
+                if (!txSnap.empty) {
+                    const categoryName = categories.find(c => c.id === catId)?.name || 'this category';
+                    alert(
+                        `Cannot delete this category because "${categoryName}" (or one of its sub-categories) has existing transactions. ` +
+                        `Please reassign or delete those transactions first.`
+                    );
+                    return;
+                }
             }
 
+            const categoryName = categories.find(c => c.id === categoryId)?.name || 'this category';
+            const confirmMsg = descendants.length > 0
+                ? `Are you sure you want to delete "${categoryName}" and all ${descendants.length} of its sub-category(ies)?`
+                : `Are you sure you want to delete "${categoryName}"?`;
+
+            if (!window.confirm(confirmMsg)) return;
+
+            // Delete descendants first, then parent
+            for (const dId of descendants) {
+                await deleteCategory(user.uid, dId);
+            }
             await deleteCategory(user.uid, categoryId);
             await refreshCategories();
         } catch (err) {
@@ -329,6 +365,11 @@ export default function SettingsPage() {
     const liabilityAccounts = accounts.filter(a => a.type === 'credit');
     const liabilityHierarchy = buildAccountHierarchy(liabilityAccounts, accounts);
     const totalLiabilityDebt = getLeafAccounts(liabilityAccounts, accounts).reduce((sum, a) => sum + Math.abs(a.balance || 0), 0);
+
+    const expenseCategoryTree = buildCategoryTree(categories.filter(c => c.type === 'expense'));
+    const flattenedExpenseCategories = flattenCategoryTree(expenseCategoryTree);
+    const incomeCategoryTree = buildCategoryTree(categories.filter(c => c.type === 'income'));
+    const flattenedIncomeCategories = flattenCategoryTree(incomeCategoryTree);
 
     return (
         <div className="app-container">
@@ -994,89 +1035,266 @@ export default function SettingsPage() {
                                 </div>
                             )}
 
-                            <form onSubmit={handleAddCategory} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
-                                <input
-                                    type="text"
-                                    placeholder="Category (e.g. Fitness)"
-                                    value={newCategoryName}
-                                    onChange={(e) => {
-                                        setNewCategoryName(e.target.value);
-                                        if (categoryError) setCategoryError(null);
-                                    }}
-                                    required
-                                    style={{ flex: '2 1 140px' }}
-                                />
-                                <select
-                                    value={newCategoryType}
-                                    onChange={(e) => setNewCategoryType(e.target.value as Category['type'])}
-                                    style={{ flex: '1 1 100px' }}
-                                >
-                                    <option value="expense">Expense</option>
-                                    <option value="income">Income</option>
-                                </select>
-                                <button type="submit" className="btn-primary" style={{ padding: '0.5rem 1rem', flexShrink: 0 }}>
-                                    <Plus size={16} />
-                                </button>
+                            <form onSubmit={handleAddCategory} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1.25rem' }}>
+                                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                    <input
+                                        type="text"
+                                        placeholder="Category name (e.g. Fitness, Coffee, Electric)"
+                                        value={newCategoryName}
+                                        onChange={(e) => {
+                                            setNewCategoryName(e.target.value);
+                                            if (categoryError) setCategoryError(null);
+                                        }}
+                                        required
+                                        style={{ flex: '2 1 160px' }}
+                                    />
+                                    <select
+                                        value={newCategoryType}
+                                        onChange={(e) => {
+                                            setNewCategoryType(e.target.value as Category['type']);
+                                            setNewCategoryParentId('');
+                                        }}
+                                        style={{ flex: '1 1 100px' }}
+                                    >
+                                        <option value="expense">Expense</option>
+                                        <option value="income">Income</option>
+                                    </select>
+                                </div>
+                                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                    <select
+                                        value={newCategoryParentId}
+                                        onChange={(e) => setNewCategoryParentId(e.target.value)}
+                                        style={{ flex: 1 }}
+                                    >
+                                        <option value="">── Standalone / Top-Level Category ──</option>
+                                        {(newCategoryType === 'income' ? flattenedIncomeCategories : flattenedExpenseCategories).map(p => (
+                                            <option key={p.id} value={p.id}>
+                                                Under: {p.depth > 0 ? `${'\u00A0\u00A0'.repeat(p.depth)}↳ ` : ''}{p.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <button type="submit" className="btn-primary" style={{ padding: '0.5rem 1rem', flexShrink: 0 }}>
+                                        <Plus size={16} />
+                                    </button>
+                                </div>
                             </form>
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '250px', overflowY: 'auto' }}>
-                                {categories.map(cat => (
-                                    <div key={cat.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.9rem' }}>
-                                        {editingCategoryId === cat.id ? (
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', width: '100%' }}>
-                                                <input
-                                                    type="text"
-                                                    value={editCategoryName}
-                                                    onChange={(e) => setEditCategoryName(e.target.value)}
-                                                    autoFocus
-                                                    style={{ padding: '0.25rem 0.5rem', fontSize: '0.85rem' }}
-                                                />
-                                                <button
-                                                    onClick={() => cat.id && handleSaveCategoryEdit(cat.id)}
-                                                    style={{ color: 'var(--success)', padding: '0.25rem' }}
-                                                    title="Save"
-                                                >
-                                                    <Check size={16} />
-                                                </button>
-                                                <button
-                                                    onClick={() => setEditingCategoryId(null)}
-                                                    style={{ color: 'var(--text-muted)', padding: '0.25rem' }}
-                                                    title="Cancel"
-                                                >
-                                                    <X size={16} />
-                                                </button>
-                                            </div>
-                                        ) : (
-                                            <>
-                                                <div>
-                                                    <span style={{ fontWeight: 500 }}>{cat.name}</span>
-                                                    <span style={{ marginLeft: '0.5rem', fontSize: '0.75rem', color: cat.type === 'income' ? 'var(--success)' : 'var(--danger)', textTransform: 'capitalize' }}>
-                                                        ({cat.type})
-                                                    </span>
-                                                </div>
-                                                <div style={{ display: 'flex', gap: '0.25rem' }}>
-                                                    <button
-                                                        onClick={() => {
-                                                            setEditingCategoryId(cat.id || null);
-                                                            setEditCategoryName(cat.name);
-                                                        }}
-                                                        style={{ color: 'var(--text-muted)', padding: '4px' }}
-                                                        title="Edit name"
-                                                    >
-                                                        <Edit2 size={14} />
-                                                    </button>
-                                                    <button
-                                                        onClick={() => cat.id && handleDeleteCategory(cat.id)}
-                                                        style={{ color: 'var(--danger)', padding: '4px' }}
-                                                        title="Delete category"
-                                                    >
-                                                        <Trash2 size={14} />
-                                                    </button>
-                                                </div>
-                                            </>
-                                        )}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxHeight: '380px', overflowY: 'auto', paddingRight: '4px' }}>
+                                {/* Expenses Section */}
+                                <div>
+                                    <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.4rem', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: '0.2rem' }}>
+                                        Expenses ({flattenedExpenseCategories.length})
                                     </div>
-                                ))}
+                                    {flattenedExpenseCategories.length > 0 ? (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                                            {flattenedExpenseCategories.map(catItem => {
+                                                const isEditing = editingCategoryId === catItem.id;
+                                                const descendantIds = new Set(getDescendantCategoryIds(catItem.id, categories));
+                                                const validParents = flattenedExpenseCategories.filter(p => p.id !== catItem.id && !descendantIds.has(p.id));
+
+                                                return (
+                                                    <div
+                                                        key={catItem.id}
+                                                        style={{
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'space-between',
+                                                            padding: '0.45rem 0.65rem',
+                                                            background: 'rgba(255,255,255,0.025)',
+                                                            borderRadius: '0.45rem',
+                                                            fontSize: '0.88rem'
+                                                        }}
+                                                    >
+                                                        {isEditing ? (
+                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', width: '100%' }}>
+                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                                    <input
+                                                                        type="text"
+                                                                        value={editCategoryName}
+                                                                        onChange={(e) => setEditCategoryName(e.target.value)}
+                                                                        autoFocus
+                                                                        style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.85rem' }}
+                                                                    />
+                                                                    <button
+                                                                        onClick={() => catItem.id && handleSaveCategoryEdit(catItem.id)}
+                                                                        style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                        title="Save"
+                                                                    >
+                                                                        <Check size={16} />
+                                                                    </button>
+                                                                    <button
+                                                                        onClick={() => setEditingCategoryId(null)}
+                                                                        style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                        title="Cancel"
+                                                                    >
+                                                                        <X size={16} />
+                                                                    </button>
+                                                                </div>
+                                                                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Parent:</span>
+                                                                    <select
+                                                                        value={editCategoryParentId}
+                                                                        onChange={(e) => setEditCategoryParentId(e.target.value)}
+                                                                        style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
+                                                                    >
+                                                                        <option value="">── None (Make Top-Level Root) ──</option>
+                                                                        {validParents.map(p => (
+                                                                            <option key={p.id} value={p.id}>
+                                                                                {p.depth > 0 ? `${'\u00A0\u00A0'.repeat(p.depth)}↳ ` : ''}{p.name}
+                                                                            </option>
+                                                                        ))}
+                                                                    </select>
+                                                                </div>
+                                                            </div>
+                                                        ) : (
+                                                            <>
+                                                                <div style={{ display: 'flex', alignItems: 'center', paddingLeft: catItem.depth > 0 ? `${catItem.depth * 1.15}rem` : '0', gap: '0.35rem' }}>
+                                                                    {catItem.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.3)', fontSize: '0.75rem' }}>↳</span>}
+                                                                    <span style={{ fontWeight: catItem.depth === 0 ? 600 : 400 }}>{catItem.name}</span>
+                                                                    {catItem.hasChildren && (
+                                                                        <span style={{ fontSize: '0.65rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: 'var(--text-muted)' }}>
+                                                                            group
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                <div style={{ display: 'flex', gap: '0.25rem' }}>
+                                                                    <button
+                                                                        onClick={() => {
+                                                                            setEditingCategoryId(catItem.id || null);
+                                                                            setEditCategoryName(catItem.name);
+                                                                            setEditCategoryParentId(catItem.category.parentCategoryId || '');
+                                                                        }}
+                                                                        style={{ color: 'var(--text-muted)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                        title="Edit"
+                                                                    >
+                                                                        <Edit2 size={13} />
+                                                                    </button>
+                                                                    <button
+                                                                        onClick={() => catItem.id && handleDeleteCategory(catItem.id)}
+                                                                        style={{ color: 'var(--danger)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                        title="Delete category"
+                                                                    >
+                                                                        <Trash2 size={13} />
+                                                                    </button>
+                                                                </div>
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    ) : (
+                                        <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>No expense categories yet.</div>
+                                    )}
+                                </div>
+
+                                {/* Income Section */}
+                                <div>
+                                    <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.4rem', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: '0.2rem' }}>
+                                        Income ({flattenedIncomeCategories.length})
+                                    </div>
+                                    {flattenedIncomeCategories.length > 0 ? (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                                            {flattenedIncomeCategories.map(catItem => {
+                                                const isEditing = editingCategoryId === catItem.id;
+                                                const descendantIds = new Set(getDescendantCategoryIds(catItem.id, categories));
+                                                const validParents = flattenedIncomeCategories.filter(p => p.id !== catItem.id && !descendantIds.has(p.id));
+
+                                                return (
+                                                    <div
+                                                        key={catItem.id}
+                                                        style={{
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'space-between',
+                                                            padding: '0.45rem 0.65rem',
+                                                            background: 'rgba(255,255,255,0.025)',
+                                                            borderRadius: '0.45rem',
+                                                            fontSize: '0.88rem'
+                                                        }}
+                                                    >
+                                                        {isEditing ? (
+                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', width: '100%' }}>
+                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                                    <input
+                                                                        type="text"
+                                                                        value={editCategoryName}
+                                                                        onChange={(e) => setEditCategoryName(e.target.value)}
+                                                                        autoFocus
+                                                                        style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.85rem' }}
+                                                                    />
+                                                                    <button
+                                                                        onClick={() => catItem.id && handleSaveCategoryEdit(catItem.id)}
+                                                                        style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                        title="Save"
+                                                                    >
+                                                                        <Check size={16} />
+                                                                    </button>
+                                                                    <button
+                                                                        onClick={() => setEditingCategoryId(null)}
+                                                                        style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                        title="Cancel"
+                                                                    >
+                                                                        <X size={16} />
+                                                                    </button>
+                                                                </div>
+                                                                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Parent:</span>
+                                                                    <select
+                                                                        value={editCategoryParentId}
+                                                                        onChange={(e) => setEditCategoryParentId(e.target.value)}
+                                                                        style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
+                                                                    >
+                                                                        <option value="">── None (Make Top-Level Root) ──</option>
+                                                                        {validParents.map(p => (
+                                                                            <option key={p.id} value={p.id}>
+                                                                                {p.depth > 0 ? `${'\u00A0\u00A0'.repeat(p.depth)}↳ ` : ''}{p.name}
+                                                                            </option>
+                                                                        ))}
+                                                                    </select>
+                                                                </div>
+                                                            </div>
+                                                        ) : (
+                                                            <>
+                                                                <div style={{ display: 'flex', alignItems: 'center', paddingLeft: catItem.depth > 0 ? `${catItem.depth * 1.15}rem` : '0', gap: '0.35rem' }}>
+                                                                    {catItem.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.3)', fontSize: '0.75rem' }}>↳</span>}
+                                                                    <span style={{ fontWeight: catItem.depth === 0 ? 600 : 400 }}>{catItem.name}</span>
+                                                                    {catItem.hasChildren && (
+                                                                        <span style={{ fontSize: '0.65rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: 'var(--text-muted)' }}>
+                                                                            group
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                <div style={{ display: 'flex', gap: '0.25rem' }}>
+                                                                    <button
+                                                                        onClick={() => {
+                                                                            setEditingCategoryId(catItem.id || null);
+                                                                            setEditCategoryName(catItem.name);
+                                                                            setEditCategoryParentId(catItem.category.parentCategoryId || '');
+                                                                        }}
+                                                                        style={{ color: 'var(--text-muted)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                        title="Edit"
+                                                                    >
+                                                                        <Edit2 size={13} />
+                                                                    </button>
+                                                                    <button
+                                                                        onClick={() => catItem.id && handleDeleteCategory(catItem.id)}
+                                                                        style={{ color: 'var(--danger)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                        title="Delete category"
+                                                                    >
+                                                                        <Trash2 size={13} />
+                                                                    </button>
+                                                                </div>
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    ) : (
+                                        <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>No income categories yet.</div>
+                                    )}
+                                </div>
                             </div>
                         </div>
 

@@ -61,6 +61,7 @@ Account Hierarchy Grounding:
 
 Category Disambiguation & Verification:
 - Always check the user's categories before recording transactions (call get_categories if not already known in conversation).
+- Users may organize categories in hierarchies (e.g. Food & Dining > Groceries). In get_categories, categories include fullPath and parentCategoryName. Both parent categories and subcategories are transactable.
 - If the user specifies a category that is a similar term, abbreviation, slang, or synonym for an existing category (for example, "transpo" or "gas" when "Transportation" exists, or "groceries" when "Food & Dining" exists):
   - Do NOT call add_transaction immediately.
   - Ask the user for clarification first: Point out that the existing category exists and ask if they would like to use it (e.g. "I noticed you have an existing 'Transportation' category. Would you like me to use 'Transportation' for this expense, or create a new 'Transpo' category?").

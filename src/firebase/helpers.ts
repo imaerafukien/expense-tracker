@@ -1,11 +1,15 @@
-import { Timestamp } from 'firebase/firestore';
+import { Timestamp, FieldValue } from 'firebase/firestore';
 
 /**
  * Strips undefined values from an object or array before writing to Cloud Firestore.
  * Cloud Firestore throws an error if an object contains undefined fields.
+ * Preserves FieldValue sentinels (e.g. deleteField(), serverTimestamp()).
  */
 export function cleanFirestoreData<T>(obj: T): T {
     if (obj === null || obj === undefined) {
+        return obj;
+    }
+    if (obj instanceof FieldValue) {
         return obj;
     }
     if (Array.isArray(obj)) {

@@ -8,18 +8,23 @@ import {
     orderBy,
     getDocs,
     Timestamp,
-    onSnapshot
+    onSnapshot,
+    deleteField
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData } from './helpers';
+
+export type AccountingElement = 'expense' | 'income' | 'liability' | 'equity' | 'asset';
 
 export interface Category {
     id?: string;
     userId: string;
     name: string;
     type: 'expense' | 'income';
+    element?: AccountingElement;
     icon?: string;
     color?: string;
+    parentCategoryId?: string | null;
     createdAt?: Date;
 }
 
@@ -55,11 +60,14 @@ export const addCategory = async (category: Category) => {
     }
 };
 
-export const updateCategory = async (userId: string, categoryId: string, updates: Partial<Category>) => {
+export const updateCategory = async (userId: string, categoryId: string, updates: Partial<Category> & { parentCategoryId?: string | null }) => {
     try {
         const docRef = doc(db, 'users', userId, 'categories', categoryId);
-        const payload = { ...updates };
+        const payload: Record<string, unknown> = { ...updates };
         delete payload.id;
+        if (updates.parentCategoryId === null || updates.parentCategoryId === '') {
+            payload.parentCategoryId = deleteField();
+        }
         await updateDoc(docRef, cleanFirestoreData(payload));
     } catch (error) {
         console.error("Error updating category: ", error);

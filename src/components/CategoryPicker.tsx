@@ -1,12 +1,13 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Edit2, Plus, Search, Check, X } from 'lucide-react';
 import type { Category } from '../firebase/categories';
+import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
 
 export interface CategoryPickerProps {
     currentCategory: string;
     categories: Category[];
     onSelectCategory: (categoryName: string, categoryId?: string) => void;
-    onCreateCategory?: (newCategoryName: string) => Promise<string | void>;
+    onCreateCategory?: (newCategoryName: string, parentCategoryId?: string) => Promise<string | void>;
     title?: string;
     align?: 'left' | 'right';
 }
@@ -67,15 +68,22 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
         };
     }, [isOpen]);
 
+    // Build tree and flattened pre-order items for hierarchical display
+    const flattenedExpenseItems = useMemo(() => {
+        const tree = buildCategoryTree(categories, { filterType: 'expense' });
+        return flattenCategoryTree(tree);
+    }, [categories]);
+
     // Filter available categories matching the search term
-    const filteredCategories = useMemo(() => {
-        const expenseCategories = categories.filter(c => c.type !== 'income');
+    const filteredTreeItems = useMemo(() => {
         if (!searchTerm.trim()) {
-            return expenseCategories;
+            return flattenedExpenseItems;
         }
         const term = searchTerm.toLowerCase().trim();
-        return expenseCategories.filter(c => c.name.toLowerCase().includes(term));
-    }, [categories, searchTerm]);
+        return flattenedExpenseItems.filter(item =>
+            item.name.toLowerCase().includes(term) || item.fullPath.toLowerCase().includes(term)
+        );
+    }, [flattenedExpenseItems, searchTerm]);
 
     // Check if the typed term already matches an existing category exactly
     const exactMatch = useMemo(() => {
@@ -208,22 +216,43 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
                             </button>
                         )}
 
-                        {filteredCategories.map(cat => {
-                            const isCurrent = cat.name.toLowerCase() === (currentCategory || '').toLowerCase();
+                        {filteredTreeItems.map(item => {
+                            const isCurrent = item.name.toLowerCase() === (currentCategory || '').toLowerCase();
+                            const hasSearch = searchTerm.trim().length > 0;
                             return (
                                 <button
-                                    key={cat.id || cat.name}
+                                    key={item.id || item.name}
                                     type="button"
                                     className={`category-picker-item ${isCurrent ? 'selected' : ''}`}
-                                    onClick={(e) => handleSelectExisting(cat, e)}
+                                    onClick={(e) => handleSelectExisting(item.category, e)}
+                                    style={{
+                                        paddingLeft: !hasSearch && item.depth > 0 ? `${0.75 + item.depth * 0.85}rem` : '0.75rem',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        width: '100%',
+                                        textAlign: 'left'
+                                    }}
                                 >
-                                    <span className="category-item-name">{cat.name}</span>
-                                    {isCurrent && <Check size={13} color="#10b981" />}
+                                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', overflow: 'hidden', flex: 1, minWidth: 0 }}>
+                                        <span className="category-item-name" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                                            {!hasSearch && item.depth > 0 && (
+                                                <span style={{ opacity: 0.45, fontSize: '0.75rem' }}>↳</span>
+                                            )}
+                                            {item.name}
+                                        </span>
+                                        {hasSearch && item.depth > 0 && (
+                                            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '1px', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', maxWidth: '100%' }}>
+                                                {item.fullPath}
+                                            </span>
+                                        )}
+                                    </div>
+                                    {isCurrent && <Check size={13} color="#10b981" style={{ flexShrink: 0, marginLeft: '0.5rem' }} />}
                                 </button>
                             );
                         })}
 
-                        {filteredCategories.length === 0 && !searchTerm.trim() && (
+                        {filteredTreeItems.length === 0 && !searchTerm.trim() && (
                             <div className="category-picker-empty">
                                 No categories found.
                             </div>

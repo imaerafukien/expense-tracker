@@ -16,7 +16,9 @@ export const CreateCategorySchema = z.object({
     name: z.string().min(1)
         .describe("The name of the category to create (e.g. 'Freelance / Gig', 'Pet Care')."),
     type: z.enum(['income', 'expense'])
-        .describe("The type of the category ('income' or 'expense').")
+        .describe("The type of the category ('income' or 'expense')."),
+    parentCategoryId: z.string().optional()
+        .describe("Optional parent category ID to nest this category under.")
 });
 
 export const GetAccountsSchema = z.object({});
@@ -71,6 +73,11 @@ interface CategoryDoc {
     type?: string;
     icon?: string;
     color?: string;
+    parentCategoryId?: string;
+    parentCategoryName?: string;
+    fullPath?: string;
+    depth?: number;
+    hasChildren?: boolean;
 }
 
 export interface AccountDoc {
@@ -83,6 +90,54 @@ export interface AccountDoc {
     parentAccountName?: string;
     fullName?: string;
     isParent?: boolean;
+}
+
+/**
+ * Enriches a flat list of category documents with parent names, breadcrumb paths,
+ * depth levels, and child indicators.
+ */
+export function enrichCategoriesWithHierarchy(rawCategories: CategoryDoc[]): CategoryDoc[] {
+    const catMap = new Map<string, CategoryDoc>();
+    const parentIdSet = new Set<string>();
+
+    for (const c of rawCategories) {
+        catMap.set(c.id, c);
+        if (c.parentCategoryId) {
+            parentIdSet.add(c.parentCategoryId);
+        }
+    }
+
+    return rawCategories.map(cat => {
+        const hasChildren = parentIdSet.has(cat.id);
+        let parentCategoryName: string | undefined;
+
+        // Traverse upwards to compute fullPath and depth
+        const pathSegments: string[] = [cat.name || 'Unnamed'];
+        let currentParentId = cat.parentCategoryId;
+        let depth = 0;
+        const visited = new Set<string>([cat.id]);
+
+        while (currentParentId && catMap.has(currentParentId) && !visited.has(currentParentId)) {
+            visited.add(currentParentId);
+            const parent = catMap.get(currentParentId)!;
+            pathSegments.unshift(parent.name || 'Unnamed');
+            if (depth === 0) {
+                parentCategoryName = parent.name;
+            }
+            depth++;
+            currentParentId = parent.parentCategoryId;
+        }
+
+        const fullPath = pathSegments.join(' > ');
+
+        return {
+            ...cat,
+            parentCategoryName,
+            fullPath,
+            depth,
+            hasChildren: hasChildren || undefined
+        };
+    });
 }
 
 export async function handleGetCategories(userId: string, args: z.infer<typeof GetCategoriesSchema>) {
@@ -102,16 +157,18 @@ export async function handleGetCategories(userId: string, args: z.infer<typeof G
         ];
     }
 
-    const categories: CategoryDoc[] = snapshot.docs.map(doc => ({
+    const rawCategories: CategoryDoc[] = snapshot.docs.map(doc => ({
         id: doc.id,
         ...(doc.data() as Omit<CategoryDoc, 'id'>)
     }));
 
+    const enriched = enrichCategoriesWithHierarchy(rawCategories);
+
     if (args.type && args.type !== 'all') {
-        return categories.filter(c => c.type === args.type);
+        return enriched.filter(c => c.type === args.type);
     }
 
-    return categories;
+    return enriched;
 }
 
 /**
@@ -140,6 +197,7 @@ export async function handleCreateCategory(userId: string, args: z.infer<typeof 
             id: existing.id,
             name: existing.data().name,
             type: existing.data().type,
+            parentCategoryId: existing.data().parentCategoryId || undefined,
             created: false,
             message: `Category '${formattedName}' already exists.`
         };
@@ -151,6 +209,7 @@ export async function handleCreateCategory(userId: string, args: z.infer<typeof 
         userId,
         name: formattedName,
         type: args.type,
+        parentCategoryId: args.parentCategoryId || null,
         icon,
         color,
         createdAt: Timestamp.now()
@@ -160,6 +219,7 @@ export async function handleCreateCategory(userId: string, args: z.infer<typeof 
         id: newDoc.id,
         name: formattedName,
         type: args.type,
+        parentCategoryId: args.parentCategoryId || undefined,
         created: true,
         message: `Successfully created ${args.type} category '${formattedName}'.`
     };
@@ -483,28 +543,38 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
 
         // Fetch user categories to match and auto-create
         const categoriesSnap = await txn.get(categoriesRef.limit(100));
-        const existingCats = categoriesSnap.docs.map(doc => ({
+        const rawExistingCats: CategoryDoc[] = categoriesSnap.docs.map(doc => ({
             id: doc.id,
             name: (doc.data().name as string) || '',
-            type: (doc.data().type as string) || ''
+            type: (doc.data().type as string) || '',
+            parentCategoryId: (doc.data().parentCategoryId as string) || undefined
         }));
+        const existingCats = enrichCategoriesWithHierarchy(rawExistingCats);
 
         if (args.type !== 'transfer') {
             const formattedCatName = formatCategoryName(rawCatName);
+            const leafName = rawCatName.includes('>') ? rawCatName.split('>').pop()!.trim() : rawCatName;
+            const formattedLeafName = formatCategoryName(leafName);
 
             if (resolvedCategoryId) {
                 const found = existingCats.find(c => c.id === resolvedCategoryId);
                 if (found) {
-                    resolvedCategoryName = found.name;
+                    resolvedCategoryName = found.name || formattedCatName;
                 } else {
                     needCreateCategory = true;
                     resolvedCategoryName = formattedCatName;
                 }
             } else {
-                const matched = existingCats.find(c => c.name.toLowerCase() === formattedCatName.toLowerCase() || c.name.toLowerCase() === rawCatName.toLowerCase());
+                const matched = existingCats.find(c =>
+                    c.name?.toLowerCase() === formattedCatName.toLowerCase() ||
+                    c.name?.toLowerCase() === rawCatName.toLowerCase() ||
+                    c.fullPath?.toLowerCase() === rawCatName.toLowerCase() ||
+                    c.name?.toLowerCase() === formattedLeafName.toLowerCase() ||
+                    c.name?.toLowerCase() === leafName.toLowerCase()
+                );
                 if (matched) {
                     resolvedCategoryId = matched.id;
-                    resolvedCategoryName = matched.name;
+                    resolvedCategoryName = matched.name || formattedCatName;
                 } else {
                     needCreateCategory = true;
                     resolvedCategoryName = formattedCatName;
@@ -518,9 +588,17 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
         const newCategoriesToCreate: Array<{ name: string; type: 'income' | 'expense' }> = [];
         const processedItemizedBreakdown = args.itemizedBreakdown?.map(item => {
             if (!item.category) return item;
-            const formatted = formatCategoryName(item.category);
+            const raw = item.category;
+            const formatted = formatCategoryName(raw);
+            const leaf = raw.includes('>') ? raw.split('>').pop()!.trim() : raw;
+            const formattedLeaf = formatCategoryName(leaf);
             let itemCatId = item.categoryId;
-            const matchedCat = existingCats.find(c => c.name.toLowerCase() === formatted.toLowerCase());
+            const matchedCat = existingCats.find(c =>
+                c.name?.toLowerCase() === formatted.toLowerCase() ||
+                c.fullPath?.toLowerCase() === raw.toLowerCase() ||
+                c.name?.toLowerCase() === formattedLeaf.toLowerCase() ||
+                c.name?.toLowerCase() === leaf.toLowerCase()
+            );
             if (matchedCat) {
                 itemCatId = matchedCat.id;
             } else if (!newCategoriesToCreate.some(c => c.name.toLowerCase() === formatted.toLowerCase()) && formatted !== resolvedCategoryName) {
@@ -528,7 +606,7 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
             }
             return {
                 ...item,
-                category: formatted,
+                category: matchedCat?.name || formatted,
                 categoryId: itemCatId
             };
         });
