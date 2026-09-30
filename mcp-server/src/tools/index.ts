@@ -73,12 +73,16 @@ interface CategoryDoc {
     color?: string;
 }
 
-interface AccountDoc {
+export interface AccountDoc {
     id: string;
     name?: string;
     type?: string;
     balance?: number;
     color?: string;
+    parentAccountId?: string;
+    parentAccountName?: string;
+    fullName?: string;
+    isParent?: boolean;
 }
 
 export async function handleGetCategories(userId: string, args: z.infer<typeof GetCategoriesSchema>) {
@@ -161,6 +165,145 @@ export async function handleCreateCategory(userId: string, args: z.infer<typeof 
     };
 }
 
+/**
+ * Enriches a flat list of account documents with parent bank group names,
+ * composite display names (e.g. "BPI - Personal"), and parent flags.
+ */
+export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountDoc[] {
+    const accountMap = new Map<string, AccountDoc>();
+    const parentIdSet = new Set<string>();
+
+    for (const acc of rawAccounts) {
+        accountMap.set(acc.id, acc);
+        if (acc.parentAccountId) {
+            parentIdSet.add(acc.parentAccountId);
+        }
+    }
+
+    return rawAccounts.map(acc => {
+        const isParent = parentIdSet.has(acc.id);
+        let parentAccountName: string | undefined;
+        let fullName = acc.name || 'Unnamed Account';
+
+        if (acc.parentAccountId) {
+            const parent = accountMap.get(acc.parentAccountId);
+            if (parent?.name) {
+                parentAccountName = parent.name;
+                fullName = `${parent.name} - ${acc.name}`;
+            }
+        }
+
+        return {
+            ...acc,
+            parentAccountName,
+            fullName,
+            isParent: isParent || undefined
+        };
+    });
+}
+
+/**
+ * Resolves an account identifier or user-provided name string against
+ * the user's enriched account list with hierarchical tolerance.
+ */
+export function resolveAccountFromList(
+    enrichedAccounts: AccountDoc[],
+    query: string
+): { account?: AccountDoc; error?: string } {
+    const q = query.trim().toLowerCase();
+    if (!q) {
+        return { error: 'No account specified.' };
+    }
+
+    // 1. Direct ID match
+    const byId = enrichedAccounts.find(a => a.id === query);
+    if (byId) {
+        if (byId.isParent) {
+            const children = enrichedAccounts
+                .filter(a => a.parentAccountId === byId.id)
+                .map(a => a.name)
+                .filter(Boolean);
+            return {
+                error: `Account '${byId.name}' is a bank group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byId.name} - ${children[0]}').`
+            };
+        }
+        return { account: byId };
+    }
+
+    // 2. Exact fullName match (e.g. "BPI - Personal")
+    const byFullName = enrichedAccounts.find(a => a.fullName?.toLowerCase() === q);
+    if (byFullName) {
+        if (byFullName.isParent) {
+            const children = enrichedAccounts
+                .filter(a => a.parentAccountId === byFullName.id)
+                .map(a => a.name)
+                .filter(Boolean);
+            return {
+                error: `Account '${byFullName.name}' is a bank group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byFullName.name} - ${children[0]}').`
+            };
+        }
+        return { account: byFullName };
+    }
+
+    // 3. Normalized string match without dashes or punctuation (e.g. "BPI Personal" matching "BPI - Personal")
+    const normalize = (s: string) => s.replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const qNormalized = normalize(q);
+    const byNormalizedFullName = enrichedAccounts.find(a => a.fullName && normalize(a.fullName) === qNormalized);
+    if (byNormalizedFullName) {
+        if (byNormalizedFullName.isParent) {
+            const children = enrichedAccounts
+                .filter(a => a.parentAccountId === byNormalizedFullName.id)
+                .map(a => a.name)
+                .filter(Boolean);
+            return {
+                error: `Account '${byNormalizedFullName.name}' is a bank group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use.`
+            };
+        }
+        return { account: byNormalizedFullName };
+    }
+
+    // 4. Exact name match (e.g. "Personal" or "GCash")
+    const byName = enrichedAccounts.filter(a => a.name?.toLowerCase() === q);
+    if (byName.length === 1) {
+        const candidate = byName[0];
+        if (candidate.isParent) {
+            const children = enrichedAccounts
+                .filter(a => a.parentAccountId === candidate.id)
+                .map(a => a.name)
+                .filter(Boolean);
+            return {
+                error: `Account '${candidate.name}' is a bank group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${candidate.name} - ${children[0]}').`
+            };
+        }
+        return { account: candidate };
+    } else if (byName.length > 1) {
+        const candidates = byName.map(a => a.fullName || a.name).join(', ');
+        return {
+            error: `Multiple accounts matched '${query}': ${candidates}. Please specify the full name (e.g. '${byName[0].fullName}').`
+        };
+    }
+
+    // 5. Parent + child token match on leaf accounts (e.g. "bpi personal account")
+    const leafAccounts = enrichedAccounts.filter(a => !a.isParent);
+    const tokenMatch = leafAccounts.filter(a => {
+        if (!a.fullName) return false;
+        const tokens = a.fullName.toLowerCase().split(/[\s-]+/).filter(Boolean);
+        return tokens.every(tok => q.includes(tok));
+    });
+    if (tokenMatch.length === 1) {
+        return { account: tokenMatch[0] };
+    }
+
+    // Not found - return list of available leaf accounts
+    const available = leafAccounts
+        .map(a => a.fullName || a.name)
+        .filter(Boolean);
+
+    return {
+        error: `Account '${query}' does not exist. Available accounts: ${available.join(', ') || 'none'}. Please ask the user which account to use.`
+    };
+}
+
 export async function handleGetAccounts(userId: string): Promise<AccountDoc[]> {
     const accountsRef = adminDb.collection('users').doc(userId).collection('accounts');
     const snapshot = await accountsRef.orderBy('name', 'asc').get();
@@ -168,17 +311,19 @@ export async function handleGetAccounts(userId: string): Promise<AccountDoc[]> {
     if (snapshot.empty) {
         // Return standard defaults if none exist in user document
         return [
-            { id: 'default_cash', name: 'Cash on Hand', type: 'cash', balance: 0 },
-            { id: 'default_bpi', name: 'BPI Personal', type: 'bank', balance: 0 },
-            { id: 'default_gcash', name: 'GCash', type: 'wallet', balance: 0 },
-            { id: 'default_maya', name: 'Maya', type: 'wallet', balance: 0 },
+            { id: 'default_cash', name: 'Cash on Hand', fullName: 'Cash on Hand', type: 'cash', balance: 0 },
+            { id: 'default_bpi', name: 'BPI Personal', fullName: 'BPI Personal', type: 'bank', balance: 0 },
+            { id: 'default_gcash', name: 'GCash', fullName: 'GCash', type: 'wallet', balance: 0 },
+            { id: 'default_maya', name: 'Maya', fullName: 'Maya', type: 'wallet', balance: 0 },
         ];
     }
 
-    return snapshot.docs.map(doc => ({
+    const rawAccounts: AccountDoc[] = snapshot.docs.map(doc => ({
         id: doc.id,
         ...(doc.data() as Omit<AccountDoc, 'id'>)
     }));
+
+    return enrichAccountsWithHierarchy(rawAccounts);
 }
 
 /**
@@ -262,93 +407,137 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
         // 1. ALL READS FIRST (Firestore requirement: no reads after any write)
         // =========================================================================
 
+        // --- Fetch and enrich all user accounts for hierarchical resolution ---
+        const accountsSnap = await txn.get(accountsRef);
+        const rawAccounts: AccountDoc[] = accountsSnap.docs.map(doc => ({
+            id: doc.id,
+            ...(doc.data() as Omit<AccountDoc, 'id'>)
+        }));
+        const enrichedAccounts = enrichAccountsWithHierarchy(rawAccounts);
+
+        // --- Resolve source account ---
+        const sourceQuery = args.accountId || args.account || 'Cash on Hand';
+        const sourceMatch = resolveAccountFromList(enrichedAccounts, sourceQuery);
+        if (!sourceMatch.account) {
+            throw new Error(sourceMatch.error || `Source account '${sourceQuery}' not found.`);
+        }
+        const sourceAccount = sourceMatch.account;
+        const sourceAccountId = sourceAccount.id;
+        const sourceAccountType = sourceAccount.type;
+        const sourceAccountName = sourceAccount.fullName || sourceAccount.name || 'Cash on Hand';
+
+        // --- Resolve destination account (for transfers) ---
+        let destAccountId: string | undefined;
+        let destAccountType: string | undefined;
+        let destAccountName: string | undefined;
+
+        if (args.type === 'transfer') {
+            const destQuery = args.toAccountId || args.toAccount;
+            if (!destQuery) {
+                const available = enrichedAccounts.filter(a => !a.isParent).map(a => a.fullName || a.name).filter(Boolean);
+                throw new Error(`Transfers require a destination account ('toAccount' or 'toAccountId'). Available accounts: ${available.join(', ')}.`);
+            }
+            const destMatch = resolveAccountFromList(enrichedAccounts, destQuery);
+            if (!destMatch.account) {
+                throw new Error(destMatch.error || `Destination account '${destQuery}' not found.`);
+            }
+            if (destMatch.account.id === sourceAccountId) {
+                throw new Error('Source and destination accounts for a transfer cannot be the same.');
+            }
+            destAccountId = destMatch.account.id;
+            destAccountType = destMatch.account.type;
+            destAccountName = destMatch.account.fullName || destMatch.account.name;
+        }
+
         // --- Category Resolution (Read) ---
+        // 1. Calculate dominant category if not explicitly provided but itemizedBreakdown exists
+        let rawCatName = args.category?.trim();
+        if ((!rawCatName || rawCatName === 'General Expense') && args.type !== 'transfer' && args.itemizedBreakdown && args.itemizedBreakdown.length > 0) {
+            const categoryTotals: Record<string, number> = {};
+            for (const item of args.itemizedBreakdown) {
+                const itemCat = item.category?.trim();
+                if (itemCat) {
+                    categoryTotals[itemCat] = (categoryTotals[itemCat] || 0) + (item.proratedTotal ?? item.price ?? 0);
+                }
+            }
+            let highestCat: string | undefined;
+            let highestSum = -1;
+            for (const [cat, sum] of Object.entries(categoryTotals)) {
+                if (sum > highestSum) {
+                    highestSum = sum;
+                    highestCat = cat;
+                }
+            }
+            if (highestCat) {
+                rawCatName = highestCat;
+            }
+        }
+
+        if (!rawCatName) {
+            rawCatName = args.type === 'transfer' ? 'Transfer' : (args.type === 'income' ? 'Salary / Income' : 'General Expense');
+        }
+
         let resolvedCategoryId = args.categoryId;
-        let resolvedCategoryName = args.category;
+        let resolvedCategoryName = rawCatName;
         let needCreateCategory = false;
 
+        // Fetch user categories to match and auto-create
+        const categoriesSnap = await txn.get(categoriesRef.limit(100));
+        const existingCats = categoriesSnap.docs.map(doc => ({
+            id: doc.id,
+            name: (doc.data().name as string) || '',
+            type: (doc.data().type as string) || ''
+        }));
+
         if (args.type !== 'transfer') {
-            const rawCatName = (args.category || (args.type === 'income' ? 'Salary / Income' : 'General Expense')).trim();
             const formattedCatName = formatCategoryName(rawCatName);
 
             if (resolvedCategoryId) {
-                const catDoc = await txn.get(categoriesRef.doc(resolvedCategoryId));
-                if (catDoc.exists) {
-                    resolvedCategoryName = (catDoc.data()?.name as string) || formattedCatName;
+                const found = existingCats.find(c => c.id === resolvedCategoryId);
+                if (found) {
+                    resolvedCategoryName = found.name;
                 } else {
                     needCreateCategory = true;
                     resolvedCategoryName = formattedCatName;
                 }
             } else {
-                // Try exact formatted match first (1 document read)
-                const exactSnap = await txn.get(categoriesRef.where('name', '==', formattedCatName).limit(1));
-                if (!exactSnap.empty) {
-                    resolvedCategoryId = exactSnap.docs[0].id;
-                    resolvedCategoryName = exactSnap.docs[0].data().name as string;
+                const matched = existingCats.find(c => c.name.toLowerCase() === formattedCatName.toLowerCase() || c.name.toLowerCase() === rawCatName.toLowerCase());
+                if (matched) {
+                    resolvedCategoryId = matched.id;
+                    resolvedCategoryName = matched.name;
                 } else {
-                    // Fallback: bounded read of categories for case-insensitive matching
-                    const categoriesSnap = await txn.get(categoriesRef.limit(50));
-                    const matchedDoc = categoriesSnap.docs.find(doc => {
-                        const docName = ((doc.data().name as string) || '').trim().toLowerCase();
-                        return docName === rawCatName.toLowerCase();
-                    });
-
-                    if (matchedDoc) {
-                        resolvedCategoryId = matchedDoc.id;
-                        resolvedCategoryName = matchedDoc.data().name as string;
-                    } else {
-                        needCreateCategory = true;
-                        resolvedCategoryName = formattedCatName;
-                    }
+                    needCreateCategory = true;
+                    resolvedCategoryName = formattedCatName;
                 }
             }
         } else {
             resolvedCategoryName = 'Transfer';
         }
 
-        // --- Resolve source account ---
-        let sourceAccountId = args.accountId;
-        let sourceAccountType: string | undefined;
-        let needCreateAccount = false;
-        if (!sourceAccountId && args.account) {
-            const accSnap = await txn.get(accountsRef.where('name', '==', args.account).limit(1));
-            if (!accSnap.empty) {
-                sourceAccountId = accSnap.docs[0].id;
-                sourceAccountType = (accSnap.docs[0].data() as AccountDoc).type;
-            } else {
-                needCreateAccount = true;
+        // Process itemized breakdown categories (normalize names & resolve categoryIds)
+        const newCategoriesToCreate: Array<{ name: string; type: 'income' | 'expense' }> = [];
+        const processedItemizedBreakdown = args.itemizedBreakdown?.map(item => {
+            if (!item.category) return item;
+            const formatted = formatCategoryName(item.category);
+            let itemCatId = item.categoryId;
+            const matchedCat = existingCats.find(c => c.name.toLowerCase() === formatted.toLowerCase());
+            if (matchedCat) {
+                itemCatId = matchedCat.id;
+            } else if (!newCategoriesToCreate.some(c => c.name.toLowerCase() === formatted.toLowerCase()) && formatted !== resolvedCategoryName) {
+                newCategoriesToCreate.push({ name: formatted, type: args.type === 'income' ? 'income' : 'expense' });
             }
-        } else if (sourceAccountId) {
-            const accDoc = await txn.get(accountsRef.doc(sourceAccountId));
-            if (accDoc.exists) {
-                sourceAccountType = (accDoc.data() as AccountDoc).type;
-            }
-        }
-
-        // --- Resolve destination account (for transfers) ---
-        let destAccountId: string | undefined;
-        let destAccountType: string | undefined;
-        if (args.type === 'transfer') {
-            destAccountId = args.toAccountId;
-            if (!destAccountId && args.toAccount) {
-                const destSnap = await txn.get(accountsRef.where('name', '==', args.toAccount).limit(1));
-                if (!destSnap.empty) {
-                    destAccountId = destSnap.docs[0].id;
-                    destAccountType = (destSnap.docs[0].data() as AccountDoc).type;
-                }
-            } else if (destAccountId) {
-                const destDoc = await txn.get(accountsRef.doc(destAccountId));
-                if (destDoc.exists) {
-                    destAccountType = (destDoc.data() as AccountDoc).type;
-                }
-            }
-        }
+            return {
+                ...item,
+                category: formatted,
+                categoryId: itemCatId
+            };
+        });
 
         // =========================================================================
         // 2. ALL WRITES AFTER READS
         // =========================================================================
 
-        // --- Auto-create category in users/{userId}/categories if new ---
+        // --- Auto-create main category if new ---
         if (needCreateCategory) {
             const newCatRef = categoriesRef.doc();
             const icon = args.type === 'income' ? 'DollarSign' : 'Tag';
@@ -364,24 +553,42 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
             resolvedCategoryId = newCatRef.id;
         }
 
-        // --- Fail if source account not found (prevents LLM hallucination from creating ghost accounts) ---
-        if (needCreateAccount && args.account) {
-            // Instead of silently creating a new account, list existing ones so
-            // the agent can ask the user which account they meant.
-            const existingAccounts = await txn.get(accountsRef);
-            const accountNames = existingAccounts.docs.map(d => (d.data() as AccountDoc).name).filter(Boolean);
-            throw new Error(
-                `Account '${args.account}' does not exist. ` +
-                `Available accounts: ${accountNames.join(', ') || 'none'}. ` +
-                `Please ask the user which account to use, or ask them to create a new account in Settings first.`
-            );
+        // --- Auto-create any new itemized breakdown categories ---
+        for (const newCat of newCategoriesToCreate) {
+            const newCatRef = categoriesRef.doc();
+            const icon = newCat.type === 'income' ? 'DollarSign' : 'Tag';
+            const color = newCat.type === 'income' ? '#10B981' : '#6366F1';
+            txn.set(newCatRef, {
+                userId,
+                name: newCat.name,
+                type: newCat.type,
+                icon,
+                color,
+                createdAt: Timestamp.now()
+            });
+            // Update items with the new categoryId
+            if (processedItemizedBreakdown) {
+                for (const item of processedItemizedBreakdown) {
+                    if (item.category === newCat.name && !item.categoryId) {
+                        item.categoryId = newCatRef.id;
+                    }
+                }
+            }
         }
-
 
         // --- Create transaction document ---
         payload.category = resolvedCategoryName;
         if (resolvedCategoryId) {
             payload.categoryId = resolvedCategoryId;
+        }
+        payload.account = sourceAccountName;
+        payload.accountId = sourceAccountId;
+        if (destAccountId) {
+            payload.toAccount = destAccountName;
+            payload.toAccountId = destAccountId;
+        }
+        if (processedItemizedBreakdown) {
+            payload.itemizedBreakdown = processedItemizedBreakdown;
         }
 
         const transactionsRef = adminDb.collection('users').doc(userId).collection('transactions');
@@ -412,6 +619,8 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
             transactionId: newDocRef.id,
             category: resolvedCategoryName,
             categoryId: resolvedCategoryId,
+            account: sourceAccountName,
+            toAccount: destAccountName,
             newCategoryCreated: needCreateCategory
         };
     });
@@ -425,8 +634,10 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
         transactionId: result.transactionId,
         categoryId: result.categoryId,
         category: result.category,
+        account: result.account,
+        toAccount: result.toAccount,
         newCategoryCreated: result.newCategoryCreated,
-        message: `Successfully recorded ${args.type} of ₱${args.amount.toFixed(2)} to ${args.account || 'account'} ${categoryMsg}.`
+        message: `Successfully recorded ${args.type} of ₱${args.amount.toFixed(2)} to ${result.account} ${categoryMsg}.`
     };
 }
 

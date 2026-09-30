@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
@@ -27,6 +27,7 @@ import {
 import { useFinancialData } from '../context/FinancialDataContext';
 import type { InvestmentCategory, InvestmentHolding } from '../types/accounting';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
+import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
 import './InvestmentsPage.css';
 
 const COLOR_PRESETS = [
@@ -211,7 +212,7 @@ export default function InvestmentsPage() {
         setLogType('contribution');
         setLogAmount('');
         setLogDate(formatLocalDateToInput());
-        setLogAccountId(accounts[0]?.id || '');
+        setLogAccountId(getLeafAccounts(accounts)[0]?.id || accounts[0]?.id || '');
         setLogNote('');
         setIsLogModalOpen(true);
     };
@@ -730,11 +731,30 @@ export default function InvestmentsPage() {
                                         onChange={e => setLogAccountId(e.target.value)}
                                     >
                                         <option value="">-- No Account Sync --</option>
-                                        {accounts.filter(a => a.type !== 'credit').map(a => (
-                                            <option key={a.id} value={a.id}>
-                                                {a.name} ({formatCurrency(a.balance || 0)})
-                                            </option>
-                                        ))}
+                                        {(() => {
+                                            const hierarchy = buildAccountHierarchy(accounts.filter(a => a.type !== 'credit'));
+                                            return (
+                                                <React.Fragment>
+                                                    {hierarchy.parentGroups.map(group => (
+                                                        <React.Fragment key={group.account.id}>
+                                                            <option disabled value="">
+                                                                ── {group.account.name} ──
+                                                            </option>
+                                                            {group.children.map(child => (
+                                                                <option key={child.id} value={child.id}>
+                                                                    &nbsp;&nbsp;&nbsp;&nbsp;{child.name} ({formatCurrency(child.balance || 0)})
+                                                                </option>
+                                                            ))}
+                                                        </React.Fragment>
+                                                    ))}
+                                                    {hierarchy.standaloneAccounts.map(a => (
+                                                        <option key={a.id} value={a.id}>
+                                                            {a.name} ({formatCurrency(a.balance || 0)})
+                                                        </option>
+                                                    ))}
+                                                </React.Fragment>
+                                            );
+                                        })()}
                                     </select>
                                 </div>
                             </div>

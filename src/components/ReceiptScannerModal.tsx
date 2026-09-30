@@ -18,6 +18,7 @@ import {
     type QuotaStatus
 } from '../firebase/receiptStorage';
 import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
+import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
 import {
     X,
     UploadCloud,
@@ -116,11 +117,12 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         unselectedAssignedItems
     } = useBillSplitting(breakdown);
 
-    // Set initial default account when accounts are ready
+    // Set initial default account when accounts are ready (ensuring it is a transactable leaf account)
     useEffect(() => {
         if (accounts.length > 0 && !selectedAccountId) {
-            const defaultAcc = accounts.find(a => a.type === 'wallet') || accounts[0];
-            setSelectedAccountId(defaultAcc.id || '');
+            const leafAccounts = getLeafAccounts(accounts);
+            const defaultAcc = leafAccounts.find(a => a.type === 'wallet') || leafAccounts[0] || accounts[0];
+            setSelectedAccountId(defaultAcc?.id || '');
         }
     }, [accounts, selectedAccountId]);
 
@@ -386,12 +388,32 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
             }
 
             const itemsWithCategoryIds = proratedSelectedItems.map(item => {
-                const matchedCat = categories.find(c => c.name.toLowerCase() === (item.category || '').toLowerCase());
+                const itemCatName = item.category || selectedCategoryName;
+                const matchedCat = categories.find(c => c.name.toLowerCase() === itemCatName.toLowerCase());
                 return {
                     ...item,
+                    category: itemCatName,
                     categoryId: matchedCat?.id
                 };
             });
+
+            // Determine dominant category by financial weight across itemized lines
+            const catWeights: Record<string, { total: number; categoryId?: string }> = {};
+            for (const item of itemsWithCategoryIds) {
+                const cat = item.category || selectedCategoryName;
+                const itemAmt = item.proratedTotal || item.price || 0;
+                if (!catWeights[cat]) {
+                    catWeights[cat] = { total: 0, categoryId: item.categoryId };
+                }
+                catWeights[cat].total += itemAmt;
+                if (!catWeights[cat].categoryId && item.categoryId) {
+                    catWeights[cat].categoryId = item.categoryId;
+                }
+            }
+
+            const sortedDominant = Object.entries(catWeights).sort((a, b) => b[1].total - a[1].total);
+            const dominantCategoryName = sortedDominant[0]?.[0] || selectedCategoryName;
+            const dominantCategoryId = sortedDominant[0]?.[1]?.categoryId || categories.find(c => c.name.toLowerCase() === dominantCategoryName.toLowerCase())?.id;
 
             // 2. Save transaction to Firestore first (instant sub-second response)
             const transactionId = await addTransaction({
@@ -399,7 +421,8 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 type: 'expense',
                 amount: finalAmount,
                 merchant: merchant || breakdown.merchant,
-                category: selectedCategoryName,
+                category: dominantCategoryName,
+                categoryId: dominantCategoryId,
                 account: selectedAccount?.name || 'Cash on Hand',
                 accountId: selectedAccountId || undefined,
                 date: date ? new Date(`${date}T12:00:00`) : new Date(),
@@ -804,9 +827,30 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                         onChange={(e) => setSelectedAccountId(e.target.value)}
                                     >
                                         <optgroup label="🏦 Liquid Assets (Banks, Wallets, Cash)">
-                                            {accounts.filter(a => a.type !== 'credit').map(a => (
-                                                <option key={a.id} value={a.id}>{a.name} ({a.type})</option>
-                                            ))}
+                                            {(() => {
+                                                const assetHierarchy = buildAccountHierarchy(accounts.filter(a => a.type !== 'credit'));
+                                                return (
+                                                    <React.Fragment>
+                                                        {assetHierarchy.parentGroups.map(group => (
+                                                            <React.Fragment key={group.account.id}>
+                                                                <option disabled value="">
+                                                                    ── {group.account.name} ──
+                                                                </option>
+                                                                {group.children.map(child => (
+                                                                    <option key={child.id} value={child.id}>
+                                                                        &nbsp;&nbsp;&nbsp;&nbsp;{child.name} ({child.type})
+                                                                    </option>
+                                                                ))}
+                                                            </React.Fragment>
+                                                        ))}
+                                                        {assetHierarchy.standaloneAccounts.map(a => (
+                                                            <option key={a.id} value={a.id}>
+                                                                {a.name} ({a.type})
+                                                            </option>
+                                                        ))}
+                                                    </React.Fragment>
+                                                );
+                                            })()}
                                         </optgroup>
                                         <optgroup label="💳 Liabilities (Credit Cards)">
                                             {accounts.filter(a => a.type === 'credit').map(a => (

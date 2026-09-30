@@ -13,6 +13,7 @@ import {
     recordDebtPayment,
     type DebtRecord
 } from '../firebase/db';
+import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
 import {
     Users,
     UserPlus,
@@ -67,8 +68,9 @@ export default function DebtTrackerPage() {
             const d = await getDebtRecords(user.uid);
             setDebts(d);
             if (accounts.length > 0 && !paymentAccountId) {
-                const defaultAcc = accounts.find(acc => acc.type === 'wallet') || accounts[0];
-                setPaymentAccountId(defaultAcc.id || '');
+                const leafAccounts = getLeafAccounts(accounts);
+                const defaultAcc = leafAccounts.find(acc => acc.type === 'wallet') || leafAccounts[0] || accounts[0];
+                setPaymentAccountId(defaultAcc?.id || '');
             }
         } catch (error) {
             console.error('Error loading debt records:', error);
@@ -637,9 +639,30 @@ export default function DebtTrackerPage() {
                                         onChange={(e) => setPaymentAccountId(e.target.value)}
                                     >
                                         <option value="">Do not record bank deposit</option>
-                                        {accounts.map((acc) => (
-                                            <option key={acc.id} value={acc.id}>{acc.name} ({acc.type})</option>
-                                        ))}
+                                        {(() => {
+                                            const hierarchy = buildAccountHierarchy(accounts);
+                                            return (
+                                                <React.Fragment>
+                                                    {hierarchy.parentGroups.map(group => (
+                                                        <React.Fragment key={group.account.id}>
+                                                            <option disabled value="">
+                                                                ── {group.account.name} ──
+                                                            </option>
+                                                            {group.children.map(child => (
+                                                                <option key={child.id} value={child.id}>
+                                                                    &nbsp;&nbsp;&nbsp;&nbsp;{child.name} ({child.type})
+                                                                </option>
+                                                            ))}
+                                                        </React.Fragment>
+                                                    ))}
+                                                    {hierarchy.standaloneAccounts.map(acc => (
+                                                        <option key={acc.id} value={acc.id}>
+                                                            {acc.name} ({acc.type})
+                                                        </option>
+                                                    ))}
+                                                </React.Fragment>
+                                            );
+                                        })()}
                                     </select>
                                     <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
                                         Selecting an account will automatically increment your account balance.

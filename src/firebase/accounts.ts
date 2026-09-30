@@ -23,6 +23,7 @@ export interface Account {
     creditLimit?: number;
     statementClosingDay?: number;
     paymentDueDay?: number;
+    parentAccountId?: string;
     createdAt?: Date;
 }
 

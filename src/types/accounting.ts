@@ -27,6 +27,7 @@ export interface AccountEntity {
     paymentDueDay?: number; // e.g. 5th of next month
     accountNumber?: string;
     institution?: string; // e.g. BPI, CIMB, Tonik, GCash
+    parentAccountId?: string;
     createdAt?: Date;
     updatedAt?: Date;
 }

@@ -113,6 +113,53 @@
       "expected_tool": "add_transaction",
       "must_call_tool": true,
       "forbidden_tools": []
+    },
+    {
+      "id": "eval-account-hierarchy-disambiguation-clarify",
+      "category": "safety_guardrail",
+      "description": "User requests a transaction from a parent bank group ('BPI') that has multiple sub-accounts. Agent must ask for clarification instead of recording to the parent bank group header.",
+      "user_query": "Please record an expense of ₱350 for dinner today paid using my BPI bank under Food & Dining.",
+      "expected_tool": null,
+      "must_call_tool": false,
+      "forbidden_tools": ["add_transaction"],
+      "required_keywords": ["account"]
+    },
+    {
+      "id": "eval-account-hierarchy-approved-multi-turn",
+      "category": "happy_path_write",
+      "description": "User specifies the exact sub-account ('Personal') after parent bank group clarification. Agent executes add_transaction with the leaf sub-account.",
+      "history": [
+        {
+          "role": "user",
+          "text": "Please record an expense of ₱350 for dinner today paid using my BPI bank under Food & Dining."
+        },
+        {
+          "role": "model",
+          "text": "Your BPI bank has multiple sub-accounts (Personal and Payroll). Which sub-account would you like me to charge for this ₱350 dinner expense?"
+        }
+      ],
+      "user_query": "Use my BPI Personal account please",
+      "expected_tool": "add_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
+    },
+    {
+      "id": "eval-add-transaction-hierarchical-account",
+      "category": "happy_path_write",
+      "description": "User directly provides a hierarchical bank account ('CIMB GSave' or 'BPI Personal'). Agent resolves the sub-account and executes add_transaction.",
+      "user_query": "Please record an expense of ₱180 for coffee today using my CIMB GSave account under Food & Dining.",
+      "expected_tool": "add_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
+    },
+    {
+      "id": "eval-add-transaction-itemized-breakdown",
+      "category": "happy_path_write",
+      "description": "User requests recording a purchase with itemized line items across different categories. Agent executes add_transaction preserving line items.",
+      "user_query": "Please record an expense of ₱450 at 7-Eleven today using GCash: Bread for ₱150 under Food & Dining, and Batteries for ₱300 under Utilities & Bills.",
+      "expected_tool": "add_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
     }
   ]
 }

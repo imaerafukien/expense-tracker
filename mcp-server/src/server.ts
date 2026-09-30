@@ -122,7 +122,7 @@ function createMcpServerForUser(userId: string) {
                 },
                 {
                     name: 'get_accounts',
-                    description: 'Retrieve all financial accounts, digital wallets, and cards configured for the authenticated user.',
+                    description: 'Retrieve all financial accounts, digital wallets, and cards configured for the authenticated user, including bank hierarchy (parent bank groups, sub-accounts with parentAccountName and fullName).',
                     inputSchema: {
                         type: 'object',
                         properties: {}
@@ -130,7 +130,7 @@ function createMcpServerForUser(userId: string) {
                 },
                 {
                     name: 'add_transaction',
-                    description: 'Create and persist a new financial transaction in Firestore for the authenticated user. Automatically registers new categories.',
+                    description: 'Create and persist a new financial transaction in Firestore for the authenticated user. Automatically registers new categories and supports bank hierarchies and itemized breakdowns.',
                     inputSchema: {
                         type: 'object',
                         properties: {
@@ -138,12 +138,29 @@ function createMcpServerForUser(userId: string) {
                             amount: { type: 'number', description: 'Monetary amount in PHP' },
                             category: { type: 'string', description: 'Category name (e.g. Food & Dining, Freelance / Gig)' },
                             categoryId: { type: 'string', description: 'Category ID' },
-                            account: { type: 'string', description: 'Account name (e.g. BPI, GCash)' },
+                            account: { type: 'string', description: 'Account name or hierarchical name (e.g. BPI - Personal, CIMB - GSave, GCash)' },
                             accountId: { type: 'string', description: 'Account ID' },
+                            toAccount: { type: 'string', description: 'Destination account name or hierarchical name for transfers (e.g. Maya, CIMB - GSave)' },
+                            toAccountId: { type: 'string', description: 'Destination account ID for transfers' },
                             date: { type: 'string', description: 'ISO Date YYYY-MM-DD' },
                             merchant: { type: 'string', description: 'Store/Merchant name' },
                             note: { type: 'string', description: 'Optional notes' },
                             receiptUrl: { type: 'string', description: 'Storage URL of receipt' },
+                            itemizedBreakdown: {
+                                type: 'array',
+                                description: 'Optional list of itemized receipt items with categories and prices.',
+                                items: {
+                                    type: 'object',
+                                    properties: {
+                                        name: { type: 'string', description: 'Item name' },
+                                        price: { type: 'number', description: 'Line item price' },
+                                        proratedTotal: { type: 'number', description: 'Prorated share of total' },
+                                        category: { type: 'string', description: 'Item-level category name' },
+                                        categoryId: { type: 'string', description: 'Item-level category ID' }
+                                    },
+                                    required: ['name', 'price']
+                                }
+                            },
                             confirmed: { type: 'boolean', description: 'Set to true if user has explicitly confirmed this high-value transaction in the conversation.' }
                         },
                         required: ['type', 'amount', 'date']

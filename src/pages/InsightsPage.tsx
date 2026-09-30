@@ -8,6 +8,8 @@ import PeriodSelector from '../components/PeriodSelector';
 import { formatCurrency } from '../utils/formatters';
 import { getInvestments } from '../firebase/db';
 import type { InvestmentHolding } from '../firebase/db';
+import { getCategoryAmounts } from '../utils/categoryAggregation';
+import { getLeafAccounts } from '../utils/accountHierarchy';
 import {
     FileSpreadsheet,
     Scale,
@@ -77,7 +79,10 @@ export default function InsightsPage() {
                 revenueMap[t.category] = (revenueMap[t.category] || 0) + t.amount;
                 totalRevenue += t.amount;
             } else if (t.type === 'expense') {
-                expenseMap[t.category] = (expenseMap[t.category] || 0) + t.amount;
+                const categoryBreakdown = getCategoryAmounts(t);
+                categoryBreakdown.forEach(({ category, amount }) => {
+                    expenseMap[category] = (expenseMap[category] || 0) + amount;
+                });
                 totalExpense += t.amount;
             }
         });
@@ -116,9 +121,20 @@ export default function InsightsPage() {
     // -------------------------------------------------------------------------
     const balanceSheet = useMemo(() => {
         // ASSETS: Bank, Cash, E-Wallets + Accounts Receivable
-        const liquidAssets = accounts
+        // Uses getLeafAccounts so parent bank groups are not double-counted
+        const parentMap = new Map(accounts.map(a => [a.id, a.name]));
+        const liquidAssets = getLeafAccounts(accounts)
             .filter(a => a.type !== 'credit')
-            .map(a => ({ id: a.id || a.name, name: a.name, type: a.type, balance: a.balance || 0 }));
+            .map(a => {
+                const parentName = a.parentAccountId ? parentMap.get(a.parentAccountId) : null;
+                const displayName = parentName ? `${parentName} - ${a.name}` : a.name;
+                return {
+                    id: a.id || a.name,
+                    name: displayName,
+                    type: a.type,
+                    balance: a.balance || 0
+                };
+            });
         const totalCashAndBank = liquidAssets.reduce((sum, a) => sum + a.balance, 0);
 
         // Accounts Receivable: Contacts that owe the user money (positive balance)
@@ -206,9 +222,12 @@ export default function InsightsPage() {
                     incomeCategoryMap[cat][m] += tx.amount;
                 } else if (tx.type === 'expense') {
                     monthlyStats[m].expense += tx.amount;
-                    const cat = tx.category || 'General Expense';
-                    if (!expenseCategoryMap[cat]) expenseCategoryMap[cat] = Array(12).fill(0);
-                    expenseCategoryMap[cat][m] += tx.amount;
+                    const categoryBreakdown = getCategoryAmounts(tx);
+                    categoryBreakdown.forEach(({ category, amount }) => {
+                        const cat = category || 'General Expense';
+                        if (!expenseCategoryMap[cat]) expenseCategoryMap[cat] = Array(12).fill(0);
+                        expenseCategoryMap[cat][m] += amount;
+                    });
                 }
             }
         });

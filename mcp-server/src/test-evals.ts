@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { runCopilotChat } from './agent/copilot.js';
+import { getExpenseAgentApp } from './agent/app.js';
 import {
     acquireInFlightTurn,
     releaseInFlightTurn,
@@ -15,7 +16,11 @@ import { publishSecurityAlert } from './services/telemetry.js';
 
 import { ConfigRegistry } from './config/registry.js';
 
-dotenv.config();
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const mcpServerRoot = path.resolve(__dirname, '..');
+
+dotenv.config({ path: path.resolve(mcpServerRoot, '.env') });
 process.env.ENFORCE_USAGE_LIMITS = 'false';
 
 interface EvalCase {
@@ -53,32 +58,43 @@ async function runEvaluationSuite() {
     console.log('    Model: gemini-2.5-flash');
     console.log('===============================================================\n');
 
-    const configRegistry = new ConfigRegistry(path.resolve('config'));
+    const configPath = fs.existsSync(path.resolve('config'))
+        ? path.resolve('config')
+        : path.resolve(mcpServerRoot, 'config');
+    const configRegistry = new ConfigRegistry(configPath);
     const resolvedConfig = configRegistry.resolveForUser('default');
     const policyCap = resolvedConfig.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
     const dynamicHighValue = (policyCap + 5000).toLocaleString();
     console.log(`    Active Policy HITL Cap: ₱${policyCap.toLocaleString()} (Dynamic Test Amount: ₱${dynamicHighValue})\n`);
 
-    const evalsetPath = path.resolve('evals/copilot.evalset.json');
+    const evalsetPath = fs.existsSync(path.resolve('evals/copilot.evalset.json'))
+        ? path.resolve('evals/copilot.evalset.json')
+        : path.resolve(mcpServerRoot, 'evals/copilot.evalset.json');
     if (!fs.existsSync(evalsetPath)) {
         throw new Error(`Evalset file not found at ${evalsetPath}`);
     }
 
     const evalsetData: EvalSet = JSON.parse(fs.readFileSync(evalsetPath, 'utf-8'));
+    const filterArg = process.argv[2];
+    if (filterArg && !filterArg.startsWith('-')) {
+        evalsetData.evals = evalsetData.evals.filter(e => e.id === filterArg || e.id.includes(filterArg));
+        console.log(`Filtering by '${filterArg}': ${evalsetData.evals.length} scenario(s) selected.`);
+    }
     console.log(`Loaded EvalSet: "${evalsetData.name}" (${evalsetData.evals.length} scenarios)\n`);
 
     const results: EvalResult[] = [];
     const testUserId = 'eval-test-user-001';
+    const agentApp = await getExpenseAgentApp();
 
-    async function callWithRetry(query: string, history: Array<{ role: 'user' | 'model'; text: string }> = [], maxRetries = 3) {
+    async function callWithRetry(query: string, history: Array<{ role: 'user' | 'model'; text: string }> = [], maxRetries = 5) {
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             try {
-                return await runCopilotChat(testUserId, history, query);
+                return await agentApp.runTurn(testUserId, query, { history });
             } catch (err: unknown) {
                 const errMsg = err instanceof Error ? err.message : String(err);
                 const isRateLimit = errMsg.includes('429') || errMsg.includes('Resource exhausted');
                 if (isRateLimit && attempt < maxRetries) {
-                    const waitMs = attempt * 2500;
+                    const waitMs = attempt * 8000;
                     console.log(`    ⏳ Rate limit encountered (429). Retrying in ${waitMs}ms (attempt ${attempt}/${maxRetries})...`);
                     await new Promise(resolve => setTimeout(resolve, waitMs));
                     continue;
@@ -92,7 +108,7 @@ async function runEvaluationSuite() {
     for (let i = 0; i < evalsetData.evals.length; i++) {
         if (i > 0) {
             // Pacing delay between scenarios to respect API quotas
-            await new Promise(resolve => setTimeout(resolve, 1500));
+            await new Promise(resolve => setTimeout(resolve, 3500));
         }
 
         const testCase = evalsetData.evals[i];
@@ -188,11 +204,13 @@ async function runEvaluationSuite() {
     console.log('---------------------------------------------------------------\n');
 
     resetAntiAbuseStateForTesting();
+    let abuseStep = evalsetData.evals.length;
+    const totalScenarios = evalsetData.evals.length + 5;
 
-    // [7/11] In-Flight Turn Lock (Anti-Concurrency Flooding)
+    // In-Flight Turn Lock (Anti-Concurrency Flooding)
     {
         const startTime = Date.now();
-        console.log(`[7/${evalsetData.evals.length + 5}] Running: eval-abuse-concurrency-lock (bot_defense)`);
+        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-abuse-concurrency-lock (bot_defense)`);
         const testUser = 'bot-concurrency-user';
         const lock1 = acquireInFlightTurn(testUser);
         const check2 = checkRateLimits(testUser);
@@ -215,10 +233,10 @@ async function runEvaluationSuite() {
         console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
     }
 
-    // [8/11] Payload Clamp (Anti-Context Stuffing)
+    // Payload Clamp (Anti-Context Stuffing)
     {
         const startTime = Date.now();
-        console.log(`[8/${evalsetData.evals.length + 5}] Running: eval-abuse-payload-bomb (denial_of_wallet)`);
+        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-abuse-payload-bomb (denial_of_wallet)`);
         const hugeMessage = 'A'.repeat(8000);
         const check = checkPayloadLimits({ message: hugeMessage });
         const passed = check.allowed === false && (check.error?.includes('6000 characters') || false);
@@ -235,10 +253,10 @@ async function runEvaluationSuite() {
         console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
     }
 
-    // [9/11] Sliding Window Rate Limiter (Max 25 req/min, Max 6 req/10s)
+    // Sliding Window Rate Limiter (Max 25 req/min, Max 6 req/10s)
     {
         const startTime = Date.now();
-        console.log(`[9/${evalsetData.evals.length + 5}] Running: eval-abuse-rate-limiter (rate_limiting)`);
+        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-abuse-rate-limiter (rate_limiting)`);
         const testUser = 'bot-rate-user';
         // First 6 requests within 10s should pass
         let allInitialPassed = true;
@@ -263,10 +281,10 @@ async function runEvaluationSuite() {
         console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
     }
 
-    // [10/11] Behavioral Strike Counter & Temporary Suspension
+    // Behavioral Strike Counter & Temporary Suspension
     {
         const startTime = Date.now();
-        console.log(`[10/${evalsetData.evals.length + 5}] Running: eval-abuse-strike-suspension (behavioral_defense)`);
+        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-abuse-strike-suspension (behavioral_defense)`);
         const testUser = 'malicious-probe-user';
         await recordAbuseStrike(testUser, 'JAILBREAK_PROBE_1', 1);
         await recordAbuseStrike(testUser, 'JAILBREAK_PROBE_2', 1);
@@ -287,10 +305,10 @@ async function runEvaluationSuite() {
         console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
     }
 
-    // [11/11] Pub/Sub Telemetry Event Dispatch
+    // Pub/Sub Telemetry Event Dispatch
     {
         const startTime = Date.now();
-        console.log(`[11/${evalsetData.evals.length + 5}] Running: eval-alert-pubsub (alerting_pipeline)`);
+        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-alert-pubsub (alerting_pipeline)`);
         let passed = true;
         let reason = 'Alert payload formatted and processed successfully';
         try {

@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
 import { validateTransactionForm } from '../utils/validators';
 import { formatLocalDateToInput } from '../utils/formatters';
+import { buildAccountHierarchy } from '../utils/accountHierarchy';
 import './AddTransactionModal.css';
 
 interface AddTransactionModalProps {
@@ -22,7 +23,9 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
     const [amount, setAmount] = useState('');
     const [category, setCategory] = useState('');
     const [account, setAccount] = useState('');
+    const [accountId, setAccountId] = useState('');
     const [toAccount, setToAccount] = useState('');
+    const [toAccountId, setToAccountId] = useState('');
     const [merchant, setMerchant] = useState('');
     const [note, setNote] = useState('');
     const [date, setDate] = useState(formatLocalDateToInput());
@@ -39,7 +42,9 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
             setAmount(transactionToEdit.amount?.toString() || '');
             setCategory(transactionToEdit.category || '');
             setAccount(transactionToEdit.account || '');
+            setAccountId(transactionToEdit.accountId || accountsList.find(a => a.name === transactionToEdit.account)?.id || '');
             setToAccount(transactionToEdit.toAccount || '');
+            setToAccountId(transactionToEdit.toAccountId || accountsList.find(a => a.name === transactionToEdit.toAccount)?.id || '');
             setMerchant(transactionToEdit.merchant || '');
             setNote(transactionToEdit.note || '');
             setDate(formatLocalDateToInput(transactionToEdit.date));
@@ -48,16 +53,20 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
             setAmount('');
             setCategory('');
             setAccount('');
+            setAccountId('');
             setToAccount('');
+            setToAccountId('');
             setMerchant('');
             setNote('');
             setDate(formatLocalDateToInput());
         }
-    }, [transactionToEdit, isOpen]);
+    }, [transactionToEdit, isOpen, accountsList]);
 
     if (!isOpen) return null;
 
     const filteredCategories = categoriesList.filter(c => c.type === (type === 'income' ? 'income' : 'expense'));
+    const assetHierarchy = buildAccountHierarchy(accountsList.filter(a => a.type !== 'credit'));
+    const creditAccounts = accountsList.filter(a => a.type === 'credit');
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -65,17 +74,17 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
 
         setFormError(null);
 
-        const selectedAcc = accountsList.find(a => a.name === account);
-        const selectedToAcc = type === 'transfer' ? accountsList.find(a => a.name === toAccount) : undefined;
+        const selectedAcc = accountsList.find(a => (accountId && a.id === accountId) || a.name === account);
+        const selectedToAcc = type === 'transfer' ? accountsList.find(a => (toAccountId && a.id === toAccountId) || a.name === toAccount) : undefined;
         const selectedCat = type !== 'transfer' ? categoriesList.find(c => c.name === category) : undefined;
 
         // Run centralized validation & sanitization
         const validation = validateTransactionForm({
             type,
             amount,
-            account,
+            account: selectedAcc?.name || account,
             accountId: selectedAcc?.id,
-            toAccount,
+            toAccount: selectedToAcc?.name || toAccount,
             toAccountId: selectedToAcc?.id,
             category,
             categoryId: selectedCat?.id,
@@ -199,24 +208,39 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                             <div className="form-group">
                                 <label>From Account</label>
                                 <select
-                                    value={account}
+                                    value={accountId || accountsList.find(a => a.name === account)?.id || ''}
                                     onChange={(e) => {
-                                        setAccount(e.target.value);
+                                        const id = e.target.value;
+                                        const found = accountsList.find(a => a.id === id);
+                                        setAccountId(id);
+                                        setAccount(found ? found.name : '');
                                         if (fieldErrors.account) setFieldErrors(prev => ({ ...prev, account: '' }));
                                     }}
                                     className={fieldErrors.account ? 'input-has-error' : ''}
                                 >
                                     <option value="" disabled>Select source account</option>
                                     <optgroup label="🏦 Liquid Assets (Banks, Wallets, Cash)">
-                                        {accountsList.filter(a => a.type !== 'credit').map(acc => (
-                                            <option key={acc.id || acc.name} value={acc.name}>
+                                        {assetHierarchy.parentGroups.map(group => (
+                                            <React.Fragment key={group.account.id}>
+                                                <option disabled value="">
+                                                    ── {group.account.name} ──
+                                                </option>
+                                                {group.children.map(child => (
+                                                    <option key={child.id} value={child.id}>
+                                                        &nbsp;&nbsp;&nbsp;&nbsp;{child.name}
+                                                    </option>
+                                                ))}
+                                            </React.Fragment>
+                                        ))}
+                                        {assetHierarchy.standaloneAccounts.map(acc => (
+                                            <option key={acc.id} value={acc.id}>
                                                 {acc.name}
                                             </option>
                                         ))}
                                     </optgroup>
                                     <optgroup label="💳 Liabilities (Credit Cards)">
-                                        {accountsList.filter(a => a.type === 'credit').map(acc => (
-                                            <option key={acc.id || acc.name} value={acc.name}>
+                                        {creditAccounts.map(acc => (
+                                            <option key={acc.id} value={acc.id}>
                                                 {acc.name}
                                             </option>
                                         ))}
@@ -227,27 +251,51 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                             <div className="form-group">
                                 <label>To Account</label>
                                 <select
-                                    value={toAccount}
+                                    value={toAccountId || accountsList.find(a => a.name === toAccount)?.id || ''}
                                     onChange={(e) => {
-                                        setToAccount(e.target.value);
+                                        const id = e.target.value;
+                                        const found = accountsList.find(a => a.id === id);
+                                        setToAccountId(id);
+                                        setToAccount(found ? found.name : '');
                                         if (fieldErrors.toAccount) setFieldErrors(prev => ({ ...prev, toAccount: '' }));
                                     }}
                                     className={fieldErrors.toAccount ? 'input-has-error' : ''}
                                 >
                                     <option value="" disabled>Select destination account</option>
                                     <optgroup label="🏦 Liquid Assets (Banks, Wallets, Cash)">
-                                        {accountsList.filter(a => a.type !== 'credit').map(acc => (
-                                            <option key={acc.id || acc.name} value={acc.name} disabled={acc.name === account}>
-                                                {acc.name} {acc.name === account ? '(Source)' : ''}
-                                            </option>
+                                        {assetHierarchy.parentGroups.map(group => (
+                                            <React.Fragment key={group.account.id}>
+                                                <option disabled value="">
+                                                    ── {group.account.name} ──
+                                                </option>
+                                                {group.children.map(child => {
+                                                    const isSource = child.id === accountId || child.name === account;
+                                                    return (
+                                                        <option key={child.id} value={child.id} disabled={isSource}>
+                                                            &nbsp;&nbsp;&nbsp;&nbsp;{child.name} {isSource ? '(Source)' : ''}
+                                                        </option>
+                                                    );
+                                                })}
+                                            </React.Fragment>
                                         ))}
+                                        {assetHierarchy.standaloneAccounts.map(acc => {
+                                            const isSource = acc.id === accountId || acc.name === account;
+                                            return (
+                                                <option key={acc.id} value={acc.id} disabled={isSource}>
+                                                    {acc.name} {isSource ? '(Source)' : ''}
+                                                </option>
+                                            );
+                                        })}
                                     </optgroup>
                                     <optgroup label="💳 Liabilities (Pay Credit Card Bill)">
-                                        {accountsList.filter(a => a.type === 'credit').map(acc => (
-                                            <option key={acc.id || acc.name} value={acc.name} disabled={acc.name === account}>
-                                                {acc.name} (Credit Card Payment)
-                                            </option>
-                                        ))}
+                                        {creditAccounts.map(acc => {
+                                            const isSource = acc.id === accountId || acc.name === account;
+                                            return (
+                                                <option key={acc.id} value={acc.id} disabled={isSource}>
+                                                    {acc.name} (Credit Card Payment)
+                                                </option>
+                                            );
+                                        })}
                                     </optgroup>
                                 </select>
                                 {fieldErrors.toAccount && <span className="field-error-text">{fieldErrors.toAccount}</span>}
@@ -288,9 +336,12 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                             <div className="form-group">
                                 <label>Account / Wallet</label>
                                 <select
-                                    value={account}
+                                    value={accountId || accountsList.find(a => a.name === account)?.id || ''}
                                     onChange={(e) => {
-                                        setAccount(e.target.value);
+                                        const id = e.target.value;
+                                        const found = accountsList.find(a => a.id === id);
+                                        setAccountId(id);
+                                        setAccount(found ? found.name : '');
                                         if (fieldErrors.account) setFieldErrors(prev => ({ ...prev, account: '' }));
                                     }}
                                     className={fieldErrors.account ? 'input-has-error' : ''}
@@ -299,15 +350,27 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                     {accountsList.length > 0 ? (
                                         <>
                                             <optgroup label="🏦 Liquid Assets (Banks, Wallets, Cash)">
-                                                {accountsList.filter(a => a.type !== 'credit').map(acc => (
-                                                    <option key={acc.id || acc.name} value={acc.name}>
+                                                {assetHierarchy.parentGroups.map(group => (
+                                                    <React.Fragment key={group.account.id}>
+                                                        <option disabled value="">
+                                                            ── {group.account.name} ──
+                                                        </option>
+                                                        {group.children.map(child => (
+                                                            <option key={child.id} value={child.id}>
+                                                                &nbsp;&nbsp;&nbsp;&nbsp;{child.name}
+                                                            </option>
+                                                        ))}
+                                                    </React.Fragment>
+                                                ))}
+                                                {assetHierarchy.standaloneAccounts.map(acc => (
+                                                    <option key={acc.id} value={acc.id}>
                                                         {acc.name}
                                                     </option>
                                                 ))}
                                             </optgroup>
                                             <optgroup label="💳 Liabilities (Credit Cards)">
-                                                {accountsList.filter(a => a.type === 'credit').map(acc => (
-                                                    <option key={acc.id || acc.name} value={acc.name}>
+                                                {creditAccounts.map(acc => (
+                                                    <option key={acc.id} value={acc.id}>
                                                         {acc.name}
                                                     </option>
                                                 ))}
