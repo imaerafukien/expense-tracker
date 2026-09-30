@@ -65,8 +65,8 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
     if (!isOpen) return null;
 
     const filteredCategories = categoriesList.filter(c => c.type === (type === 'income' ? 'income' : 'expense'));
-    const assetHierarchy = buildAccountHierarchy(accountsList.filter(a => a.type !== 'credit'));
-    const creditAccounts = accountsList.filter(a => a.type === 'credit');
+    const assetHierarchy = buildAccountHierarchy(accountsList.filter(a => a.type !== 'credit'), accountsList);
+    const liabilityHierarchy = buildAccountHierarchy(accountsList.filter(a => a.type === 'credit'), accountsList);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -239,7 +239,19 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                         ))}
                                     </optgroup>
                                     <optgroup label="💳 Liabilities (Credit Cards)">
-                                        {creditAccounts.map(acc => (
+                                        {liabilityHierarchy.parentGroups.map(group => (
+                                            <React.Fragment key={group.account.id}>
+                                                <option disabled value="">
+                                                    ── {group.account.name} ──
+                                                </option>
+                                                {group.children.map(child => (
+                                                    <option key={child.id} value={child.id}>
+                                                        &nbsp;&nbsp;&nbsp;&nbsp;{child.name}
+                                                    </option>
+                                                ))}
+                                            </React.Fragment>
+                                        ))}
+                                        {liabilityHierarchy.standaloneAccounts.map(acc => (
                                             <option key={acc.id} value={acc.id}>
                                                 {acc.name}
                                             </option>
@@ -288,11 +300,26 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                         })}
                                     </optgroup>
                                     <optgroup label="💳 Liabilities (Pay Credit Card Bill)">
-                                        {creditAccounts.map(acc => {
+                                        {liabilityHierarchy.parentGroups.map(group => (
+                                            <React.Fragment key={group.account.id}>
+                                                <option disabled value="">
+                                                    ── {group.account.name} ──
+                                                </option>
+                                                {group.children.map(child => {
+                                                    const isSource = child.id === accountId || child.name === account;
+                                                    return (
+                                                        <option key={child.id} value={child.id} disabled={isSource}>
+                                                            &nbsp;&nbsp;&nbsp;&nbsp;{child.name} (Credit Card Payment) {isSource ? '(Source)' : ''}
+                                                        </option>
+                                                    );
+                                                })}
+                                            </React.Fragment>
+                                        ))}
+                                        {liabilityHierarchy.standaloneAccounts.map(acc => {
                                             const isSource = acc.id === accountId || acc.name === account;
                                             return (
                                                 <option key={acc.id} value={acc.id} disabled={isSource}>
-                                                    {acc.name} (Credit Card Payment)
+                                                    {acc.name} (Credit Card Payment) {isSource ? '(Source)' : ''}
                                                 </option>
                                             );
                                         })}
@@ -369,7 +396,19 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                 ))}
                                             </optgroup>
                                             <optgroup label="💳 Liabilities (Credit Cards)">
-                                                {creditAccounts.map(acc => (
+                                                {liabilityHierarchy.parentGroups.map(group => (
+                                                    <React.Fragment key={group.account.id}>
+                                                        <option disabled value="">
+                                                            ── {group.account.name} ──
+                                                        </option>
+                                                        {group.children.map(child => (
+                                                            <option key={child.id} value={child.id}>
+                                                                &nbsp;&nbsp;&nbsp;&nbsp;{child.name}
+                                                            </option>
+                                                        ))}
+                                                    </React.Fragment>
+                                                ))}
+                                                {liabilityHierarchy.standaloneAccounts.map(acc => (
                                                     <option key={acc.id} value={acc.id}>
                                                         {acc.name}
                                                     </option>

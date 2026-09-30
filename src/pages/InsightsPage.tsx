@@ -149,9 +149,14 @@ export default function InsightsPage() {
         const totalAssets = totalCashAndBank + totalReceivables + totalInvestments;
 
         // LIABILITIES: Credit Cards + Accounts Payable
-        const creditCards = accounts
+        // Uses getLeafAccounts so parent credit card groups are not double-counted
+        const creditCards = getLeafAccounts(accounts)
             .filter(a => a.type === 'credit')
-            .map(a => ({ id: a.id || a.name, name: a.name, balance: a.balance || 0, creditLimit: a.creditLimit }));
+            .map(a => {
+                const parentName = a.parentAccountId ? parentMap.get(a.parentAccountId) : null;
+                const displayName = parentName ? `${parentName} - ${a.name}` : a.name;
+                return { id: a.id || a.name, name: displayName, balance: a.balance || 0, creditLimit: a.creditLimit };
+            });
         const totalCreditCards = creditCards.reduce((sum, c) => sum + c.balance, 0);
 
         // Accounts Payable: Contacts the user owes money to (negative balance)

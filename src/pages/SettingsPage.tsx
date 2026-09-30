@@ -16,7 +16,7 @@ import {
 import { api, type UsageSummary } from '../services/api';
 import { formatCurrency, formatNumber } from '../utils/formatters';
 import { validateRequiredText, validatePositiveAmount } from '../utils/validators';
-import { Wallet, Tag, Plus, User, Edit2, Trash2, Check, X, Sparkles, RefreshCw, Building2, CornerDownRight } from 'lucide-react';
+import { Wallet, Tag, Plus, User, Edit2, Trash2, Check, X, Sparkles, RefreshCw, Building2, CornerDownRight, CreditCard, Banknote } from 'lucide-react';
 import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
 
 export default function SettingsPage() {
@@ -35,7 +35,7 @@ export default function SettingsPage() {
     const [newAccountBalance, setNewAccountBalance] = useState('');
     const [newCreditLimit, setNewCreditLimit] = useState('');
     const [newParentAccountId, setNewParentAccountId] = useState('');
-    const [newParentBankName, setNewParentBankName] = useState('');
+    const [newParentGroupName, setNewParentGroupName] = useState('');
 
     // Editing account state
     const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
@@ -82,15 +82,15 @@ export default function SettingsPage() {
 
         let targetParentId: string | undefined = newParentAccountId || undefined;
 
-        // If user is creating a new parent bank group inline
+        // If user is creating a new parent account group inline
         if (newParentAccountId === '__NEW__') {
-            const parentNameCheck = validateRequiredText(newParentBankName, 'Bank name', 2, 50);
+            const parentNameCheck = validateRequiredText(newParentGroupName, 'Account Group name', 2, 50);
             if (!parentNameCheck.isValid || !parentNameCheck.sanitizedText) {
-                setAccountError(parentNameCheck.error || 'Please enter a valid bank name.');
+                setAccountError(parentNameCheck.error || 'Please enter a valid group name.');
                 return;
             }
 
-            // Check if bank with this name already exists as a root account
+            // Check if account group with this name already exists as a root account
             const existingParent = accounts.find(
                 a => !a.parentAccountId && a.name.toLowerCase() === parentNameCheck.sanitizedText!.toLowerCase()
             );
@@ -101,9 +101,9 @@ export default function SettingsPage() {
                 targetParentId = await addAccount({
                     userId: user.uid,
                     name: parentNameCheck.sanitizedText,
-                    type: 'bank',
+                    type: newAccountType,
                     balance: 0,
-                    color: '#3B82F6'
+                    color: newAccountType === 'credit' ? '#EF4444' : '#3B82F6'
                 });
             }
         }
@@ -118,7 +118,7 @@ export default function SettingsPage() {
         });
 
         if (isDuplicate) {
-            setAccountError('An account with this name already exists in this bank or category.');
+            setAccountError('An account with this name already exists in this account group or category.');
             return;
         }
 
@@ -156,7 +156,7 @@ export default function SettingsPage() {
         setNewAccountBalance('');
         setNewCreditLimit('');
         setNewParentAccountId('');
-        setNewParentBankName('');
+        setNewParentGroupName('');
         setAccountError(null);
         await refreshAccounts();
     };
@@ -181,7 +181,7 @@ export default function SettingsPage() {
             const { collection: col, query: q, where, getDocs, limit } = await import('firebase/firestore');
             const { db: firestoreDb } = await import('../firebase/config');
 
-            // 1. If this account is a parent bank with sub-accounts, check all sub-accounts first
+            // 1. If this account is a parent group with sub-accounts, check all sub-accounts first
             const childAccounts = accounts.filter(a => a.parentAccountId === accountId);
             if (childAccounts.length > 0) {
                 for (const child of childAccounts) {
@@ -193,7 +193,7 @@ export default function SettingsPage() {
                     );
                     const txSnap = await getDocs(txQuery);
                     if (!txSnap.empty) {
-                        const parentName = accounts.find(a => a.id === accountId)?.name || 'this bank';
+                        const parentName = accounts.find(a => a.id === accountId)?.name || 'this account group';
                         alert(
                             `Cannot delete "${parentName}" because its sub-account "${child.name}" has existing transactions. ` +
                             `Please reassign or delete those transactions first.`
@@ -202,7 +202,7 @@ export default function SettingsPage() {
                     }
                 }
 
-                const parentName = accounts.find(a => a.id === accountId)?.name || 'this bank';
+                const parentName = accounts.find(a => a.id === accountId)?.name || 'this account group';
                 if (!window.confirm(`Are you sure you want to delete "${parentName}" and all ${childAccounts.length} of its sub-accounts (${childAccounts.map(c => c.name).join(', ')})?`)) {
                     return;
                 }
@@ -308,12 +308,27 @@ export default function SettingsPage() {
         }
     };
 
-    const potentialBankParents = accounts.filter(a => !a.parentAccountId && a.type === 'bank');
+    const getAccountTypeIcon = (type: string, size = 16, style?: React.CSSProperties) => {
+        switch (type) {
+            case 'wallet':
+                return <Wallet size={size} style={style || { color: '#10B981' }} />;
+            case 'credit':
+                return <CreditCard size={size} style={style || { color: '#EF4444' }} />;
+            case 'cash':
+                return <Banknote size={size} style={style || { color: '#F59E0B' }} />;
+            case 'bank':
+            default:
+                return <Building2 size={size} style={style || { color: 'var(--accent-primary)' }} />;
+        }
+    };
+
+    const potentialAccountParents = accounts.filter(a => !a.parentAccountId);
     const assetAccounts = accounts.filter(a => a.type !== 'credit');
-    const assetHierarchy = buildAccountHierarchy(assetAccounts);
-    const totalAssetBalance = getLeafAccounts(assetAccounts).reduce((sum, a) => sum + (a.balance || 0), 0);
+    const assetHierarchy = buildAccountHierarchy(assetAccounts, accounts);
+    const totalAssetBalance = getLeafAccounts(assetAccounts, accounts).reduce((sum, a) => sum + (a.balance || 0), 0);
     const liabilityAccounts = accounts.filter(a => a.type === 'credit');
-    const totalLiabilityDebt = liabilityAccounts.reduce((sum, a) => sum + Math.abs(a.balance || 0), 0);
+    const liabilityHierarchy = buildAccountHierarchy(liabilityAccounts, accounts);
+    const totalLiabilityDebt = getLeafAccounts(liabilityAccounts, accounts).reduce((sum, a) => sum + Math.abs(a.balance || 0), 0);
 
     return (
         <div className="app-container">
@@ -362,7 +377,7 @@ export default function SettingsPage() {
                                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                                     <input
                                         type="text"
-                                        placeholder={newParentAccountId && newParentAccountId !== '__NEW__' ? "Sub-account name (e.g. GSave, UpSave)" : "Account name (e.g. BPI, CIMB, GCash)"}
+                                        placeholder={newParentAccountId && newParentAccountId !== '__NEW__' ? "Sub-account name (e.g. GSave, UpSave, Rewards Card)" : "Account name (e.g. BPI, CIMB, GCash)"}
                                         value={newAccountName}
                                         onChange={(e) => {
                                             setNewAccountName(e.target.value);
@@ -383,34 +398,37 @@ export default function SettingsPage() {
                                     </select>
                                 </div>
 
-                                {newAccountType === 'bank' && (
-                                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                                        <select
-                                            value={newParentAccountId}
-                                            onChange={(e) => {
-                                                setNewParentAccountId(e.target.value);
-                                                if (accountError) setAccountError(null);
-                                            }}
+                                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                    <select
+                                        value={newParentAccountId}
+                                        onChange={(e) => {
+                                            setNewParentAccountId(e.target.value);
+                                            if (accountError) setAccountError(null);
+                                        }}
+                                        style={{ flex: '1 1 180px' }}
+                                    >
+                                        <option value="">── Standalone (No Parent Group) ──</option>
+                                        {potentialAccountParents.map(p => (
+                                            <option key={p.id} value={p.id}>Under Group: {p.name} ({p.type})</option>
+                                        ))}
+                                        <option value="__NEW__">+ New Account Group...</option>
+                                    </select>
+                                    {newParentAccountId === '__NEW__' && (
+                                        <input
+                                            type="text"
+                                            placeholder={
+                                                newAccountType === 'bank' ? "New Group Name (e.g. BPI, CIMB, Tonik)" :
+                                                newAccountType === 'wallet' ? "New Group Name (e.g. GCash, Maya, PayPal)" :
+                                                newAccountType === 'credit' ? "New Group Name (e.g. BPI Credit, Citi, UnionBank)" :
+                                                "New Group Name (e.g. Cash Envelopes)"
+                                            }
+                                            value={newParentGroupName}
+                                            onChange={(e) => setNewParentGroupName(e.target.value)}
                                             style={{ flex: '1 1 180px' }}
-                                        >
-                                            <option value="">── Standalone (No Parent Bank) ──</option>
-                                            {potentialBankParents.map(p => (
-                                                <option key={p.id} value={p.id}>Under Bank: {p.name}</option>
-                                            ))}
-                                            <option value="__NEW__">+ New Bank Group...</option>
-                                        </select>
-                                        {newParentAccountId === '__NEW__' && (
-                                            <input
-                                                type="text"
-                                                placeholder="New Bank Name (e.g. CIMB, Tonik)"
-                                                value={newParentBankName}
-                                                onChange={(e) => setNewParentBankName(e.target.value)}
-                                                style={{ flex: '1 1 180px' }}
-                                                required
-                                            />
-                                        )}
-                                    </div>
-                                )}
+                                            required
+                                        />
+                                    )}
+                                </div>
 
                                 <div style={{ display: 'flex', gap: '0.5rem' }}>
                                     <input
@@ -461,13 +479,13 @@ export default function SettingsPage() {
                                         </span>
                                     </div>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                                        {/* 1. Parent Bank Groups with sub-accounts */}
+                                        {/* 1. Parent Account Groups with sub-accounts */}
                                         {assetHierarchy.parentGroups.map(group => (
                                             <div key={group.account.id} style={{ background: 'rgba(255,255,255,0.02)', borderRadius: '0.6rem', border: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
-                                                {/* Parent Bank Header */}
+                                                {/* Parent Group Header */}
                                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                        <Building2 size={16} style={{ color: 'var(--accent-primary)' }} />
+                                                        {getAccountTypeIcon(group.account.type)}
                                                         {editingAccountId === group.account.id ? (
                                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                                                                 <input
@@ -514,7 +532,7 @@ export default function SettingsPage() {
                                                                         setEditParentAccountId('');
                                                                     }}
                                                                     style={{ color: 'var(--text-muted)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                    title="Rename Bank Group"
+                                                                    title="Rename Account Group"
                                                                 >
                                                                     <Edit2 size={13} />
                                                                 </button>
@@ -522,7 +540,7 @@ export default function SettingsPage() {
                                                             <button
                                                                 onClick={() => group.account.id && handleDeleteAccount(group.account.id)}
                                                                 style={{ color: 'var(--danger)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                title="Delete Bank and all sub-accounts"
+                                                                title="Delete Group and all sub-accounts"
                                                             >
                                                                 <Trash2 size={13} />
                                                             </button>
@@ -575,15 +593,15 @@ export default function SettingsPage() {
                                                                         </button>
                                                                     </div>
                                                                     <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Bank Group:</span>
+                                                                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
                                                                         <select
                                                                             value={editParentAccountId}
                                                                             onChange={(e) => setEditParentAccountId(e.target.value)}
                                                                             style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
                                                                         >
                                                                             <option value="">── None (Make Standalone) ──</option>
-                                                                            {potentialBankParents.map(p => (
-                                                                                <option key={p.id} value={p.id}>{p.name}</option>
+                                                                            {potentialAccountParents.filter(p => p.id !== child.id).map(p => (
+                                                                                <option key={p.id} value={p.id}>{p.name} ({p.type})</option>
                                                                             ))}
                                                                         </select>
                                                                     </div>
@@ -652,21 +670,19 @@ export default function SettingsPage() {
                                                                 <X size={16} />
                                                             </button>
                                                         </div>
-                                                        {acc.type === 'bank' && (
-                                                            <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Bank Group:</span>
-                                                                <select
-                                                                    value={editParentAccountId}
-                                                                    onChange={(e) => setEditParentAccountId(e.target.value)}
-                                                                    style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
-                                                                >
-                                                                    <option value="">── None (Standalone) ──</option>
-                                                                    {potentialBankParents.filter(p => p.id !== acc.id).map(p => (
-                                                                        <option key={p.id} value={p.id}>{p.name}</option>
-                                                                    ))}
-                                                                </select>
-                                                            </div>
-                                                        )}
+                                                        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                                            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
+                                                            <select
+                                                                value={editParentAccountId}
+                                                                onChange={(e) => setEditParentAccountId(e.target.value)}
+                                                                style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
+                                                            >
+                                                                <option value="">── None (Standalone) ──</option>
+                                                                {potentialAccountParents.filter(p => p.id !== acc.id).map(p => (
+                                                                    <option key={p.id} value={p.id}>{p.name} ({p.type})</option>
+                                                                ))}
+                                                            </select>
+                                                        </div>
                                                     </div>
                                                 ) : (
                                                     <>
@@ -707,38 +723,218 @@ export default function SettingsPage() {
                                 <div>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', paddingBottom: '0.25rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
                                         <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#f87171', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                                            💳 Liabilities ({liabilityAccounts.length})
+                                            💳 Liabilities ({liabilityHierarchy.transactableAccounts.length})
                                         </span>
                                         <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#f87171' }}>
                                             Total Debt: {formatCurrency(totalLiabilityDebt)}
                                         </span>
                                     </div>
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                                        {liabilityAccounts.map(acc => (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                                        {/* 1. Parent Groups for Liabilities */}
+                                        {liabilityHierarchy.parentGroups.map(group => (
+                                            <div key={group.account.id} style={{ background: 'rgba(255,255,255,0.02)', borderRadius: '0.6rem', border: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
+                                                {/* Parent Group Header */}
+                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                        <CreditCard size={16} style={{ color: '#EF4444' }} />
+                                                        {editingAccountId === group.account.id ? (
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                                <input
+                                                                    type="text"
+                                                                    value={editAccountName}
+                                                                    onChange={(e) => setEditAccountName(e.target.value)}
+                                                                    autoFocus
+                                                                    style={{ padding: '0.2rem 0.4rem', fontSize: '0.85rem' }}
+                                                                />
+                                                                <button
+                                                                    onClick={() => group.account.id && handleSaveAccountEdit(group.account.id)}
+                                                                    style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                    title="Save"
+                                                                >
+                                                                    <Check size={16} />
+                                                                </button>
+                                                                <button
+                                                                    onClick={() => setEditingAccountId(null)}
+                                                                    style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                    title="Cancel"
+                                                                >
+                                                                    <X size={16} />
+                                                                </button>
+                                                            </div>
+                                                        ) : (
+                                                            <>
+                                                                <span style={{ fontWeight: 600, fontSize: '0.92rem' }}>{group.account.name}</span>
+                                                                <span style={{ fontSize: '0.68rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', fontWeight: 500 }}>
+                                                                    {group.children.length} card{group.children.length > 1 ? 's' : ''}
+                                                                </span>
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                        <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#f87171' }}>
+                                                            {formatCurrency(group.totalBalance)} Owed
+                                                        </span>
+                                                        <div style={{ display: 'flex', gap: '0.2rem' }}>
+                                                            {editingAccountId !== group.account.id && (
+                                                                <button
+                                                                    onClick={() => {
+                                                                        setEditingAccountId(group.account.id || null);
+                                                                        setEditAccountName(group.account.name);
+                                                                        setEditParentAccountId('');
+                                                                    }}
+                                                                    style={{ color: 'var(--text-muted)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                    title="Rename Group"
+                                                                >
+                                                                    <Edit2 size={13} />
+                                                                </button>
+                                                            )}
+                                                            <button
+                                                                onClick={() => group.account.id && handleDeleteAccount(group.account.id)}
+                                                                style={{ color: 'var(--danger)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                title="Delete Group and all sub-accounts"
+                                                            >
+                                                                <Trash2 size={13} />
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {/* Sub-Cards List */}
+                                                <div style={{ display: 'flex', flexDirection: 'column', padding: '0.25rem 0.5rem 0.4rem 0.5rem', gap: '0.25rem' }}>
+                                                    {group.children.map(child => (
+                                                        <div
+                                                            key={child.id}
+                                                            style={{
+                                                                display: 'flex',
+                                                                alignItems: 'center',
+                                                                justifyContent: 'space-between',
+                                                                padding: '0.4rem 0.6rem 0.4rem 1.4rem',
+                                                                borderRadius: '0.4rem',
+                                                                background: 'rgba(255,255,255,0.02)',
+                                                                fontSize: '0.85rem',
+                                                                position: 'relative'
+                                                            }}
+                                                        >
+                                                            <div style={{ position: 'absolute', left: '0.45rem', top: '50%', transform: 'translateY(-50%)', color: 'rgba(255,255,255,0.2)' }}>
+                                                                <CornerDownRight size={13} />
+                                                            </div>
+                                                            {editingAccountId === child.id ? (
+                                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', width: '100%' }}>
+                                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                                        <input
+                                                                            type="text"
+                                                                            value={editAccountName}
+                                                                            onChange={(e) => setEditAccountName(e.target.value)}
+                                                                            autoFocus
+                                                                            style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.8rem' }}
+                                                                        />
+                                                                        <button
+                                                                            onClick={() => child.id && handleSaveAccountEdit(child.id)}
+                                                                            style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                            title="Save"
+                                                                        >
+                                                                            <Check size={16} />
+                                                                        </button>
+                                                                        <button
+                                                                            onClick={() => setEditingAccountId(null)}
+                                                                            style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                            title="Cancel"
+                                                                        >
+                                                                            <X size={16} />
+                                                                        </button>
+                                                                    </div>
+                                                                    <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                                                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
+                                                                        <select
+                                                                            value={editParentAccountId}
+                                                                            onChange={(e) => setEditParentAccountId(e.target.value)}
+                                                                            style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
+                                                                        >
+                                                                            <option value="">── None (Make Standalone) ──</option>
+                                                                            {potentialAccountParents.filter(p => p.id !== child.id).map(p => (
+                                                                                <option key={p.id} value={p.id}>{p.name} ({p.type})</option>
+                                                                            ))}
+                                                                        </select>
+                                                                    </div>
+                                                                </div>
+                                                            ) : (
+                                                                <>
+                                                                    <div>
+                                                                        <span style={{ fontWeight: 500 }}>{child.name}</span>
+                                                                        <div style={{ fontSize: '0.72rem', color: '#f87171' }}>
+                                                                            CREDIT CARD • {formatCurrency(child.balance || 0)} Owed
+                                                                            {child.creditLimit ? ` • Limit: ${formatCurrency(child.creditLimit, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}` : ''}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div style={{ display: 'flex', gap: '0.2rem' }}>
+                                                                        <button
+                                                                            onClick={() => {
+                                                                                setEditingAccountId(child.id || null);
+                                                                                setEditAccountName(child.name);
+                                                                                setEditParentAccountId(child.parentAccountId || '');
+                                                                            }}
+                                                                            style={{ color: 'var(--text-muted)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                            title="Edit"
+                                                                        >
+                                                                            <Edit2 size={13} />
+                                                                        </button>
+                                                                        <button
+                                                                            onClick={() => child.id && handleDeleteAccount(child.id)}
+                                                                            style={{ color: 'var(--danger)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                            title="Delete"
+                                                                        >
+                                                                            <Trash2 size={13} />
+                                                                        </button>
+                                                                    </div>
+                                                                </>
+                                                            )}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        ))}
+
+                                        {/* 2. Standalone Liabilities */}
+                                        {liabilityHierarchy.standaloneAccounts.map(acc => (
                                             <div key={acc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.9rem' }}>
                                                 {editingAccountId === acc.id ? (
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', width: '100%' }}>
-                                                        <input
-                                                            type="text"
-                                                            value={editAccountName}
-                                                            onChange={(e) => setEditAccountName(e.target.value)}
-                                                            autoFocus
-                                                            style={{ padding: '0.25rem 0.5rem', fontSize: '0.85rem' }}
-                                                        />
-                                                        <button
-                                                            onClick={() => acc.id && handleSaveAccountEdit(acc.id)}
-                                                            style={{ color: 'var(--success)', padding: '0.25rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                            title="Save"
-                                                        >
-                                                            <Check size={16} />
-                                                        </button>
-                                                        <button
-                                                            onClick={() => setEditingAccountId(null)}
-                                                            style={{ color: 'var(--text-muted)', padding: '0.25rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                            title="Cancel"
-                                                        >
-                                                            <X size={16} />
-                                                        </button>
+                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', width: '100%' }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                            <input
+                                                                type="text"
+                                                                value={editAccountName}
+                                                                onChange={(e) => setEditAccountName(e.target.value)}
+                                                                autoFocus
+                                                                style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.8rem' }}
+                                                            />
+                                                            <button
+                                                                onClick={() => acc.id && handleSaveAccountEdit(acc.id)}
+                                                                style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                title="Save"
+                                                            >
+                                                                <Check size={16} />
+                                                            </button>
+                                                            <button
+                                                                onClick={() => setEditingAccountId(null)}
+                                                                style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                title="Cancel"
+                                                            >
+                                                                <X size={16} />
+                                                            </button>
+                                                        </div>
+                                                        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                                            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
+                                                            <select
+                                                                value={editParentAccountId}
+                                                                onChange={(e) => setEditParentAccountId(e.target.value)}
+                                                                style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
+                                                            >
+                                                                <option value="">── None (Standalone) ──</option>
+                                                                {potentialAccountParents.filter(p => p.id !== acc.id).map(p => (
+                                                                    <option key={p.id} value={p.id}>{p.name} ({p.type})</option>
+                                                                ))}
+                                                            </select>
+                                                        </div>
                                                     </div>
                                                 ) : (
                                                     <>
@@ -754,6 +950,7 @@ export default function SettingsPage() {
                                                                 onClick={() => {
                                                                     setEditingAccountId(acc.id || null);
                                                                     setEditAccountName(acc.name);
+                                                                    setEditParentAccountId(acc.parentAccountId || '');
                                                                 }}
                                                                 style={{ color: 'var(--text-muted)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
                                                                 title="Edit name"

@@ -122,7 +122,7 @@ function createMcpServerForUser(userId: string) {
                 },
                 {
                     name: 'get_accounts',
-                    description: 'Retrieve all financial accounts, digital wallets, and cards configured for the authenticated user, including bank hierarchy (parent bank groups, sub-accounts with parentAccountName and fullName).',
+                    description: 'Retrieve all financial accounts, digital wallets, and cards configured for the authenticated user, including account hierarchy (parent account groups, sub-accounts with parentAccountName and fullName).',
                     inputSchema: {
                         type: 'object',
                         properties: {}
@@ -130,7 +130,7 @@ function createMcpServerForUser(userId: string) {
                 },
                 {
                     name: 'add_transaction',
-                    description: 'Create and persist a new financial transaction in Firestore for the authenticated user. Automatically registers new categories and supports bank hierarchies and itemized breakdowns.',
+                    description: 'Create and persist a new financial transaction in Firestore for the authenticated user. Automatically registers new categories and supports account hierarchies and itemized breakdowns.',
                     inputSchema: {
                         type: 'object',
                         properties: {

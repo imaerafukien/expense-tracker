@@ -224,7 +224,7 @@ export function resolveAccountFromList(
                 .map(a => a.name)
                 .filter(Boolean);
             return {
-                error: `Account '${byId.name}' is a bank group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byId.name} - ${children[0]}').`
+                error: `Account '${byId.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byId.name} - ${children[0]}').`
             };
         }
         return { account: byId };
@@ -239,7 +239,7 @@ export function resolveAccountFromList(
                 .map(a => a.name)
                 .filter(Boolean);
             return {
-                error: `Account '${byFullName.name}' is a bank group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byFullName.name} - ${children[0]}').`
+                error: `Account '${byFullName.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byFullName.name} - ${children[0]}').`
             };
         }
         return { account: byFullName };
@@ -256,7 +256,7 @@ export function resolveAccountFromList(
                 .map(a => a.name)
                 .filter(Boolean);
             return {
-                error: `Account '${byNormalizedFullName.name}' is a bank group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use.`
+                error: `Account '${byNormalizedFullName.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use.`
             };
         }
         return { account: byNormalizedFullName };
@@ -272,7 +272,7 @@ export function resolveAccountFromList(
                 .map(a => a.name)
                 .filter(Boolean);
             return {
-                error: `Account '${candidate.name}' is a bank group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${candidate.name} - ${children[0]}').`
+                error: `Account '${candidate.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${candidate.name} - ${children[0]}').`
             };
         }
         return { account: candidate };

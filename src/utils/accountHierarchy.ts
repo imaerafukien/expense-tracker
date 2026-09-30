@@ -7,7 +7,7 @@ export interface AccountGroupNode {
 }
 
 export interface AccountHierarchy {
-    /** Parent accounts that contain one or more sub-accounts */
+    /** Parent accounts / groups that contain one or more sub-accounts */
     parentGroups: AccountGroupNode[];
     /** Standalone accounts that have no parent and have no children */
     standaloneAccounts: Account[];
@@ -19,51 +19,66 @@ export interface AccountHierarchy {
  * Organizes a flat list of accounts into a hierarchical structure.
  *
  * Concepts:
- * - Parent Bank / Group: An account with `parentAccountId === undefined` that has one or more children.
- * - Sub-Account: An account with `parentAccountId` pointing to its parent bank.
- * - Standalone: An account with no parent and no children (e.g. "GCash" or "Cash on Hand").
+ * - Parent Account / Group: An account with `parentAccountId === undefined` that has one or more children.
+ * - Sub-Account: An account with `parentAccountId` pointing to its parent account group.
+ *   Sub-accounts can be of any type (e.g. Bank, Wallet, Credit Card, Cash).
+ * - Standalone: An account with no parent and no children (e.g. "Cash on Hand" or standalone "GCash").
+ *
+ * @param accounts The target set of accounts to organize (e.g. all accounts, or filtered asset/liability accounts)
+ * @param allAccounts Optional complete accounts list used to resolve cross-type parent groups
  */
-export function buildAccountHierarchy(accounts: Account[]): AccountHierarchy {
-    const parentMap = new Map<string, AccountGroupNode>();
-    const childAccounts: Account[] = [];
-    const potentialParents: Account[] = [];
+export function buildAccountHierarchy(accounts: Account[], allAccounts?: Account[]): AccountHierarchy {
+    const contextAccounts = allAccounts || accounts;
 
-    // Separate accounts into children vs potential root accounts
-    for (const acc of accounts) {
-        if (acc.parentAccountId) {
-            childAccounts.push(acc);
-        } else {
-            potentialParents.push(acc);
+    // All potential parent accounts across the context (accounts with no parentAccountId)
+    const rootAccountsMap = new Map<string, Account>();
+    for (const acc of contextAccounts) {
+        if (!acc.parentAccountId && acc.id) {
+            rootAccountsMap.set(acc.id, acc);
         }
     }
 
-    // Identify which root accounts are actually parents of children
-    const childParentIds = new Set(childAccounts.map(c => c.parentAccountId));
-
-    const parentGroups: AccountGroupNode[] = [];
+    const childAccounts: Account[] = [];
     const standaloneAccounts: Account[] = [];
 
-    for (const root of potentialParents) {
-        if (root.id && childParentIds.has(root.id)) {
-            const children = childAccounts
-                .filter(c => c.parentAccountId === root.id)
-                .sort((a, b) => a.name.localeCompare(b.name));
-
-            const totalBalance = children.reduce((sum, c) => sum + (c.balance || 0), root.balance || 0);
-
-            const groupNode: AccountGroupNode = {
-                account: root,
-                children,
-                totalBalance
-            };
-            parentMap.set(root.id, groupNode);
-            parentGroups.push(groupNode);
+    // Separate accounts in the target set into children vs standalone
+    for (const acc of accounts) {
+        if (acc.parentAccountId && rootAccountsMap.has(acc.parentAccountId)) {
+            childAccounts.push(acc);
         } else {
-            standaloneAccounts.push(root);
+            // Check if this account itself has children in the context
+            const hasChildrenInContext = contextAccounts.some(c => c.parentAccountId === acc.id);
+            if (!hasChildrenInContext) {
+                standaloneAccounts.push(acc);
+            }
         }
     }
 
-    // Sort parent groups by name
+    // Group children by their parent
+    const childrenByParent = new Map<string, Account[]>();
+    for (const child of childAccounts) {
+        const pId = child.parentAccountId!;
+        const list = childrenByParent.get(pId) || [];
+        list.push(child);
+        childrenByParent.set(pId, list);
+    }
+
+    const parentGroups: AccountGroupNode[] = [];
+    for (const [parentId, children] of childrenByParent.entries()) {
+        const parentAcc = rootAccountsMap.get(parentId);
+        if (!parentAcc) continue;
+
+        children.sort((a, b) => a.name.localeCompare(b.name));
+        const totalBalance = children.reduce((sum, c) => sum + (c.balance || 0), 0);
+
+        parentGroups.push({
+            account: parentAcc,
+            children,
+            totalBalance
+        });
+    }
+
+    // Sort parent groups and standalone accounts alphabetically
     parentGroups.sort((a, b) => a.account.name.localeCompare(b.account.name));
     standaloneAccounts.sort((a, b) => a.name.localeCompare(b.name));
 
@@ -85,7 +100,8 @@ export function buildAccountHierarchy(accounts: Account[]): AccountHierarchy {
  * Parent groups display the aggregated total of their children, so only leaf accounts
  * are counted towards net worth and asset calculations.
  */
-export function getLeafAccounts(accounts: Account[]): Account[] {
-    const parentIds = new Set(accounts.map(a => a.parentAccountId).filter(Boolean));
+export function getLeafAccounts(accounts: Account[], allAccounts?: Account[]): Account[] {
+    const context = allAccounts || accounts;
+    const parentIds = new Set(context.map(a => a.parentAccountId).filter(Boolean));
     return accounts.filter(a => !a.id || !parentIds.has(a.id));
 }
