@@ -66,18 +66,23 @@ flowchart TD
 
 To prevent scope creep and maintain development momentum, features are prioritized into strict engineering milestones:
 
-### 3.1 Must Have (Phase 1 — Current Focus)
+### 3.1 Phase 1 (Completed ✅)
 * **Debt Tracker & Accounts Receivable**:
-  * Contacts registry (`name`, `email`, `phone`, `currentBalance`).
-  * Seamless receipt scanner integration: assign deselected line items to contacts.
-  * Debt management view: who owes money, repayment logging, and one-click settlement.
+  * [x] Contacts registry (`name`, `email`, `phone`, `currentBalance`).
+  * [x] Seamless receipt scanner integration: assign deselected line items to contacts.
+  * [x] Debt management view: who owes money, repayment logging, and one-click settlement.
 * **Credit Card Liability Support**:
-  * Distinguish Asset accounts (Banks, Wallets, Cash) from Liability accounts (Credit Cards).
-  * Card charges increase debt; payments from bank decrease debt.
+  * [x] Distinguish Asset accounts (Banks, Wallets, Cash) from Liability accounts (Credit Cards).
+  * [x] Card charges increase debt; payments from bank decrease debt.
+* **Receipt Scanner & OCR Co-Pilot**:
+  * [x] Gemini 2.5 / 3.8 Flash itemized extraction with proportional tax/tip distribution.
+  * [x] File System Access API lock (`showOpenFilePicker`) preventing drag-and-drop collisions.
+  * [x] Inline category creation & smart bulk category token suggestions.
+  * [x] Window-wide global drag-and-drop shield.
 * **Double-Entry Journal Layer**:
-  * Under-the-hood balanced entries for every transaction.
+  * [x] Under-the-hood balanced atomic updates for every transaction.
 
-### 3.2 Should Have (Phase 2)
+### 3.2 Phase 2 (In Progress)
 * **Monthly Accounting Cycles**:
   * Filter dashboard and transactions by month (Jan–Dec).
   * Month-end closing: roll forward ending balances into beginning balances of the next month.
