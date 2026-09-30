@@ -99,7 +99,13 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const [showUpgradeModal, setShowUpgradeModal] = useState<boolean>(false);
 
     const [isDragOver, setIsDragOver] = useState(false);
+    const [hasPendingFileDialog, setHasPendingFileDialog] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
+
+    const handleBrowseClick = () => {
+        setHasPendingFileDialog(true);
+        fileInputRef.current?.click();
+    };
 
     // Bill-Splitting Hook: encapsulates selection state, proportional math, debt allocation, and per-item categories
     const {
@@ -131,6 +137,15 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 .catch(err => console.warn('Could not check storage quota:', err));
         }
     }, [isOpen, user]);
+
+    // Reset pending file dialog flag when native file chooser is cancelled
+    useEffect(() => {
+        const input = fileInputRef.current;
+        if (!input) return;
+        const handleNativeCancel = () => setHasPendingFileDialog(false);
+        input.addEventListener('cancel', handleNativeCancel);
+        return () => input.removeEventListener('cancel', handleNativeCancel);
+    }, []);
 
     const handleCreateCategory = async (newCategoryName: string): Promise<string | void> => {
         if (!user) return;
@@ -226,6 +241,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
     const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
+        setHasPendingFileDialog(false);
         if (file) {
             await processReceiptFile(file);
         }
@@ -422,6 +438,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setPurgeSuccessMsg(null);
         setIsDateEstimated(false);
         setIsDragOver(false);
+        setHasPendingFileDialog(false);
         onClose();
     };
 
@@ -623,7 +640,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                 <button
                                     type="button"
                                     className="receipt-browse-btn"
-                                    onClick={() => fileInputRef.current?.click()}
+                                    onClick={handleBrowseClick}
                                 >
                                     <FolderOpen size={16} />
                                     Browse Files
@@ -666,6 +683,27 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
                     {breakdown && (
                         <>
+                            {/* Windows File Dialog Notice (when user dragged file out of the Open File dialog) */}
+                            {hasPendingFileDialog && (
+                                <div className="receipt-dialog-notice">
+                                    <Info size={18} color="#3B82F6" style={{ flexShrink: 0, marginTop: '2px' }} />
+                                    <div style={{ flex: 1 }}>
+                                        <strong style={{ color: '#BFDBFE' }}>Windows "Open" folder still on your screen?</strong>
+                                        <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: '#93C5FD', opacity: 0.9 }}>
+                                            Since Windows does not automatically dismiss its file dialog when an item is dragged out of it, click <strong>Cancel</strong> or <strong>✕</strong> on that folder window to free up focus. Next time, double-click the file in the dialog or drag directly from your desktop!
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        className="receipt-dialog-notice-dismiss"
+                                        onClick={() => setHasPendingFileDialog(false)}
+                                        title="Dismiss notice"
+                                    >
+                                        <X size={16} />
+                                    </button>
+                                </div>
+                            )}
+
                             {/* Merchant & Metadata Fields */}
                             <div className="receipt-meta-grid">
                                 <div className="receipt-meta-field">
