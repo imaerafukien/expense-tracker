@@ -4,19 +4,23 @@ import {
     subscribeToAccounts,
     subscribeToCategories,
     subscribeToContacts,
+    subscribeToTransactions,
     getAccounts,
     getCategories,
     getContacts,
     type Account,
     type Category,
-    type Contact
+    type Contact,
+    type Transaction
 } from '../firebase/db';
 
 export interface FinancialDataContextType {
     accounts: Account[];
     categories: Category[];
     contacts: Contact[];
+    transactions: Transaction[];
     loading: boolean;
+    loadingTransactions: boolean;
     getAccountById: (id: string | undefined | null) => Account | undefined;
     getCategoryById: (id: string | undefined | null) => Category | undefined;
     getContactById: (id: string | undefined | null) => Contact | undefined;
@@ -43,7 +47,9 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [categories, setCategories] = useState<Category[]>([]);
     const [contacts, setContacts] = useState<Contact[]>([]);
+    const [transactions, setTransactions] = useState<Transaction[]>([]);
     const [loading, setLoading] = useState<boolean>(true);
+    const [loadingTransactions, setLoadingTransactions] = useState<boolean>(true);
     const [prevUserId, setPrevUserId] = useState<string | null>(user?.uid ?? null);
 
     if (user?.uid !== prevUserId) {
@@ -52,9 +58,12 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
             setAccounts([]);
             setCategories([]);
             setContacts([]);
+            setTransactions([]);
             setLoading(false);
+            setLoadingTransactions(false);
         } else {
             setLoading(true);
+            setLoadingTransactions(true);
         }
     }
 
@@ -74,6 +83,7 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         // Safety timeout fallback: if offline or any subscription stalls, unblock the UI
         const safetyTimeout = setTimeout(() => {
             setLoading(false);
+            setLoadingTransactions(false);
         }, 8000);
 
         const unsubAccounts = subscribeToAccounts(
@@ -118,11 +128,24 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
             }
         );
 
+        const unsubTransactions = subscribeToTransactions(
+            user.uid,
+            (txs) => {
+                setTransactions(txs);
+                setLoadingTransactions(false);
+            },
+            (err) => {
+                console.warn('FinancialDataContext: Transactions subscription error', err);
+                setLoadingTransactions(false);
+            }
+        );
+
         return () => {
             clearTimeout(safetyTimeout);
             unsubAccounts();
             unsubCategories();
             unsubContacts();
+            unsubTransactions();
         };
     }, [user]);
 
@@ -168,7 +191,9 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         accounts,
         categories,
         contacts,
+        transactions,
         loading,
+        loadingTransactions,
         getAccountById,
         getCategoryById,
         getContactById,
@@ -179,7 +204,9 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         accounts,
         categories,
         contacts,
+        transactions,
         loading,
+        loadingTransactions,
         getAccountById,
         getCategoryById,
         getContactById,

@@ -83,7 +83,7 @@ export class ExpenseTrackerAgentApp {
     private sessionService: InMemorySessionService;
     private memoryService: InMemoryMemoryService;
     private skillToolset: SkillToolset | null = null;
-    private plugins: any[] = [];
+    private plugins: NonNullable<ConstructorParameters<typeof Runner>[0]['plugins']> = [];
     private activeVariant: ResolvedAgentConfig | null = null;
 
     constructor(configBasePath?: string) {
@@ -151,7 +151,7 @@ export class ExpenseTrackerAgentApp {
         const executedTools: string[] = [];
         const failedTools = new Set<string>();
         let finalReply = '';
-        let auditStatus = 'PASSED';
+        const auditStatus = 'PASSED';
         let pendingConfirmation = false;
         let totalPromptTokens = 0;
         let totalCandidatesTokens = 0;
@@ -186,8 +186,10 @@ export class ExpenseTrackerAgentApp {
                     parts: [{ text: promptToSend }]
                 }
             })) {
-                if ((event as any).errorCode) {
-                    throw new Error(`[ADK Error ${(event as any).errorCode}] ${(event as any).errorMessage || 'Workflow error'}`);
+                const rawEvent = event as unknown as Record<string, unknown>;
+                if (rawEvent.errorCode) {
+                    const errMsg = typeof rawEvent.errorMessage === 'string' ? rawEvent.errorMessage : 'Workflow error';
+                    throw new Error(`[ADK Error ${String(rawEvent.errorCode)}] ${errMsg}`);
                 }
 
                 // Capture natural language response from agent/audit/refusal nodes (ignoring workflow container metadata)
@@ -196,9 +198,9 @@ export class ExpenseTrackerAgentApp {
                                      (typeof event.author === 'string' && event.author.startsWith('expense_copilot'));
 
                 if (isAgentAuthor && event.content?.parts) {
-                    const textParts = event.content.parts
-                        .filter((p: any) => typeof p?.text === 'string')
-                        .map((p: any) => p.text);
+                    const textParts = (event.content.parts as unknown[])
+                        .filter((p: unknown): p is { text: string } => typeof (p as { text?: unknown })?.text === 'string')
+                        .map(p => p.text);
 
                     if (textParts.length > 0) {
                         finalReply = textParts.join(' ');
@@ -215,8 +217,8 @@ export class ExpenseTrackerAgentApp {
                 }
 
                 if (event.content?.parts) {
-                    for (const part of event.content.parts) {
-                        const fr = (part as any)?.functionResponse;
+                    for (const part of event.content.parts as unknown[]) {
+                        const fr = (part as { functionResponse?: { response?: { error?: unknown }; name?: string } })?.functionResponse;
                         if (fr && fr.response?.error && fr.name) {
                             failedTools.add(fr.name);
                             if (fr.name === 'add_transaction') {

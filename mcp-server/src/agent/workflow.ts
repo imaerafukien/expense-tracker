@@ -29,9 +29,12 @@ export function createExpenseCopilotWorkflow(
 
     return new Workflow({
         name: `expense_pipeline_${config.variantName}`,
-        dynamicEntry: async (ctx: NodeContext, input: any) => {
-            const rawMessage = typeof input === 'string' ? input : (input?.message || input?.prompt || '');
-            const clientIp = typeof input === 'object' ? input?.clientIp : undefined;
+        dynamicEntry: async (ctx: NodeContext, input: unknown) => {
+            const inputObj = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : null;
+            const rawMessage = typeof input === 'string'
+                ? input
+                : (typeof inputObj?.message === 'string' ? inputObj.message : typeof inputObj?.prompt === 'string' ? inputObj.prompt : '');
+            const clientIp = typeof inputObj?.clientIp === 'string' ? inputObj.clientIp : undefined;
 
             // 1. Guardrail Execution (Deterministic, $0 cost, <1ms)
             const guardInput: GuardInput = {

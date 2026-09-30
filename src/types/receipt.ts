@@ -10,6 +10,8 @@ export interface ReceiptItem {
     totalPrice: number;
     suggestedCategory: string;
     selected: boolean;
+    category?: string;
+    categoryId?: string;
 }
 
 export interface ReceiptBreakdown {

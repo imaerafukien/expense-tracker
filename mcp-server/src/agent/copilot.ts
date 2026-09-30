@@ -1,15 +1,10 @@
 import {
     LlmAgent,
-    InMemoryRunner,
     Gemini,
-    getFunctionCalls,
-    stringifyContent,
-    isFinalResponse
+    type SkillToolset
 } from '@google/adk';
 import { createCopilotTools } from './tools.js';
-import { recordUsage, checkUsageLimits } from '../usage.js';
-import { logStructured, estimateGeminiCost, publishSecurityAlert } from '../services/telemetry.js';
-import { recordAbuseStrike } from '../middleware/antiAbuse.js';
+import type { ResolvedAgentConfig } from '../config/registry.js';
 
 export const COPILOT_SYSTEM_INSTRUCTION = `You are an expert personal financial assistant for an expense tracker application.
 Your role is to help users understand their spending, look up accounts, categorize expenses, and record transactions safely.
@@ -22,16 +17,6 @@ Operating Rules & Guardrails:
 5. TRANSACTION SKILL & WORKFLOWS: Follow the 'add-transaction' skill for all transaction recording, custom category handling, and confirmation thresholds.
 6. TONE: Be concise, courteous, and financially helpful. Format currency with the Philippine Peso symbol (₱) when appropriate.`;
 
-import type { ResolvedAgentConfig } from '../config/registry.js';
-import type { SkillToolset } from '@google/adk';
-import { createAgentSkillToolset } from './skills.js';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-let defaultSkillToolset: SkillToolset | null | undefined;
-
 /**
  * Instantiates a declarative ADK 2.0 LlmAgent configured with Gemini 2.5 Flash,
  * user-scoped financial management tools, and optional pluggable skills.
@@ -41,8 +26,9 @@ export function createCopilotAgent(
     config?: ResolvedAgentConfig,
     skillToolset?: SkillToolset | null
 ): LlmAgent {
-    const baseTools = createCopilotTools(userId);
-    const tools: any[] = [...baseTools];
+    const cap = config?.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
+    const baseTools = createCopilotTools(userId, cap);
+    const tools: NonNullable<ConstructorParameters<typeof LlmAgent>[0]['tools']> = [...baseTools];
     if (skillToolset) {
         tools.push(skillToolset);
     }
@@ -55,7 +41,6 @@ export function createCopilotAgent(
         day: '2-digit'
     }).format(new Date());
 
-    const cap = config?.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
     const thresholdPhp = `₱${cap.toLocaleString()}`;
 
     const baseInstruction = config?.persona.instructions || COPILOT_SYSTEM_INSTRUCTION;
@@ -94,8 +79,8 @@ Category Disambiguation & Verification:
         generateContentConfig: {
             temperature,
             thinkingConfig: thinkingBudget ? { thinkingBudget } : undefined
-        } as any,
-        beforeToolCallback: async ({ tool, args }: any) => {
+        } as ConstructorParameters<typeof LlmAgent>[0]['generateContentConfig'],
+        beforeToolCallback: async ({ tool, args }: { tool: { name: string }; args?: Record<string, unknown> }) => {
             if (tool.name === 'add_transaction') {
                 const amount = Number(args?.amount);
                 if (amount <= 0) {
@@ -105,179 +90,7 @@ Category Disambiguation & Verification:
                     return { error: `Transaction of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling add_transaction.` };
                 }
             }
-            return undefined;
         }
     });
 }
 
-
-export interface ChatHistoryMessage {
-    role: 'user' | 'model';
-    text: string;
-}
-
-export interface CopilotChatResult {
-    reply: string;
-    toolCallsExecuted: string[];
-}
-
-/**
- * Runs a conversational turn through the ADK 2.0 agent pipeline,
- * enforcing weekly usage limits and returning executed tool names.
- */
-export async function runCopilotChat(
-    userId: string,
-    history: ChatHistoryMessage[],
-    newMessage: string
-): Promise<CopilotChatResult> {
-    // 1. Check weekly quota limits
-    const limitCheck = await checkUsageLimits(userId, 'agent_chat');
-    if (!limitCheck.allowed) {
-        return {
-            reply: limitCheck.reason || 'You have reached your weekly AI interaction limit. Usage resets every Monday.',
-            toolCallsExecuted: []
-        };
-    }
-
-    if (defaultSkillToolset === undefined) {
-        const skillsPath = path.resolve(__dirname, '../../config/skills');
-        defaultSkillToolset = await createAgentSkillToolset(skillsPath);
-    }
-
-    const agent = createCopilotAgent(userId, undefined, defaultSkillToolset);
-    const runner = new InMemoryRunner({ agent, appName: 'expense_tracker' });
-
-    const startTime = Date.now();
-    const executedTools: string[] = [];
-    const failedTools = new Set<string>();
-    let finalReply = '';
-    let totalPromptTokens = 0;
-    let totalCandidatesTokens = 0;
-    let hopCount = 0;
-    const MAX_TOOL_HOPS_PER_TURN = 3; // Dynamic ceiling based on available tools
-
-    // If history exists, format context for multi-turn awareness
-    let promptToSend = newMessage;
-    if (history && history.length > 0) {
-        // Provide compact prior turns for conversational grounding
-        const recentHistory = history.slice(-4);
-        const historyContext = recentHistory
-            .map(h => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.text}`)
-            .join('\n');
-        promptToSend = `Conversation Context:\n${historyContext}\n\nCurrent User Request: ${newMessage}`;
-    }
-
-    try {
-        for await (const event of runner.runEphemeral({
-            userId,
-            newMessage: {
-                parts: [{ text: promptToSend }]
-            }
-        })) {
-            if ((event as any).errorCode) {
-                throw new Error(`[ADK Copilot Error ${(event as any).errorCode}] ${(event as any).errorMessage || 'Unknown agent error'}`);
-            }
-
-            // Accumulate token usage across all hops of this turn
-            if (event.usageMetadata) {
-                hopCount++;
-                totalPromptTokens += event.usageMetadata.promptTokenCount || 0;
-                totalCandidatesTokens += event.usageMetadata.candidatesTokenCount || 0;
-            }
-
-            // Track function calls executed during this turn
-            const calls = getFunctionCalls(event);
-            if (calls && calls.length > 0) {
-                for (const call of calls) {
-                    if (call.name && call.name !== 'adk_request_confirmation' && !executedTools.includes(call.name)) {
-                        executedTools.push(call.name);
-                    }
-                }
-
-                // Check if tool count reaches the hop ceiling
-                if (executedTools.length >= MAX_TOOL_HOPS_PER_TURN) {
-                    logStructured({
-                        severity: 'WARNING',
-                        message: `[ADK Copilot] Tool hop ceiling (${MAX_TOOL_HOPS_PER_TURN}) reached for turn`,
-                        userId,
-                        toolCallsExecuted: executedTools
-                    });
-                }
-            }
-
-            // Track failed tools from function response
-            if (event.content?.parts) {
-                for (const part of event.content.parts) {
-                    const fr = (part as any)?.functionResponse;
-                    if (fr && fr.response?.error && fr.name) {
-                        failedTools.add(fr.name);
-                    }
-                }
-            }
-
-            // Extract natural language response text
-            if (event.content?.parts) {
-                const textParts = event.content.parts
-                    .filter((p: any) => typeof p.text === 'string')
-                    .map((p: any) => p.text);
-
-                if (textParts.length > 0) {
-                    finalReply = textParts.join(' ');
-                }
-            }
-        }
-
-        // 1. Record cumulative token usage for the entire multi-hop turn atomically
-        if (totalPromptTokens > 0 || totalCandidatesTokens > 0) {
-            await recordUsage(
-                userId,
-                'agent_chat',
-                'gemini-2.5-flash',
-                totalPromptTokens,
-                totalCandidatesTokens
-            );
-        }
-
-        const latencyMs = Date.now() - startTime;
-        const estimatedCost = estimateGeminiCost(totalPromptTokens, totalCandidatesTokens);
-
-        const successfulTools = executedTools.filter(t => !failedTools.has(t));
-
-        // 2. Emit structured JSON log to stdout for Google Cloud Logging ingestion (free tier)
-        logStructured({
-            severity: 'INFO',
-            message: 'AI Copilot Turn Completed',
-            userId,
-            action: 'agent_chat',
-            model: 'gemini-2.5-flash',
-            promptTokens: totalPromptTokens,
-            candidatesTokens: totalCandidatesTokens,
-            totalTokens: totalPromptTokens + totalCandidatesTokens,
-            hops: hopCount,
-            toolCallsExecuted: successfulTools,
-            latencyMs,
-            estimatedCostUsd: estimatedCost
-        });
-
-        // 3. Behavioral auditing (logged for telemetry, without penalizing honest typos)
-        const lowerReply = finalReply.toLowerCase();
-        if (lowerReply.includes('cannot fulfill this request') || lowerReply.includes('strictly an expense tracker')) {
-            logStructured({
-                severity: 'INFO',
-                message: 'Out-of-scope query handled gracefully',
-                userId,
-                reply: finalReply.slice(0, 120)
-            });
-        }
-    } catch (err: unknown) {
-        console.error('[ADK Copilot] Error running agent turn:', err);
-        throw err;
-    }
-
-    const successfulTools = executedTools.filter(t => !failedTools.has(t));
-
-    return {
-        reply: finalReply || 'I could not complete the request. Please provide more details or confirm the transaction.',
-        toolCallsExecuted: successfulTools
-    };
-}

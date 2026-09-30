@@ -20,6 +20,7 @@ export interface TransactionItem {
     price: number;
     proratedTotal?: number;
     category?: string;
+    categoryId?: string;
     assignedContactId?: string;
     assignedContactName?: string;
 }

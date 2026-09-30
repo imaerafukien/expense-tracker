@@ -1,38 +1,41 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import RecentTransactions from '../components/RecentTransactions';
 import AddTransactionModal from '../components/AddTransactionModal';
 import ReceiptScannerModal from '../components/ReceiptScannerModal';
+import { ReceiptDropOverlay } from '../components/ReceiptDropOverlay';
+import { useReceiptDropZone } from '../hooks/useReceiptDropZone';
 import { Plus, Search, Filter, Sparkles } from 'lucide-react';
 import { usePeriod } from '../context/PeriodContext';
 import PeriodSelector from '../components/PeriodSelector';
-import { subscribeToTransactions } from '../firebase/db';
 import type { Transaction } from '../firebase/db';
+import { useFinancialData } from '../context/FinancialDataContext';
 
 export default function TransactionsPage() {
-    const { user } = useAuth();
     const { isInPeriod } = usePeriod();
+    const { transactions } = useFinancialData();
     const [searchParams] = useSearchParams();
     const urlQuery = searchParams.get('q') || '';
 
-    const [transactions, setTransactions] = useState<Transaction[]>([]);
     const [userSearchTerm, setUserSearchTerm] = useState<string | null>(null);
     const searchTerm = userSearchTerm !== null ? userSearchTerm : urlQuery;
     const [selectedType, setSelectedType] = useState<'all' | 'income' | 'expense' | 'transfer'>('all');
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+    const [droppedReceiptFile, setDroppedReceiptFile] = useState<File | null>(null);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
 
-    useEffect(() => {
-        if (!user) return;
-        const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
-            setTransactions(txs);
-        });
-        return () => unsubscribe();
-    }, [user]);
+    // Page-level drag and drop: dropping a receipt image anywhere on Transactions launches scanner immediately
+    const { isDragging: isPageDragging, dragProps } = useReceiptDropZone({
+        disabled: isAddModalOpen || isReceiptModalOpen,
+        onFileDropped: (file) => {
+            setDroppedReceiptFile(file);
+            setIsReceiptModalOpen(true);
+        }
+    });
+
 
     const filteredTransactions = transactions.filter((tx) => {
         const matchesPeriod = isInPeriod(tx.date);
@@ -51,7 +54,7 @@ export default function TransactionsPage() {
     };
 
     return (
-        <div className="app-container">
+        <div className="app-container" {...dragProps}>
             <Sidebar />
             <div className="main-wrapper">
                 <Topbar />
@@ -115,6 +118,7 @@ export default function TransactionsPage() {
                 </main>
             </div>
 
+            <ReceiptDropOverlay isVisible={isPageDragging && !isReceiptModalOpen} />
             <AddTransactionModal
                 isOpen={isAddModalOpen}
                 onClose={() => { setIsAddModalOpen(false); setEditingTransaction(null); }}
@@ -122,8 +126,15 @@ export default function TransactionsPage() {
             />
             <ReceiptScannerModal
                 isOpen={isReceiptModalOpen}
-                onClose={() => setIsReceiptModalOpen(false)}
-                onTransactionAdded={() => {}}
+                onClose={() => {
+                    setIsReceiptModalOpen(false);
+                    setDroppedReceiptFile(null);
+                }}
+                onTransactionAdded={() => {
+                    setIsReceiptModalOpen(false);
+                    setDroppedReceiptFile(null);
+                }}
+                initialFile={droppedReceiptFile}
             />
         </div>
     );

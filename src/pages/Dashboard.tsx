@@ -1,6 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import { usePeriod } from '../context/PeriodContext';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
@@ -10,30 +9,31 @@ import BalanceChart from '../components/BalanceChart';
 import RecentTransactions from '../components/RecentTransactions';
 import AddTransactionModal from '../components/AddTransactionModal';
 import ReceiptScannerModal from '../components/ReceiptScannerModal';
+import { ReceiptDropOverlay } from '../components/ReceiptDropOverlay';
+import { useReceiptDropZone } from '../hooks/useReceiptDropZone';
 import { Wallet, TrendingUp, TrendingDown, CreditCard, Plus, Sparkles } from 'lucide-react';
-import { subscribeToTransactions } from '../firebase/db';
 import type { Transaction } from '../firebase/db';
 import { useFinancialData } from '../context/FinancialDataContext';
 
 export default function Dashboard() {
-    const { user } = useAuth();
     const { isInPeriod, periodLabel, selectedMonth } = usePeriod();
-    const { accounts } = useFinancialData();
+
+    const { accounts, transactions } = useFinancialData();
     const navigate = useNavigate();
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+    const [droppedReceiptFile, setDroppedReceiptFile] = useState<File | null>(null);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
-    const [transactions, setTransactions] = useState<Transaction[]>([]);
 
-    useEffect(() => {
-        if (!user) return;
+    // Page-level drag and drop: dropping a receipt image anywhere on Dashboard launches scanner immediately
+    const { isDragging: isPageDragging, dragProps } = useReceiptDropZone({
+        disabled: isAddModalOpen || isReceiptModalOpen,
+        onFileDropped: (file) => {
+            setDroppedReceiptFile(file);
+            setIsReceiptModalOpen(true);
+        }
+    });
 
-        const unsubscribe = subscribeToTransactions(user.uid, (txs) => {
-            setTransactions(txs);
-        });
-
-        return () => unsubscribe();
-    }, [user]);
 
     // Period filtered transactions
     const periodTransactions = useMemo(() => {
@@ -80,7 +80,7 @@ export default function Dashboard() {
     };
 
     return (
-        <div className="app-container">
+        <div className="app-container" {...dragProps}>
             <Sidebar />
             <div className="main-wrapper">
                 <Topbar />
@@ -153,6 +153,7 @@ export default function Dashboard() {
                     </div>
                 </main>
             </div>
+            <ReceiptDropOverlay isVisible={isPageDragging && !isReceiptModalOpen} />
             <AddTransactionModal
                 isOpen={isAddModalOpen}
                 onClose={handleCloseModal}
@@ -160,8 +161,15 @@ export default function Dashboard() {
             />
             <ReceiptScannerModal
                 isOpen={isReceiptModalOpen}
-                onClose={() => setIsReceiptModalOpen(false)}
-                onTransactionAdded={() => setIsReceiptModalOpen(false)}
+                onClose={() => {
+                    setIsReceiptModalOpen(false);
+                    setDroppedReceiptFile(null);
+                }}
+                onTransactionAdded={() => {
+                    setIsReceiptModalOpen(false);
+                    setDroppedReceiptFile(null);
+                }}
+                initialFile={droppedReceiptFile}
             />
         </div>
     );

@@ -364,6 +364,19 @@ textarea:focus {
   border-color: var(--accent-primary);
 }
 
+/* Explicit styling for select dropdown options in dark mode */
+select option {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  padding: 0.5rem;
+}
+
+select option:disabled {
+  color: var(--text-muted);
+  background-color: var(--bg-base);
+}
+
+
 @keyframes fadeIn {
   from {
     opacity: 0;

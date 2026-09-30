@@ -127,9 +127,10 @@ export async function purgeOldestReceiptPhotos(
 
             await deleteObject(fileRef);
             purgedCount++;
-        } catch (error: any) {
+        } catch (error: unknown) {
+            const storageError = error as { code?: string };
             // If the file was already missing (e.g. emulator reset), treat as idempotent success
-            if (error?.code === 'storage/object-not-found') {
+            if (storageError?.code === 'storage/object-not-found') {
                 purgedCount++;
             } else {
                 console.warn(`[AutoPurge] Non-fatal storage deletion failure for ${target.id}:`, error);

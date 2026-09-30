@@ -1,0 +1,236 @@
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { Edit2, Plus, Search, Check, X } from 'lucide-react';
+import type { Category } from '../firebase/categories';
+
+export interface CategoryPickerProps {
+    currentCategory: string;
+    categories: Category[];
+    onSelectCategory: (categoryName: string, categoryId?: string) => void;
+    onCreateCategory?: (newCategoryName: string) => Promise<string | void>;
+    title?: string;
+    align?: 'left' | 'right';
+}
+
+/**
+ * Reusable, accessible inline Category Picker
+ *
+ * Provides:
+ * 1. An interactive pill badge displaying the category name with a subtle pencil icon (✏️).
+ * 2. An anchored popover with instant real-time search filtering.
+ * 3. An inline "➕ Create [Category]" action when typing a new category name.
+ * 4. Case-insensitive auto-aliasing so typing an existing category selects it instead of duplicating.
+ */
+export const CategoryPicker: React.FC<CategoryPickerProps> = ({
+    currentCategory,
+    categories,
+    onSelectCategory,
+    onCreateCategory,
+    title = 'Change category',
+    align = 'left'
+}) => {
+    const [isOpen, setIsOpen] = useState(false);
+    const [searchTerm, setSearchTerm] = useState('');
+    const [isCreating, setIsCreating] = useState(false);
+    const popoverRef = useRef<HTMLDivElement>(null);
+    const inputRef = useRef<HTMLInputElement>(null);
+
+    // Auto-focus search input whenever popover opens
+    useEffect(() => {
+        if (isOpen) {
+            setSearchTerm('');
+            setIsCreating(false);
+            setTimeout(() => inputRef.current?.focus(), 50);
+        }
+    }, [isOpen]);
+
+    // Handle click outside to dismiss popover
+    useEffect(() => {
+        if (!isOpen) return;
+
+        const handleClickOutside = (event: MouseEvent) => {
+            if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+                setIsOpen(false);
+            }
+        };
+
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setIsOpen(false);
+            }
+        };
+
+        document.addEventListener('mousedown', handleClickOutside);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleClickOutside);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isOpen]);
+
+    // Filter available categories matching the search term
+    const filteredCategories = useMemo(() => {
+        const expenseCategories = categories.filter(c => c.type !== 'income');
+        if (!searchTerm.trim()) {
+            return expenseCategories;
+        }
+        const term = searchTerm.toLowerCase().trim();
+        return expenseCategories.filter(c => c.name.toLowerCase().includes(term));
+    }, [categories, searchTerm]);
+
+    // Check if the typed term already matches an existing category exactly
+    const exactMatch = useMemo(() => {
+        const term = searchTerm.toLowerCase().trim();
+        if (!term) return null;
+        return categories.find(c => c.name.toLowerCase() === term);
+    }, [categories, searchTerm]);
+
+    const handleSelectExisting = (cat: Category, e: React.MouseEvent) => {
+        e.stopPropagation();
+        onSelectCategory(cat.name, cat.id);
+        setIsOpen(false);
+    };
+
+    const handleCreateNew = async (e: React.MouseEvent | React.FormEvent) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const trimmed = searchTerm.trim();
+        if (!trimmed || isCreating) return;
+
+        // If it already matches an existing category (case-insensitive), reuse it to avoid duplicate sprawl
+        if (exactMatch) {
+            onSelectCategory(exactMatch.name, exactMatch.id);
+            setIsOpen(false);
+            return;
+        }
+
+        // Format into clean title casing (e.g. "household cleaning" -> "Household Cleaning")
+        const formattedName = trimmed
+            .split(/\s+/)
+            .map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+            .join(' ');
+
+        if (onCreateCategory) {
+            setIsCreating(true);
+            try {
+                const newId = await onCreateCategory(formattedName);
+                onSelectCategory(formattedName, typeof newId === 'string' ? newId : undefined);
+            } catch (err) {
+                console.error('Failed to create new category:', err);
+                // Fallback: still select the name locally
+                onSelectCategory(formattedName);
+            } finally {
+                setIsCreating(false);
+                setIsOpen(false);
+            }
+        } else {
+            onSelectCategory(formattedName);
+            setIsOpen(false);
+        }
+    };
+
+    return (
+        <div
+            className="category-picker-wrapper"
+            style={{ position: 'relative', display: 'inline-block' }}
+            onClick={(e) => e.stopPropagation()}
+        >
+            {/* Interactive Pill Badge */}
+            <button
+                type="button"
+                className="category-pill-btn"
+                onClick={(e) => {
+                    e.stopPropagation();
+                    setIsOpen(prev => !prev);
+                }}
+                title={title}
+                aria-haspopup="dialog"
+                aria-expanded={isOpen}
+            >
+                <span className="category-pill-text">{currentCategory || 'Uncategorized'}</span>
+                <Edit2 size={11} className="category-pill-icon" />
+            </button>
+
+            {/* Anchored Popover */}
+            {isOpen && (
+                <div
+                    ref={popoverRef}
+                    className="category-picker-popover"
+                    style={{
+                        position: 'absolute',
+                        top: 'calc(100% + 4px)',
+                        [align === 'right' ? 'right' : 'left']: 0,
+                        zIndex: 1000
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                >
+                    {/* Search & Input Header */}
+                    <div className="category-picker-search-bar">
+                        <Search size={13} className="category-picker-search-icon" />
+                        <input
+                            ref={inputRef}
+                            type="text"
+                            value={searchTerm}
+                            onChange={(e) => setSearchTerm(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                    handleCreateNew(e);
+                                }
+                            }}
+                            placeholder="Search or add category..."
+                            className="category-picker-search-input"
+                        />
+                        {searchTerm && (
+                            <button
+                                type="button"
+                                onClick={() => setSearchTerm('')}
+                                className="category-picker-clear-btn"
+                                title="Clear search"
+                            >
+                                <X size={12} />
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Scrollable Category Options */}
+                    <div className="category-picker-list">
+                        {/* Option to create a new category if search term does not exactly match */}
+                        {searchTerm.trim().length > 0 && !exactMatch && (
+                            <button
+                                type="button"
+                                className="category-picker-create-btn"
+                                onClick={handleCreateNew}
+                                disabled={isCreating}
+                            >
+                                <Plus size={13} color="var(--accent-primary)" />
+                                <span>
+                                    {isCreating ? 'Creating...' : `Create "${searchTerm.trim()}"`}
+                                </span>
+                            </button>
+                        )}
+
+                        {filteredCategories.map(cat => {
+                            const isCurrent = cat.name.toLowerCase() === (currentCategory || '').toLowerCase();
+                            return (
+                                <button
+                                    key={cat.id || cat.name}
+                                    type="button"
+                                    className={`category-picker-item ${isCurrent ? 'selected' : ''}`}
+                                    onClick={(e) => handleSelectExisting(cat, e)}
+                                >
+                                    <span className="category-item-name">{cat.name}</span>
+                                    {isCurrent && <Check size={13} color="#10b981" />}
+                                </button>
+                            );
+                        })}
+
+                        {filteredCategories.length === 0 && !searchTerm.trim() && (
+                            <div className="category-picker-empty">
+                                No categories found.
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};

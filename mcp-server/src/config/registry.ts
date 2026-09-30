@@ -57,6 +57,59 @@ export interface McpServerConfig {
     };
 }
 
+interface PersonaYamlMeta {
+    id?: string;
+    model?: string;
+    thinkingBudget?: number;
+    temperature?: number;
+    maxTurnOutputTokens?: number;
+    tags?: string[];
+}
+
+interface GuardrailPatternYaml {
+    id: string;
+    regex: string;
+    strikePoints?: number;
+    action?: 'REJECT' | 'SUSPEND' | 'WARN';
+    reason?: string;
+}
+
+interface GuardrailYaml {
+    id?: string;
+    version?: string;
+    maxMessageLength?: number;
+    maxHistoryTurns?: number;
+    disallowedPatterns?: GuardrailPatternYaml[];
+}
+
+interface PolicyYaml {
+    id?: string;
+    version?: string;
+    enforcePositiveAmounts?: boolean;
+    hitlThresholds?: {
+        unconfirmedAmountCapPhp?: number;
+        creditCardCashAdvanceCapPhp?: number;
+    };
+    rules?: {
+        maxTransactionsPerTurn?: number;
+        auditAllModifications?: boolean;
+    };
+}
+
+interface McpServerYaml {
+    id?: string;
+    transport?: 'StreamableHTTP' | 'stdio';
+    url?: string;
+    timeoutMs?: number;
+    headers?: {
+        forwardBearerToken?: boolean;
+    };
+    tools?: {
+        allowed?: string[];
+        disabled?: string[];
+    };
+}
+
 export interface ExperimentVariant {
     trafficPercentage: number;
     persona: string;
@@ -113,7 +166,7 @@ export class ConfigRegistry {
             const raw = fs.readFileSync(path.join(dir, file), 'utf-8');
             const parts = raw.split(/^---$/m);
             if (parts.length >= 3) {
-                const meta = yaml.load(parts[1]) as any;
+                const meta = (yaml.load(parts[1]) || {}) as PersonaYamlMeta;
                 const instructions = parts.slice(2).join('---').trim();
                 const id = meta.id || path.basename(file, '.md');
                 this.personas.set(id, {
@@ -136,10 +189,10 @@ export class ConfigRegistry {
 
         for (const file of fs.readdirSync(dir).filter(f => f.endsWith('.yaml') || f.endsWith('.yml'))) {
             const raw = fs.readFileSync(path.join(dir, file), 'utf-8');
-            const data = yaml.load(raw) as any;
+            const data = (yaml.load(raw) || {}) as GuardrailYaml;
             const id = data.id || path.basename(file, path.extname(file));
 
-            const compiledPatterns: GuardrailPattern[] = (data.disallowedPatterns || []).map((p: any) => {
+            const compiledPatterns: GuardrailPattern[] = (data.disallowedPatterns || []).map((p: GuardrailPatternYaml) => {
                 let flags = '';
                 let patternStr = p.regex;
                 if (patternStr.startsWith('(?i)')) {
@@ -173,7 +226,7 @@ export class ConfigRegistry {
 
         for (const file of fs.readdirSync(dir).filter(f => f.endsWith('.yaml') || f.endsWith('.yml'))) {
             const raw = fs.readFileSync(path.join(dir, file), 'utf-8');
-            const data = yaml.load(raw) as any;
+            const data = (yaml.load(raw) || {}) as PolicyYaml;
             const id = data.id || path.basename(file, path.extname(file));
 
             this.policies.set(id, {
@@ -199,7 +252,7 @@ export class ConfigRegistry {
 
         for (const file of fs.readdirSync(dir).filter(f => f.endsWith('.yaml') || f.endsWith('.yml'))) {
             const raw = fs.readFileSync(path.join(dir, file), 'utf-8');
-            const data = yaml.load(raw) as any;
+            const data = (yaml.load(raw) || {}) as McpServerYaml;
             const id = data.id || path.basename(file, path.extname(file));
 
             // Expand environment variables in URL

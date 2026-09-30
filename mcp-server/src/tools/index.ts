@@ -52,7 +52,9 @@ export const AddTransactionSchema = z.object({
         z.object({
             name: z.string(),
             price: z.number(),
-            proratedTotal: z.number().optional()
+            proratedTotal: z.number().optional(),
+            category: z.string().optional(),
+            categoryId: z.string().optional()
         })
     ).optional().describe("Optional list of itemized receipt line items."),
     confirmed: z.boolean().optional()
@@ -267,20 +269,38 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
 
         if (args.type !== 'transfer') {
             const rawCatName = (args.category || (args.type === 'income' ? 'Salary / Income' : 'General Expense')).trim();
-            const categoriesSnap = await txn.get(categoriesRef);
+            const formattedCatName = formatCategoryName(rawCatName);
 
-            const matchedDoc = categoriesSnap.docs.find(doc => {
-                if (resolvedCategoryId && doc.id === resolvedCategoryId) return true;
-                const docName = ((doc.data().name as string) || '').trim().toLowerCase();
-                return docName === rawCatName.toLowerCase();
-            });
-
-            if (matchedDoc) {
-                resolvedCategoryId = matchedDoc.id;
-                resolvedCategoryName = matchedDoc.data().name as string;
+            if (resolvedCategoryId) {
+                const catDoc = await txn.get(categoriesRef.doc(resolvedCategoryId));
+                if (catDoc.exists) {
+                    resolvedCategoryName = (catDoc.data()?.name as string) || formattedCatName;
+                } else {
+                    needCreateCategory = true;
+                    resolvedCategoryName = formattedCatName;
+                }
             } else {
-                needCreateCategory = true;
-                resolvedCategoryName = formatCategoryName(rawCatName);
+                // Try exact formatted match first (1 document read)
+                const exactSnap = await txn.get(categoriesRef.where('name', '==', formattedCatName).limit(1));
+                if (!exactSnap.empty) {
+                    resolvedCategoryId = exactSnap.docs[0].id;
+                    resolvedCategoryName = exactSnap.docs[0].data().name as string;
+                } else {
+                    // Fallback: bounded read of categories for case-insensitive matching
+                    const categoriesSnap = await txn.get(categoriesRef.limit(50));
+                    const matchedDoc = categoriesSnap.docs.find(doc => {
+                        const docName = ((doc.data().name as string) || '').trim().toLowerCase();
+                        return docName === rawCatName.toLowerCase();
+                    });
+
+                    if (matchedDoc) {
+                        resolvedCategoryId = matchedDoc.id;
+                        resolvedCategoryName = matchedDoc.data().name as string;
+                    } else {
+                        needCreateCategory = true;
+                        resolvedCategoryName = formattedCatName;
+                    }
+                }
             }
         } else {
             resolvedCategoryName = 'Transfer';
@@ -344,21 +364,19 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
             resolvedCategoryId = newCatRef.id;
         }
 
-        // --- Auto-create account in users/{userId}/accounts if new ---
+        // --- Fail if source account not found (prevents LLM hallucination from creating ghost accounts) ---
         if (needCreateAccount && args.account) {
-            const newAccRef = accountsRef.doc();
-            sourceAccountId = newAccRef.id;
-            sourceAccountType = 'bank';
-            txn.set(newAccRef, {
-                userId,
-                name: args.account.trim(),
-                type: 'bank',
-                balance: 0,
-                color: '#3B82F6',
-                createdAt: Timestamp.now()
-            });
-            payload.accountId = sourceAccountId;
+            // Instead of silently creating a new account, list existing ones so
+            // the agent can ask the user which account they meant.
+            const existingAccounts = await txn.get(accountsRef);
+            const accountNames = existingAccounts.docs.map(d => (d.data() as AccountDoc).name).filter(Boolean);
+            throw new Error(
+                `Account '${args.account}' does not exist. ` +
+                `Available accounts: ${accountNames.join(', ') || 'none'}. ` +
+                `Please ask the user which account to use, or ask them to create a new account in Settings first.`
+            );
         }
+
 
         // --- Create transaction document ---
         payload.category = resolvedCategoryName;

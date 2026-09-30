@@ -5,6 +5,8 @@ export interface ProratedItem {
     name: string;
     price: number;
     proratedTotal: number;
+    category?: string;
+    categoryId?: string;
 }
 
 export interface AssignedDebtItem {
@@ -28,9 +30,10 @@ export interface BillSplittingCalculations {
 }
 
 export interface UseBillSplittingReturn {
-    // Selection state
+    // Selection & categorization state
     itemSelection: Record<string, boolean>;
     itemAssignments: Record<string, string>;
+    itemCategories: Record<string, string>;
 
     // Actions
     toggleItem: (itemId: string) => void;
@@ -38,6 +41,7 @@ export interface UseBillSplittingReturn {
     selectAll: () => void;
     deselectAll: () => void;
     setItemAssignedContact: (itemId: string, contactId: string) => void;
+    setItemCategory: (itemId: string, category: string) => void;
     resetBillSplitting: () => void;
 
     // Derived values and collections
@@ -70,18 +74,30 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         return init;
     });
     const [itemAssignments, setItemAssignments] = useState<Record<string, string>>({});
+    const [itemCategories, setItemCategories] = useState<Record<string, string>>(() => {
+        if (!breakdown?.items) return {};
+        const init: Record<string, string> = {};
+        breakdown.items.forEach(item => {
+            if (item.suggestedCategory) init[item.id] = item.suggestedCategory;
+        });
+        return init;
+    });
 
-    // When breakdown prop changes, adjust selection and assignment states
+    // When breakdown prop changes, adjust selection, assignment, and category states
     if (breakdown !== prevBreakdown) {
         setPrevBreakdown(breakdown);
         if (breakdown?.items && breakdown.items.length > 0) {
             const initialSelection: Record<string, boolean> = {};
+            const initialCategories: Record<string, string> = {};
             breakdown.items.forEach(item => {
                 initialSelection[item.id] = true;
+                if (item.suggestedCategory) initialCategories[item.id] = item.suggestedCategory;
             });
             setItemSelection(initialSelection);
+            setItemCategories(initialCategories);
         } else {
             setItemSelection({});
+            setItemCategories({});
         }
         setItemAssignments({});
     }
@@ -130,10 +146,19 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         }));
     }, []);
 
-    // Action: Reset all selections and assignments
+    // Action: Assign a category to an individual receipt item
+    const setItemCategory = useCallback((itemId: string, category: string) => {
+        setItemCategories(prev => ({
+            ...prev,
+            [itemId]: category
+        }));
+    }, []);
+
+    // Action: Reset all selections, assignments, and categories
     const resetBillSplitting = useCallback(() => {
         setItemSelection({});
         setItemAssignments({});
+        setItemCategories({});
     }, []);
 
     // Filter items that are currently selected (default is true if undefined)
@@ -228,14 +253,15 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         };
     }, [breakdown, selectedItems, rawItemsSubtotal, scalingFactor]);
 
-    // Selected items with prorated price (ready for transaction itemized breakdown)
+    // Selected items with prorated price and individual category (ready for transaction itemized breakdown)
     const proratedSelectedItems = useMemo<ProratedItem[]>(() => {
         return selectedItems.map(item => ({
             name: item.name,
             price: item.totalPrice,
-            proratedTotal: getProratedItemPrice(item.totalPrice)
+            proratedTotal: getProratedItemPrice(item.totalPrice),
+            category: itemCategories[item.id] || item.suggestedCategory
         }));
-    }, [selectedItems, getProratedItemPrice]);
+    }, [selectedItems, getProratedItemPrice, itemCategories]);
 
     // Unselected items assigned to contacts (ready for creating debt records)
     const unselectedAssignedItems = useMemo<AssignedDebtItem[]>(() => {
@@ -252,11 +278,13 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
     return {
         itemSelection,
         itemAssignments,
+        itemCategories,
         toggleItem,
         setItemSelected,
         selectAll,
         deselectAll,
         setItemAssignedContact,
+        setItemCategory,
         resetBillSplitting,
         calculations,
         selectedItems,

@@ -4,15 +4,23 @@ import { publishSecurityAlert } from '../services/telemetry.js';
 
 // -----------------------------------------------------------------------------
 // IN-MEMORY STATE STORES (Bounded, Ephemeral)
+//
+// ⚠️ KNOWN LIMITATION: These stores live in Node.js process memory. On Cloud Run
+// with multiple instances or scale-to-zero, rate limits and suspensions are
+// scoped per-instance, not global. A proper distributed solution (e.g. Redis /
+// Memorystore or Firestore with TTL) is tracked in the backlog.
+//
+// To mitigate unbounded memory growth on long-lived instances, a periodic
+// cleanup interval evicts stale entries every 2 minutes.
 // -----------------------------------------------------------------------------
 
 // Active in-flight queries by userId (Mutex for concurrency lock)
 const activeTurns = new Set<string>();
 
-// Last completed query timestamp by userId (for 1.5s human interval guard)
+// Last completed query timestamp by userId (for 500ms human interval guard)
 const lastTurnCompletion = new Map<string, number>();
 
-// Sliding window request timestamps by userId (for 5 req/min rate limiter)
+// Sliding window request timestamps by userId (for rate limiter)
 const userRequestTimestamps = new Map<string, number[]>();
 
 // Behavioral abuse strikes by userId
@@ -22,6 +30,41 @@ interface StrikeRecord {
     suspendedUntil?: number;
 }
 const userStrikes = new Map<string, StrikeRecord>();
+
+// Periodic cleanup to prevent unbounded memory growth.
+// Evicts entries older than 10 minutes from all maps every 2 minutes.
+const CLEANUP_INTERVAL_MS = 2 * 60 * 1000;
+const STALE_ENTRY_TTL_MS = 10 * 60 * 1000;
+
+setInterval(() => {
+    const now = Date.now();
+
+    // Prune stale turn completion timestamps
+    for (const [userId, timestamp] of lastTurnCompletion) {
+        if (now - timestamp > STALE_ENTRY_TTL_MS) {
+            lastTurnCompletion.delete(userId);
+        }
+    }
+
+    // Prune empty or fully-expired rate limit windows
+    for (const [userId, timestamps] of userRequestTimestamps) {
+        const recent = timestamps.filter(t => now - t < 60_000);
+        if (recent.length === 0) {
+            userRequestTimestamps.delete(userId);
+        } else {
+            userRequestTimestamps.set(userId, recent);
+        }
+    }
+
+    // Prune expired strike records
+    for (const [userId, record] of userStrikes) {
+        const expired = record.suspendedUntil && now > record.suspendedUntil;
+        const stale = now - record.firstStrikeTime > STALE_ENTRY_TTL_MS;
+        if (expired || stale) {
+            userStrikes.delete(userId);
+        }
+    }
+}, CLEANUP_INTERVAL_MS).unref(); // .unref() so this doesn't prevent Node.js graceful shutdown
 
 // -----------------------------------------------------------------------------
 // CONFIGURATION CONSTANTS
@@ -131,7 +174,7 @@ export function releaseInFlightTurn(userId: string): void {
 /**
  * Validates request payload sizes before sending to Gemini.
  */
-export function checkPayloadLimits(body: any): { allowed: boolean; error?: string } {
+export function checkPayloadLimits(body: Record<string, unknown> | null | undefined): { allowed: boolean; error?: string } {
     if (!body || typeof body !== 'object') {
         return { allowed: true };
     }
@@ -181,7 +224,7 @@ export function checkPayloadLimits(body: any): { allowed: boolean; error?: strin
  */
 export function checkRateLimits(
     userId: string,
-    clientIp?: string
+    _clientIp?: string
 ): { allowed: boolean; status?: number; error?: string; alertType?: 'ALERT_BOT_CONCURRENCY_BURST' | 'ALERT_RATE_LIMIT_EXCEEDED' } {
     const now = Date.now();
 

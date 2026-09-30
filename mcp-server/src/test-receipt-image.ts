@@ -1,5 +1,4 @@
 import fs from 'fs';
-import path from 'path';
 import { parseReceiptWithGemini } from './services/gemini.js';
 
 async function runImageTest() {
