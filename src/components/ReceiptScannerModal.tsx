@@ -99,6 +99,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const [showUpgradeModal, setShowUpgradeModal] = useState<boolean>(false);
 
     const [isDragOver, setIsDragOver] = useState(false);
+    const [isFilePickerOpen, setIsFilePickerOpen] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Bill-Splitting Hook: encapsulates selection state, proportional math, debt allocation, and per-item categories
@@ -234,10 +235,61 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         }
     };
 
+    const handleBrowseFiles = async () => {
+        // Modern File System Access API (Chromium-based browsers)
+        // Returns a Promise that resolves when a file is picked or rejects on user cancel
+        if (typeof window !== 'undefined' && 'showOpenFilePicker' in window) {
+            try {
+                setIsFilePickerOpen(true);
+                const picker = (window as unknown as {
+                    showOpenFilePicker: (opts: {
+                        multiple?: boolean;
+                        types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+                    }) => Promise<Array<{ getFile: () => Promise<File> }>>;
+                }).showOpenFilePicker;
+
+                const handles = await picker({
+                    multiple: false,
+                    types: [
+                        {
+                            description: 'Receipt Images',
+                            accept: {
+                                'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.heic', '.HEIC']
+                            }
+                        }
+                    ]
+                });
+
+                if (handles && handles.length > 0) {
+                    const file = await handles[0].getFile();
+                    if (file) {
+                        await processReceiptFile(file);
+                    }
+                }
+            } catch (err: unknown) {
+                // When user clicks 'Cancel' or presses Esc, the browser throws a DOMException 'AbortError'
+                if (err instanceof DOMException && err.name === 'AbortError') {
+                    // Clean cancellation: user dismissed the dialog
+                } else {
+                    console.error('File picker error:', err);
+                }
+            } finally {
+                setIsFilePickerOpen(false);
+            }
+        } else {
+            // Graceful fallback for browsers without showOpenFilePicker (Firefox / Safari)
+            fileInputRef.current?.click();
+        }
+    };
+
     // Auto-process file when modal is opened via page-level drag-drop
     useEffect(() => {
         if (isOpen && initialFile) {
             processReceiptFile(initialFile);
+        }
+        if (!isOpen) {
+            setIsFilePickerOpen(false);
+            setIsDragOver(false);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isOpen, initialFile]);
@@ -422,6 +474,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setPurgeSuccessMsg(null);
         setIsDateEstimated(false);
         setIsDragOver(false);
+        setIsFilePickerOpen(false);
         onClose();
     };
 
@@ -439,7 +492,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 onClick={(e) => e.stopPropagation()}
                 onDragOver={(e) => {
                     e.preventDefault();
-                    if (!breakdown && !isAnalyzing && !compressionProgress) {
+                    if (!breakdown && !isAnalyzing && !compressionProgress && !isFilePickerOpen) {
                         setIsDragOver(true);
                     }
                 }}
@@ -453,6 +506,9 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                     e.preventDefault();
                     e.stopPropagation();
                     setIsDragOver(false);
+                    if (isFilePickerOpen) {
+                        return;
+                    }
                     if (!breakdown && !isAnalyzing && !compressionProgress) {
                         const file = e.dataTransfer.files?.[0];
                         if (file) {
@@ -579,16 +635,20 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                     {/* Dropzone with Drag & Drop */}
                     {!breakdown && !isAnalyzing && !compressionProgress && (
                         <div
-                            className={`receipt-dropzone ${isDragOver ? 'drag-active' : ''}`}
+                            className={`receipt-dropzone ${isDragOver && !isFilePickerOpen ? 'drag-active' : ''} ${isFilePickerOpen ? 'picker-active' : ''}`}
                             onDragEnter={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                setIsDragOver(true);
+                                if (!isFilePickerOpen) {
+                                    setIsDragOver(true);
+                                }
                             }}
                             onDragOver={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                setIsDragOver(true);
+                                if (!isFilePickerOpen) {
+                                    setIsDragOver(true);
+                                }
                             }}
                             onDragLeave={(e) => {
                                 e.preventDefault();
@@ -601,39 +661,70 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                 e.preventDefault();
                                 e.stopPropagation();
                                 setIsDragOver(false);
+                                if (isFilePickerOpen) {
+                                    return;
+                                }
                                 if (fileInputRef.current) {
                                     fileInputRef.current.value = '';
                                 }
-                                window.focus();
                                 const file = e.dataTransfer.files?.[0];
                                 if (file) {
                                     processReceiptFile(file);
                                 }
                             }}
                         >
-                            <UploadCloud size={44} color={isDragOver ? 'var(--accent-secondary)' : 'var(--accent-primary)'} />
-                            <div>
-                                <h4 style={{ margin: 0, fontWeight: 600 }}>
-                                    {isDragOver ? 'Drop receipt photo here!' : 'Drag & Drop Receipt Image'}
-                                </h4>
-                                <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                                    Drag directly from your desktop or folder anywhere into this window
-                                </p>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0' }}>
-                                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>or</span>
-                                <button
-                                    type="button"
-                                    className="receipt-browse-btn"
-                                    onClick={() => fileInputRef.current?.click()}
-                                >
-                                    <FolderOpen size={16} />
-                                    Browse Files
-                                </button>
-                            </div>
-                            <span className="receipt-dropzone-hint">
-                                Supports PNG, JPG, WebP, or HEIC
-                            </span>
+                            {isFilePickerOpen ? (
+                                <>
+                                    <div className="receipt-dropzone-badge">
+                                        <span className="picker-pulse-dot" />
+                                        File browser open
+                                    </div>
+                                    <FolderOpen size={44} color="#60a5fa" />
+                                    <div>
+                                        <h4 style={{ margin: 0, fontWeight: 600, color: '#93c5fd' }}>
+                                            Selecting receipt file from computer...
+                                        </h4>
+                                        <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                                            Drag & drop is paused while the file browser is active. Complete your selection or cancel to resume.
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        className="receipt-browse-btn"
+                                        disabled
+                                        style={{ opacity: 0.6, cursor: 'not-allowed' }}
+                                    >
+                                        <FolderOpen size={16} />
+                                        Browser Open...
+                                    </button>
+                                </>
+                            ) : (
+                                <>
+                                    <UploadCloud size={44} color={isDragOver ? 'var(--accent-secondary)' : 'var(--accent-primary)'} />
+                                    <div>
+                                        <h4 style={{ margin: 0, fontWeight: 600 }}>
+                                            {isDragOver ? 'Drop receipt photo here!' : 'Drag & Drop Receipt Image'}
+                                        </h4>
+                                        <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                                            Drag directly from your desktop or folder anywhere into this window
+                                        </p>
+                                    </div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0' }}>
+                                        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>or</span>
+                                        <button
+                                            type="button"
+                                            className="receipt-browse-btn"
+                                            onClick={handleBrowseFiles}
+                                        >
+                                            <FolderOpen size={16} />
+                                            Browse Files
+                                        </button>
+                                    </div>
+                                    <span className="receipt-dropzone-hint">
+                                        Supports PNG, JPG, WebP, or HEIC
+                                    </span>
+                                </>
+                            )}
                         </div>
                     )}
 

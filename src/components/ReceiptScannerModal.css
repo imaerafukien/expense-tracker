@@ -89,6 +89,45 @@
     box-shadow: 0 0 20px rgba(99, 102, 241, 0.25);
 }
 
+.receipt-dropzone.picker-active {
+    border-color: rgba(96, 165, 250, 0.45);
+    background: rgba(59, 130, 246, 0.05);
+    cursor: default;
+}
+
+.receipt-dropzone-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.25rem 0.75rem;
+    background: rgba(59, 130, 246, 0.15);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    color: #93c5fd;
+    font-weight: 500;
+}
+
+.picker-pulse-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #60a5fa;
+    box-shadow: 0 0 6px #60a5fa;
+    animation: pickerPulse 1.5s infinite ease-in-out;
+}
+
+@keyframes pickerPulse {
+    0%, 100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+    50% {
+        opacity: 0.3;
+        transform: scale(0.7);
+    }
+}
+
 /* Prevent child elements (svg, h4, p) from intercepting drag events and triggering false dragleave */
 .receipt-dropzone * {
     pointer-events: none;
