@@ -124,6 +124,43 @@
     margin-top: 0.25rem;
 }
 
+.receipt-dropzone.browsing-active {
+    border-color: rgba(96, 165, 250, 0.5);
+    background: rgba(30, 58, 138, 0.18);
+    cursor: default;
+}
+
+.receipt-cancel-browse-btn {
+    pointer-events: auto !important;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.45rem 0.9rem;
+    border-radius: 0.5rem;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: #e2e8f0;
+    font-size: 0.8rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.2s ease-in-out;
+}
+
+.receipt-cancel-browse-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+    color: white;
+    border-color: rgba(255, 255, 255, 0.3);
+}
+
+@keyframes pulseOpacity {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.6; transform: scale(1.05); }
+}
+
+.receipt-pulse-icon {
+    animation: pulseOpacity 2s infinite ease-in-out;
+}
+
 .receipt-dialog-notice {
     display: flex;
     align-items: flex-start;
