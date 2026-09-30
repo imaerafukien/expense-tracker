@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
     addTransaction,
@@ -30,7 +30,8 @@ import {
     Info,
     Users,
     AlertTriangle,
-    Crown
+    Crown,
+    FolderOpen
 } from 'lucide-react';
 import './ReceiptScannerModal.css';
 
@@ -98,6 +99,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const [showUpgradeModal, setShowUpgradeModal] = useState<boolean>(false);
 
     const [isDragOver, setIsDragOver] = useState(false);
+    const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Bill-Splitting Hook: encapsulates selection state, proportional math, debt allocation, and per-item categories
     const {
@@ -226,6 +228,9 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         const file = e.target.files?.[0];
         if (file) {
             await processReceiptFile(file);
+        }
+        if (fileInputRef.current) {
+            fileInputRef.current.value = '';
         }
     };
 
@@ -564,7 +569,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
                     {/* Dropzone with Drag & Drop */}
                     {!breakdown && !isAnalyzing && !compressionProgress && (
-                        <label
+                        <div
                             className={`receipt-dropzone ${isDragOver ? 'drag-active' : ''}`}
                             onDragEnter={(e) => {
                                 e.preventDefault();
@@ -587,6 +592,10 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                 e.preventDefault();
                                 e.stopPropagation();
                                 setIsDragOver(false);
+                                if (fileInputRef.current) {
+                                    fileInputRef.current.value = '';
+                                }
+                                window.focus();
                                 const file = e.dataTransfer.files?.[0];
                                 if (file) {
                                     processReceiptFile(file);
@@ -594,21 +603,36 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                             }}
                         >
                             <input
+                                ref={fileInputRef}
                                 type="file"
                                 accept="image/*,.heic,.HEIC"
                                 onChange={handleFileChange}
                                 style={{ display: 'none' }}
                             />
-                            <UploadCloud size={48} color={isDragOver ? 'var(--accent-secondary)' : 'var(--accent-primary)'} />
+                            <UploadCloud size={44} color={isDragOver ? 'var(--accent-secondary)' : 'var(--accent-primary)'} />
                             <div>
                                 <h4 style={{ margin: 0, fontWeight: 600 }}>
-                                    {isDragOver ? 'Drop receipt photo here!' : 'Upload or Drag & Drop Receipt'}
+                                    {isDragOver ? 'Drop receipt photo here!' : 'Drag & Drop Receipt Image'}
                                 </h4>
                                 <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                                    Drag & drop your receipt image here, or click to browse. PNG, JPG, or HEIC.
+                                    Drag directly from your desktop or folder anywhere into this window
                                 </p>
                             </div>
-                        </label>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0' }}>
+                                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>or</span>
+                                <button
+                                    type="button"
+                                    className="receipt-browse-btn"
+                                    onClick={() => fileInputRef.current?.click()}
+                                >
+                                    <FolderOpen size={16} />
+                                    Browse Files
+                                </button>
+                            </div>
+                            <span className="receipt-dropzone-hint">
+                                Supports PNG, JPG, WebP, or HEIC
+                            </span>
+                        </div>
                     )}
 
                     {/* Image Optimization / Compression Progress State */}
