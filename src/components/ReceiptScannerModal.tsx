@@ -613,24 +613,14 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                 <FolderOpen size={44} color="#60A5FA" className="receipt-pulse-icon" />
                                 <div>
                                     <h4 style={{ margin: 0, fontWeight: 600, color: '#93C5FD' }}>
-                                        Folder Selection Active
+                                        Windows File Dialog Open
                                     </h4>
                                     <p style={{ margin: '6px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                                        Drag & drop is paused while browsing. Double-click your receipt or click <strong>Open</strong> in the folder window.
+                                        Double-click your receipt or click <strong>Open</strong> in the Windows window.
                                     </p>
-                                </div>
-                                <div style={{ marginTop: '8px' }}>
-                                    <button
-                                        type="button"
-                                        className="receipt-cancel-browse-btn"
-                                        onClick={() => {
-                                            setIsFilePickerActive(false);
-                                            if (fileInputRef.current) fileInputRef.current.value = '';
-                                        }}
-                                    >
-                                        <X size={14} />
-                                        Cancel Browse (Resume Drag & Drop)
-                                    </button>
+                                    <p style={{ margin: '6px 0 0 0', fontSize: '0.75rem', color: '#64748B' }}>
+                                        To cancel and resume drag & drop, press <kbd style={{ padding: '2px 6px', background: 'rgba(255,255,255,0.1)', borderRadius: '4px', color: '#CBD5E1' }}>Esc</kbd> or click <strong>Cancel</strong> on that window.
+                                    </p>
                                 </div>
                             </div>
                         ) : (
