@@ -2,14 +2,16 @@ import {
     collection,
     addDoc,
     doc,
+    getDoc,
     updateDoc,
-    deleteDoc,
     query,
+    where,
     orderBy,
     getDocs,
     Timestamp,
     onSnapshot,
-    deleteField
+    deleteField,
+    writeBatch
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData } from './helpers';
@@ -62,6 +64,9 @@ export const addCategory = async (category: Category) => {
 
 export const updateCategory = async (userId: string, categoryId: string, updates: Partial<Category> & { parentCategoryId?: string | null }) => {
     try {
+        if (updates.parentCategoryId && updates.parentCategoryId === categoryId) {
+            throw new Error('Cannot set category parent to itself');
+        }
         const docRef = doc(db, 'users', userId, 'categories', categoryId);
         const payload: Record<string, unknown> = { ...updates };
         delete payload.id;
@@ -75,10 +80,38 @@ export const updateCategory = async (userId: string, categoryId: string, updates
     }
 };
 
-export const deleteCategory = async (userId: string, categoryId: string) => {
+export const deleteCategory = async (
+    userId: string,
+    categoryId: string,
+    reparentTargetId?: string | null
+) => {
     try {
         const docRef = doc(db, 'users', userId, 'categories', categoryId);
-        await deleteDoc(docRef);
+
+        // Determine new parent for child categories (grandparent or null/deleteField)
+        let targetParentId = reparentTargetId;
+        if (targetParentId === undefined) {
+            const catSnap = await getDoc(docRef);
+            targetParentId = catSnap.exists() ? (catSnap.data().parentCategoryId || null) : null;
+        }
+
+        // Query direct child categories to prevent orphan / phantom roots
+        const childrenQuery = query(
+            collection(db, 'users', userId, 'categories'),
+            where('parentCategoryId', '==', categoryId)
+        );
+        const childrenSnap = await getDocs(childrenQuery);
+
+        const batch = writeBatch(db);
+        for (const childDoc of childrenSnap.docs) {
+            if (targetParentId) {
+                batch.update(childDoc.ref, { parentCategoryId: targetParentId });
+            } else {
+                batch.update(childDoc.ref, { parentCategoryId: deleteField() });
+            }
+        }
+        batch.delete(docRef);
+        await batch.commit();
     } catch (error) {
         console.error("Error deleting category: ", error);
         throw error;

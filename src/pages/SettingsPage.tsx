@@ -21,8 +21,7 @@ import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarch
 import {
     buildCategoryTree,
     flattenCategoryTree,
-    detectCycle,
-    getDescendantCategoryIds
+    wouldCreateCycle
 } from '../utils/categoryTree';
 
 export default function SettingsPage() {
@@ -281,7 +280,7 @@ export default function SettingsPage() {
     const handleSaveCategoryEdit = async (categoryId: string) => {
         if (!user || !editCategoryName.trim()) return;
         const targetParentId = editCategoryParentId || null;
-        if (targetParentId && detectCycle(categoryId, targetParentId, categories)) {
+        if (targetParentId && wouldCreateCycle(categories, categoryId, targetParentId)) {
             alert('Cannot set this parent: it would create a circular dependency loop.');
             return;
         }
@@ -304,40 +303,41 @@ export default function SettingsPage() {
             const { collection: col, query: q, where, getDocs, limit } = await import('firebase/firestore');
             const { db: firestoreDb } = await import('../firebase/config');
 
-            // Find all descendants of this category (children, grandchildren, etc.)
-            const descendants = getDescendantCategoryIds(categoryId, categories);
-            const allTargetIds = [categoryId, ...descendants];
+            const categoryToDelete = categories.find(c => c.id === categoryId);
+            const categoryName = categoryToDelete?.name || 'this category';
 
-            // Referential integrity check: check if transactions reference this category or any descendants
-            for (const catId of allTargetIds) {
-                const txQuery = q(
-                    col(firestoreDb, 'users', user.uid, 'transactions'),
-                    where('categoryId', '==', catId),
-                    limit(1)
+            // Referential integrity check: check if existing transactions reference this category
+            const txQuery = q(
+                col(firestoreDb, 'users', user.uid, 'transactions'),
+                where('categoryId', '==', categoryId),
+                limit(1)
+            );
+            const txSnap = await getDocs(txQuery);
+            if (!txSnap.empty) {
+                alert(
+                    `Cannot delete "${categoryName}" because existing transactions reference it. ` +
+                    `Please reassign or delete those transactions first.`
                 );
-                const txSnap = await getDocs(txQuery);
-                if (!txSnap.empty) {
-                    const categoryName = categories.find(c => c.id === catId)?.name || 'this category';
-                    alert(
-                        `Cannot delete this category because "${categoryName}" (or one of its sub-categories) has existing transactions. ` +
-                        `Please reassign or delete those transactions first.`
-                    );
-                    return;
+                return;
+            }
+
+            // Find direct children and the parent (grandparent of children) to re-parent to
+            const directChildren = categories.filter(c => c.parentCategoryId === categoryId);
+            const targetParentId = categoryToDelete?.parentCategoryId || null;
+            const grandparent = targetParentId ? categories.find(c => c.id === targetParentId) : null;
+
+            let confirmMsg = `Are you sure you want to delete "${categoryName}"?`;
+            if (directChildren.length > 0) {
+                if (grandparent) {
+                    confirmMsg = `Are you sure you want to delete "${categoryName}"? Its ${directChildren.length} sub-category(ies) (${directChildren.map(c => c.name).join(', ')}) will be moved under "${grandparent.name}".`;
+                } else {
+                    confirmMsg = `Are you sure you want to delete "${categoryName}"? Its ${directChildren.length} sub-category(ies) (${directChildren.map(c => c.name).join(', ')}) will become top-level categories.`;
                 }
             }
 
-            const categoryName = categories.find(c => c.id === categoryId)?.name || 'this category';
-            const confirmMsg = descendants.length > 0
-                ? `Are you sure you want to delete "${categoryName}" and all ${descendants.length} of its sub-category(ies)?`
-                : `Are you sure you want to delete "${categoryName}"?`;
-
             if (!window.confirm(confirmMsg)) return;
 
-            // Delete descendants first, then parent
-            for (const dId of descendants) {
-                await deleteCategory(user.uid, dId);
-            }
-            await deleteCategory(user.uid, categoryId);
+            await deleteCategory(user.uid, categoryId, targetParentId);
             await refreshCategories();
         } catch (err) {
             console.error('Error deleting category:', err);
@@ -1089,8 +1089,7 @@ export default function SettingsPage() {
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                                             {flattenedExpenseCategories.map(catItem => {
                                                 const isEditing = editingCategoryId === catItem.id;
-                                                const descendantIds = new Set(getDescendantCategoryIds(catItem.id, categories));
-                                                const validParents = flattenedExpenseCategories.filter(p => p.id !== catItem.id && !descendantIds.has(p.id));
+                                                const validParents = flattenedExpenseCategories.filter(p => !wouldCreateCycle(categories, catItem.id, p.id));
 
                                                 return (
                                                     <div
@@ -1197,8 +1196,7 @@ export default function SettingsPage() {
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                                             {flattenedIncomeCategories.map(catItem => {
                                                 const isEditing = editingCategoryId === catItem.id;
-                                                const descendantIds = new Set(getDescendantCategoryIds(catItem.id, categories));
-                                                const validParents = flattenedIncomeCategories.filter(p => p.id !== catItem.id && !descendantIds.has(p.id));
+                                                const validParents = flattenedIncomeCategories.filter(p => !wouldCreateCycle(categories, catItem.id, p.id));
 
                                                 return (
                                                     <div

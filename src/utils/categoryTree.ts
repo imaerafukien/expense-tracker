@@ -140,49 +140,58 @@ export function flattenCategoryTree(tree: CategoryNode[]): FlattenedCategoryItem
 }
 
 /**
- * Validates if setting `targetParentId` as the parent of `categoryId` would create a circular loop.
+ * Validates if setting `newParentId` as the parent of `categoryId` would create a circular loop.
+ * Walks up the ancestor chain from the proposed `newParentId` — if `categoryId` is encountered, it is a cycle.
  *
  * A cycle occurs if:
- * 1. categoryId === targetParentId (self-parenting)
- * 2. targetParentId is already a descendant of categoryId (e.g. A is parent of B, trying to make B parent of A).
+ * 1. categoryId === newParentId (self-parenting)
+ * 2. categoryId is an ancestor of newParentId (i.e. newParentId is already a descendant of categoryId).
+ */
+export function wouldCreateCycle(
+    categories: Category[],
+    categoryId: string,
+    newParentId: string | null | undefined
+): boolean {
+    if (!newParentId || !categoryId) return false;
+    if (newParentId === categoryId) return true;
+
+    const catMap = new Map<string, Category>();
+    for (const cat of categories) {
+        if (cat.id) {
+            catMap.set(cat.id, cat);
+        }
+    }
+
+    let currentId: string | null | undefined = newParentId;
+    const visited = new Set<string>();
+
+    while (currentId) {
+        if (currentId === categoryId) {
+            return true;
+        }
+        if (visited.has(currentId)) {
+            // Cycle detected in existing data chain, break to prevent infinite loop
+            break;
+        }
+        visited.add(currentId);
+
+        const parentCat = catMap.get(currentId);
+        currentId = parentCat?.parentCategoryId;
+    }
+
+    return false;
+}
+
+/**
+ * Validates if setting `targetParentId` as the parent of `categoryId` would create a circular loop.
+ * Backwards-compatible wrapper around `wouldCreateCycle`.
  */
 export function detectCycle(
     categoryId: string,
     targetParentId: string | null | undefined,
     categories: Category[]
 ): boolean {
-    if (!targetParentId || !categoryId) return false;
-    if (categoryId === targetParentId) return true;
-
-    // Build children lookup
-    const childrenByParent = new Map<string, string[]>();
-    for (const cat of categories) {
-        if (cat.id && cat.parentCategoryId) {
-            const list = childrenByParent.get(cat.parentCategoryId) || [];
-            list.push(cat.id);
-            childrenByParent.set(cat.parentCategoryId, list);
-        }
-    }
-
-    // Traverse all descendants of categoryId to see if targetParentId is among them
-    const visited = new Set<string>();
-    const queue = [categoryId];
-
-    while (queue.length > 0) {
-        const current = queue.shift()!;
-        if (visited.has(current)) continue;
-        visited.add(current);
-
-        const children = childrenByParent.get(current) || [];
-        for (const childId of children) {
-            if (childId === targetParentId) {
-                return true; // Target parent is a descendant -> cycle!
-            }
-            queue.push(childId);
-        }
-    }
-
-    return false;
+    return wouldCreateCycle(categories, categoryId, targetParentId);
 }
 
 /**
