@@ -234,3 +234,399 @@ export function getCategoryFullPath(categoryId: string | undefined, categories: 
 
     return segments.join(' > ');
 }
+
+export interface CategoryAmountEntry {
+    categoryName: string;
+    categoryId?: string;
+    amount: number;
+}
+
+export interface FlattenedBreakdownRow {
+    id: string;
+    name: string;
+    displayName: string;
+    depth: number;
+    hasChildren: boolean;
+    isDirectSubRow: boolean;
+    amount: number;
+    percentage: number;
+    totalAmount: number;
+    directAmount: number;
+}
+
+export interface MatrixAmountEntry {
+    categoryName: string;
+    categoryId?: string;
+    month: number; // 0-11
+    amount: number;
+}
+
+export interface FlattenedMatrixRow {
+    id: string;
+    name: string;
+    displayName: string;
+    depth: number;
+    hasChildren: boolean;
+    isDirectSubRow: boolean;
+    months: number[];
+    total: number;
+}
+
+/**
+ * Takes a flat list of category documents and an array of category spending amounts,
+ * organizes them into a hierarchical tree, calculates roll-up totals for parent categories,
+ * and flattens them in pre-order traversal so children render directly under their parents with indentation.
+ *
+ * If a parent category has children AND also has direct spending (e.g. transactions logged directly
+ * to the parent node), a sub-row `[Parent Name] (Direct)` is included so that direct spending is
+ * visible and the child breakdown amounts strictly sum to the parent's total.
+ */
+export function buildHierarchicalCategoryBreakdown(
+    categories: Category[],
+    entries: CategoryAmountEntry[],
+    options: {
+        filterType: 'expense' | 'income';
+        totalSum?: number;
+    }
+): FlattenedBreakdownRow[] {
+    const { filterType } = options;
+
+    // 1. Build lookup maps for categories
+    const catById = new Map<string, Category>();
+    const catByName = new Map<string, Category>();
+    for (const c of categories) {
+        if (c.id) catById.set(c.id, c);
+        catByName.set(c.name.trim().toLowerCase(), c);
+    }
+
+    // 2. Accumulate direct spending by category ID or ad-hoc name
+    const directAmountMap = new Map<string, number>();
+    const adHocRoots = new Map<string, number>();
+    let calculatedTotal = 0;
+
+    for (const entry of entries) {
+        if (!entry.amount || entry.amount <= 0) continue;
+        calculatedTotal += entry.amount;
+
+        const matched = (entry.categoryId ? catById.get(entry.categoryId) : undefined)
+            || catByName.get(entry.categoryName.trim().toLowerCase());
+
+        if (matched) {
+            const id = matched.id || matched.name;
+            directAmountMap.set(id, (directAmountMap.get(id) || 0) + entry.amount);
+        } else {
+            const adHocName = entry.categoryName.trim() || (filterType === 'expense' ? 'General Expense' : 'General Revenue');
+            adHocRoots.set(adHocName, (adHocRoots.get(adHocName) || 0) + entry.amount);
+        }
+    }
+
+    const grandTotal = typeof options.totalSum === 'number' && options.totalSum > 0
+        ? options.totalSum
+        : calculatedTotal;
+
+    // 3. Build category tree
+    const tree = buildCategoryTree(categories, { filterType });
+
+    // 4. Add any ad-hoc root categories that have spending
+    for (const [name, amount] of adHocRoots.entries()) {
+        tree.push({
+            category: { name, type: filterType } as Category,
+            id: `adhoc-${name}`,
+            name,
+            depth: 0,
+            fullPath: name,
+            children: []
+        });
+        directAmountMap.set(`adhoc-${name}`, amount);
+    }
+
+    // 5. Recursive calculation of roll-up totals
+    interface IntermediateNode {
+        id: string;
+        name: string;
+        depth: number;
+        directAmount: number;
+        totalAmount: number;
+        children: IntermediateNode[];
+    }
+
+    function processNode(node: CategoryNode): IntermediateNode | null {
+        const directAmount = directAmountMap.get(node.id) || 0;
+        const processedChildren: IntermediateNode[] = [];
+        let childrenTotal = 0;
+
+        for (const child of node.children) {
+            const childResult = processNode(child);
+            if (childResult && childResult.totalAmount > 0) {
+                processedChildren.push(childResult);
+                childrenTotal += childResult.totalAmount;
+            }
+        }
+
+        const totalAmount = Math.round((directAmount + childrenTotal) * 100) / 100;
+        if (totalAmount <= 0) {
+            return null; // Exclude empty branches in this period
+        }
+
+        return {
+            id: node.id,
+            name: node.name,
+            depth: node.depth,
+            directAmount,
+            totalAmount,
+            children: processedChildren
+        };
+    }
+
+    const processedRoots: IntermediateNode[] = [];
+    for (const root of tree) {
+        const res = processNode(root);
+        if (res) processedRoots.push(res);
+    }
+
+    // Sort roots descending by totalAmount
+    processedRoots.sort((a, b) => b.totalAmount - a.totalAmount);
+
+    // 6. Flatten in pre-order traversal
+    const rows: FlattenedBreakdownRow[] = [];
+
+    function traverse(node: IntermediateNode) {
+        const hasChildren = node.children.length > 0;
+        const percentage = grandTotal > 0 ? (node.totalAmount / grandTotal) * 100 : 0;
+
+        // Push parent/root row
+        rows.push({
+            id: node.id,
+            name: node.name,
+            displayName: node.name,
+            depth: node.depth,
+            hasChildren,
+            isDirectSubRow: false,
+            amount: node.totalAmount,
+            percentage,
+            totalAmount: node.totalAmount,
+            directAmount: node.directAmount
+        });
+
+        if (hasChildren) {
+            // Collect all sub-items to render under this node:
+            // 1) Real child categories
+            // 2) If node itself has directAmount > 0, a sub-row for its direct spending
+            type SubItem =
+                | { type: 'child'; node: IntermediateNode; amount: number }
+                | { type: 'direct'; amount: number };
+
+            const subItems: SubItem[] = node.children.map(child => ({
+                type: 'child',
+                node: child,
+                amount: child.totalAmount
+            }));
+
+            if (node.directAmount > 0) {
+                subItems.push({
+                    type: 'direct',
+                    amount: node.directAmount
+                });
+            }
+
+            // Sort sub-items descending by amount
+            subItems.sort((a, b) => b.amount - a.amount);
+
+            for (const item of subItems) {
+                if (item.type === 'child') {
+                    traverse(item.node);
+                } else {
+                    const directPct = grandTotal > 0 ? (node.directAmount / grandTotal) * 100 : 0;
+                    rows.push({
+                        id: `${node.id}-direct`,
+                        name: `${node.name} (Direct)`,
+                        displayName: `${node.name} (Direct)`,
+                        depth: node.depth + 1,
+                        hasChildren: false,
+                        isDirectSubRow: true,
+                        amount: node.directAmount,
+                        percentage: directPct,
+                        totalAmount: node.directAmount,
+                        directAmount: node.directAmount
+                    });
+                }
+            }
+        }
+    }
+
+    for (const root of processedRoots) {
+        traverse(root);
+    }
+
+    return rows;
+}
+
+/**
+ * Takes 12-month transaction entries and builds hierarchical rows for the annual overview matrix.
+ * Parent categories roll up monthly spending from all child categories and direct transactions.
+ */
+export function buildHierarchicalMatrixRows(
+    categories: Category[],
+    entries: MatrixAmountEntry[],
+    options: { filterType: 'expense' | 'income' }
+): FlattenedMatrixRow[] {
+    const { filterType } = options;
+
+    const catById = new Map<string, Category>();
+    const catByName = new Map<string, Category>();
+    for (const c of categories) {
+        if (c.id) catById.set(c.id, c);
+        catByName.set(c.name.trim().toLowerCase(), c);
+    }
+
+    // Direct 12-month array by category ID or ad-hoc name
+    const directMonthsMap = new Map<string, number[]>();
+    const adHocRoots = new Map<string, number[]>();
+
+    for (const entry of entries) {
+        if (!entry.amount || entry.amount <= 0) continue;
+        const m = entry.month;
+        if (m < 0 || m >= 12) continue;
+
+        const matched = (entry.categoryId ? catById.get(entry.categoryId) : undefined)
+            || catByName.get(entry.categoryName.trim().toLowerCase());
+
+        if (matched) {
+            const id = matched.id || matched.name;
+            const arr = directMonthsMap.get(id) || Array(12).fill(0);
+            arr[m] += entry.amount;
+            directMonthsMap.set(id, arr);
+        } else {
+            const adHocName = entry.categoryName.trim() || (filterType === 'expense' ? 'General Expense' : 'General Revenue');
+            const arr = adHocRoots.get(adHocName) || Array(12).fill(0);
+            arr[m] += entry.amount;
+            adHocRoots.set(adHocName, arr);
+        }
+    }
+
+    const tree = buildCategoryTree(categories, { filterType });
+    for (const [name, months] of adHocRoots.entries()) {
+        tree.push({
+            category: { name, type: filterType } as Category,
+            id: `adhoc-${name}`,
+            name,
+            depth: 0,
+            fullPath: name,
+            children: []
+        });
+        directMonthsMap.set(`adhoc-${name}`, months);
+    }
+
+    interface IntermediateMatrixNode {
+        id: string;
+        name: string;
+        depth: number;
+        directMonths: number[];
+        directTotal: number;
+        totalMonths: number[];
+        total: number;
+        children: IntermediateMatrixNode[];
+    }
+
+    function processNode(node: CategoryNode): IntermediateMatrixNode | null {
+        const directMonths = directMonthsMap.get(node.id) || Array(12).fill(0);
+        const directTotal = directMonths.reduce((sum, v) => sum + v, 0);
+
+        const processedChildren: IntermediateMatrixNode[] = [];
+        const sumMonths = [...directMonths];
+
+        for (const child of node.children) {
+            const childResult = processNode(child);
+            if (childResult && childResult.total > 0) {
+                processedChildren.push(childResult);
+                for (let i = 0; i < 12; i++) {
+                    sumMonths[i] += childResult.totalMonths[i];
+                }
+            }
+        }
+
+        const total = sumMonths.reduce((sum, v) => sum + v, 0);
+        if (total <= 0) return null;
+
+        return {
+            id: node.id,
+            name: node.name,
+            depth: node.depth,
+            directMonths,
+            directTotal,
+            totalMonths: sumMonths,
+            total,
+            children: processedChildren
+        };
+    }
+
+    const processedRoots: IntermediateMatrixNode[] = [];
+    for (const root of tree) {
+        const res = processNode(root);
+        if (res) processedRoots.push(res);
+    }
+
+    processedRoots.sort((a, b) => b.total - a.total);
+
+    const rows: FlattenedMatrixRow[] = [];
+
+    function traverse(node: IntermediateMatrixNode) {
+        const hasChildren = node.children.length > 0;
+
+        rows.push({
+            id: node.id,
+            name: node.name,
+            displayName: node.name,
+            depth: node.depth,
+            hasChildren,
+            isDirectSubRow: false,
+            months: node.totalMonths,
+            total: node.total
+        });
+
+        if (hasChildren) {
+            type SubItem =
+                | { type: 'child'; node: IntermediateMatrixNode; total: number }
+                | { type: 'direct'; total: number };
+
+            const subItems: SubItem[] = node.children.map(child => ({
+                type: 'child',
+                node: child,
+                total: child.total
+            }));
+
+            if (node.directTotal > 0) {
+                subItems.push({
+                    type: 'direct',
+                    total: node.directTotal
+                });
+            }
+
+            subItems.sort((a, b) => b.total - a.total);
+
+            for (const item of subItems) {
+                if (item.type === 'child') {
+                    traverse(item.node);
+                } else {
+                    rows.push({
+                        id: `${node.id}-direct`,
+                        name: `${node.name} (Direct)`,
+                        displayName: `${node.name} (Direct)`,
+                        depth: node.depth + 1,
+                        hasChildren: false,
+                        isDirectSubRow: true,
+                        months: node.directMonths,
+                        total: node.directTotal
+                    });
+                }
+            }
+        }
+    }
+
+    for (const root of processedRoots) {
+        traverse(root);
+    }
+
+    return rows;
+}
+

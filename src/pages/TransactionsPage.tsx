@@ -12,10 +12,11 @@ import { usePeriod } from '../context/PeriodContext';
 import PeriodSelector from '../components/PeriodSelector';
 import type { Transaction } from '../firebase/db';
 import { useFinancialData } from '../context/FinancialDataContext';
+import { getCategoryFullPath } from '../utils/categoryTree';
 
 export default function TransactionsPage() {
     const { isInPeriod } = usePeriod();
-    const { transactions } = useFinancialData();
+    const { transactions, categories } = useFinancialData();
     const [searchParams] = useSearchParams();
     const urlQuery = searchParams.get('q') || '';
 
@@ -40,11 +41,16 @@ export default function TransactionsPage() {
     const filteredTransactions = transactions.filter((tx) => {
         const matchesPeriod = isInPeriod(tx.date);
         const matchesType = selectedType === 'all' || tx.type === selectedType;
+        const catObj = tx.categoryId ? categories.find(c => c.id === tx.categoryId) : categories.find(c => c.name.toLowerCase() === tx.category?.toLowerCase());
+        const fullCatPath = catObj?.id ? getCategoryFullPath(catObj.id, categories) : '';
+        const lowerSearch = searchTerm.toLowerCase();
+
         const matchesSearch =
-            (tx.category?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
-            (tx.merchant?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
-            (tx.note?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
-            (tx.account?.toLowerCase() || '').includes(searchTerm.toLowerCase());
+            (tx.category?.toLowerCase() || '').includes(lowerSearch) ||
+            fullCatPath.toLowerCase().includes(lowerSearch) ||
+            (tx.merchant?.toLowerCase() || '').includes(lowerSearch) ||
+            (tx.note?.toLowerCase() || '').includes(lowerSearch) ||
+            (tx.account?.toLowerCase() || '').includes(lowerSearch);
         return matchesPeriod && matchesType && matchesSearch;
     });
 

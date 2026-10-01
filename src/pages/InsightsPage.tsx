@@ -11,6 +11,12 @@ import type { InvestmentHolding } from '../firebase/db';
 import { getCategoryAmounts } from '../utils/categoryAggregation';
 import { getLeafAccounts } from '../utils/accountHierarchy';
 import {
+    buildHierarchicalCategoryBreakdown,
+    buildHierarchicalMatrixRows,
+    type CategoryAmountEntry,
+    type MatrixAmountEntry
+} from '../utils/categoryTree';
+import {
     FileSpreadsheet,
     Scale,
     PieChart as PieChartIcon,
@@ -28,7 +34,7 @@ import './InsightsPage.css';
 export default function InsightsPage() {
     const { user } = useAuth();
     const { isInPeriod, periodLabel, endDate, selectedYear } = usePeriod();
-    const { accounts, contacts, transactions } = useFinancialData();
+    const { accounts, contacts, transactions, categories } = useFinancialData();
 
     const [activeTab, setActiveTab] = useState<'income_stmt' | 'balance_sheet' | 'annual_matrix' | 'categories'>('income_stmt');
     const [investments, setInvestments] = useState<InvestmentHolding[]>([]);
@@ -57,8 +63,8 @@ export default function InsightsPage() {
     // 1. INCOME STATEMENT CALCULATIONS
     // -------------------------------------------------------------------------
     const incomeStatement = useMemo(() => {
-        const revenueMap: Record<string, number> = {};
-        const expenseMap: Record<string, number> = {};
+        const revenueEntries: CategoryAmountEntry[] = [];
+        const expenseEntries: CategoryAmountEntry[] = [];
         let totalRevenue = 0;
         let totalExpense = 0;
         let financingInflows = 0;
@@ -76,28 +82,34 @@ export default function InsightsPage() {
             }
 
             if (t.type === 'income') {
-                revenueMap[t.category] = (revenueMap[t.category] || 0) + t.amount;
                 totalRevenue += t.amount;
-            } else if (t.type === 'expense') {
-                const categoryBreakdown = getCategoryAmounts(t);
-                categoryBreakdown.forEach(({ category, amount }) => {
-                    expenseMap[category] = (expenseMap[category] || 0) + amount;
+                revenueEntries.push({
+                    categoryName: t.category,
+                    categoryId: t.categoryId,
+                    amount: t.amount
                 });
+            } else if (t.type === 'expense') {
                 totalExpense += t.amount;
+                const categoryBreakdown = getCategoryAmounts(t);
+                categoryBreakdown.forEach(({ category, categoryId, amount }) => {
+                    expenseEntries.push({
+                        categoryName: category,
+                        categoryId,
+                        amount
+                    });
+                });
             }
         });
 
-        const revenues = Object.entries(revenueMap).map(([category, amount]) => ({
-            category,
-            amount,
-            percentage: totalRevenue > 0 ? (amount / totalRevenue) * 100 : 0
-        })).sort((a, b) => b.amount - a.amount);
+        const revenues = buildHierarchicalCategoryBreakdown(categories, revenueEntries, {
+            filterType: 'income',
+            totalSum: totalRevenue
+        });
 
-        const expenses = Object.entries(expenseMap).map(([category, amount]) => ({
-            category,
-            amount,
-            percentage: totalExpense > 0 ? (amount / totalExpense) * 100 : 0
-        })).sort((a, b) => b.amount - a.amount);
+        const expenses = buildHierarchicalCategoryBreakdown(categories, expenseEntries, {
+            filterType: 'expense',
+            totalSum: totalExpense
+        });
 
         const netIncome = totalRevenue - totalExpense;
         const savingsRate = totalRevenue > 0 ? (netIncome / totalRevenue) * 100 : 0;
@@ -114,7 +126,7 @@ export default function InsightsPage() {
             financingOutflows,
             netCashFlow
         };
-    }, [periodTransactions]);
+    }, [periodTransactions, categories]);
 
     // -------------------------------------------------------------------------
     // 2. BALANCE SHEET CALCULATIONS (Assets = Liabilities + Equity)
@@ -210,8 +222,8 @@ export default function InsightsPage() {
             savingsRate: 0,
         }));
 
-        const expenseCategoryMap: Record<string, number[]> = {};
-        const incomeCategoryMap: Record<string, number[]> = {};
+        const expenseEntries: MatrixAmountEntry[] = [];
+        const incomeEntries: MatrixAmountEntry[] = [];
 
         yearTransactions.forEach(tx => {
             const d = tx.date instanceof Date ? tx.date : new Date(tx.date);
@@ -222,20 +234,29 @@ export default function InsightsPage() {
 
                 if (tx.type === 'income') {
                     monthlyStats[m].income += tx.amount;
-                    const cat = tx.category || 'Salary / Income';
-                    if (!incomeCategoryMap[cat]) incomeCategoryMap[cat] = Array(12).fill(0);
-                    incomeCategoryMap[cat][m] += tx.amount;
+                    incomeEntries.push({
+                        categoryName: tx.category || 'Salary / Income',
+                        categoryId: tx.categoryId,
+                        month: m,
+                        amount: tx.amount
+                    });
                 } else if (tx.type === 'expense') {
                     monthlyStats[m].expense += tx.amount;
                     const categoryBreakdown = getCategoryAmounts(tx);
-                    categoryBreakdown.forEach(({ category, amount }) => {
-                        const cat = category || 'General Expense';
-                        if (!expenseCategoryMap[cat]) expenseCategoryMap[cat] = Array(12).fill(0);
-                        expenseCategoryMap[cat][m] += amount;
+                    categoryBreakdown.forEach(({ category, categoryId, amount }) => {
+                        expenseEntries.push({
+                            categoryName: category || 'General Expense',
+                            categoryId,
+                            month: m,
+                            amount
+                        });
                     });
                 }
             }
         });
+
+        const incomeMatrixRows = buildHierarchicalMatrixRows(categories, incomeEntries, { filterType: 'income' });
+        const expenseMatrixRows = buildHierarchicalMatrixRows(categories, expenseEntries, { filterType: 'expense' });
 
         let totalYearIncome = 0;
         let totalYearExpense = 0;
@@ -253,14 +274,14 @@ export default function InsightsPage() {
         return {
             monthNames,
             monthlyStats,
-            incomeCategoryMap,
-            expenseCategoryMap,
+            incomeMatrixRows,
+            expenseMatrixRows,
             totalYearIncome,
             totalYearExpense,
             totalYearSavings,
             avgSavingsRate
         };
-    }, [yearTransactions]);
+    }, [yearTransactions, categories]);
 
     return (
         <div className="app-container">
@@ -365,10 +386,22 @@ export default function InsightsPage() {
                                     <tbody>
                                         {incomeStatement.revenues.length > 0 ? (
                                             incomeStatement.revenues.map((r) => (
-                                                <tr key={r.category}>
-                                                    <td>{r.category}</td>
+                                                <tr key={r.id}>
+                                                    <td style={{ paddingLeft: r.depth > 0 ? `${r.depth * 1.25 + 0.5}rem` : '0.5rem' }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                                                            {r.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.35)', fontSize: '0.75rem' }}>↳</span>}
+                                                            <span style={{ fontWeight: r.depth === 0 ? 600 : 400, color: r.isDirectSubRow ? 'var(--text-muted)' : 'inherit' }}>
+                                                                {r.displayName}
+                                                            </span>
+                                                            {r.hasChildren && !r.isDirectSubRow && (
+                                                                <span style={{ fontSize: '0.62rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)', color: 'var(--text-muted)' }}>
+                                                                    group
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </td>
                                                     <td className="pct-col">{r.percentage.toFixed(1)}%</td>
-                                                    <td className="amount-col">{formatCurrency(r.amount)}</td>
+                                                    <td className="amount-col" style={{ fontWeight: r.depth === 0 ? 600 : 400 }}>{formatCurrency(r.amount)}</td>
                                                 </tr>
                                             ))
                                         ) : (
@@ -392,10 +425,22 @@ export default function InsightsPage() {
                                     <tbody>
                                         {incomeStatement.expenses.length > 0 ? (
                                             incomeStatement.expenses.map((e) => (
-                                                <tr key={e.category}>
-                                                    <td>{e.category}</td>
+                                                <tr key={e.id}>
+                                                    <td style={{ paddingLeft: e.depth > 0 ? `${e.depth * 1.25 + 0.5}rem` : '0.5rem' }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                                                            {e.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.35)', fontSize: '0.75rem' }}>↳</span>}
+                                                            <span style={{ fontWeight: e.depth === 0 ? 600 : 400, color: e.isDirectSubRow ? 'var(--text-muted)' : 'inherit' }}>
+                                                                {e.displayName}
+                                                            </span>
+                                                            {e.hasChildren && !e.isDirectSubRow && (
+                                                                <span style={{ fontSize: '0.62rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)', color: 'var(--text-muted)' }}>
+                                                                    group
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </td>
                                                     <td className="pct-col">{e.percentage.toFixed(1)}%</td>
-                                                    <td className="amount-col">{formatCurrency(e.amount)}</td>
+                                                    <td className="amount-col" style={{ fontWeight: e.depth === 0 ? 600 : 400 }}>{formatCurrency(e.amount)}</td>
                                                 </tr>
                                             ))
                                         ) : (
@@ -719,25 +764,64 @@ export default function InsightsPage() {
                             </div>
 
                             {incomeStatement.expenses.length > 0 ? (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                                    {incomeStatement.expenses.map((e) => (
-                                        <div key={e.category} style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.9rem' }}>
-                                                <span style={{ fontWeight: 600 }}>{e.category}</span>
-                                                <span style={{ fontFamily: 'monospace' }}>{formatCurrency(e.amount)} ({e.percentage.toFixed(1)}%)</span>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                                    {incomeStatement.expenses.map((e) => {
+                                        const isParentGroup = e.hasChildren && !e.isDirectSubRow;
+                                        return (
+                                            <div
+                                                key={e.id}
+                                                style={{
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
+                                                    gap: '0.35rem',
+                                                    paddingLeft: e.depth > 0 ? `${e.depth * 1.5}rem` : '0',
+                                                }}
+                                            >
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: e.depth === 0 ? '0.92rem' : '0.86rem', alignItems: 'center' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                        {e.depth > 0 && (
+                                                            <span style={{ color: 'rgba(255,255,255,0.35)', fontSize: '0.8rem', userSelect: 'none' }}>↳</span>
+                                                        )}
+                                                        <span style={{
+                                                            fontWeight: e.depth === 0 ? 600 : 400,
+                                                            color: e.isDirectSubRow ? 'var(--text-muted)' : 'inherit'
+                                                        }}>
+                                                            {e.displayName}
+                                                        </span>
+                                                        {isParentGroup && (
+                                                            <span style={{ fontSize: '0.65rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)', color: 'var(--text-muted)' }}>
+                                                                group
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontFamily: 'monospace' }}>
+                                                        <span style={{ fontWeight: e.depth === 0 ? 600 : 400 }}>{formatCurrency(e.amount)}</span>
+                                                        <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>({e.percentage.toFixed(1)}%)</span>
+                                                    </div>
+                                                </div>
+                                                <div style={{
+                                                    width: '100%',
+                                                    height: e.depth === 0 ? '8px' : '6px',
+                                                    background: 'rgba(255,255,255,0.06)',
+                                                    borderRadius: '4px',
+                                                    overflow: 'hidden'
+                                                }}>
+                                                    <div
+                                                        style={{
+                                                            width: `${Math.min(100, Math.max(2, e.percentage))}%`,
+                                                            height: '100%',
+                                                            background: isParentGroup
+                                                                ? 'var(--accent-primary, #3b82f6)'
+                                                                : e.isDirectSubRow
+                                                                    ? 'rgba(59, 130, 246, 0.45)'
+                                                                    : 'rgba(59, 130, 246, 0.85)',
+                                                            borderRadius: '4px'
+                                                        }}
+                                                    />
+                                                </div>
                                             </div>
-                                            <div style={{ width: '100%', height: '8px', background: 'rgba(255,255,255,0.06)', borderRadius: '4px', overflow: 'hidden' }}>
-                                                <div
-                                                    style={{
-                                                        width: `${Math.min(100, Math.max(2, e.percentage))}%`,
-                                                        height: '100%',
-                                                        background: 'var(--accent-primary, #3b82f6)',
-                                                        borderRadius: '4px'
-                                                    }}
-                                                />
-                                            </div>
-                                        </div>
-                                    ))}
+                                        );
+                                    })}
                                 </div>
                             ) : (
                                 <p style={{ color: 'var(--text-muted)' }}>No expense data for {periodLabel}.</p>
@@ -812,13 +896,25 @@ export default function InsightsPage() {
                                             <tr className="matrix-section-header">
                                                 <td colSpan={14}>REVENUES / INFLOWS</td>
                                             </tr>
-                                            {Object.keys(annualOverview.incomeCategoryMap).length > 0 ? (
-                                                Object.entries(annualOverview.incomeCategoryMap).map(([category, months]) => {
-                                                    const catTotal = months.reduce((acc, v) => acc + v, 0);
+                                            {annualOverview.incomeMatrixRows.length > 0 ? (
+                                                annualOverview.incomeMatrixRows.map((row) => {
+                                                    const catTotal = row.months.reduce((acc, v) => acc + v, 0);
                                                     return (
-                                                        <tr key={`inc-${category}`}>
-                                                            <td>{category}</td>
-                                                            {months.map((val, idx) => (
+                                                        <tr key={`inc-${row.id}`} style={{ fontWeight: row.depth === 0 ? 600 : 400 }}>
+                                                            <td style={{ paddingLeft: row.depth > 0 ? `${row.depth * 1.25 + 0.5}rem` : '0.5rem' }}>
+                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                                                                    {row.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.35)', fontSize: '0.75rem' }}>↳</span>}
+                                                                    <span style={{ color: row.isDirectSubRow ? 'var(--text-muted)' : 'inherit' }}>
+                                                                        {row.displayName}
+                                                                    </span>
+                                                                    {row.hasChildren && !row.isDirectSubRow && (
+                                                                        <span style={{ fontSize: '0.62rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)', color: 'var(--text-muted)' }}>
+                                                                            group
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </td>
+                                                            {row.months.map((val, idx) => (
                                                                 <td key={idx}>
                                                                     {val > 0 ? formatCurrency(val) : '-'}
                                                                 </td>
@@ -850,13 +946,25 @@ export default function InsightsPage() {
                                             <tr className="matrix-section-header">
                                                 <td colSpan={14}>EXPENSES / OUTFLOWS</td>
                                             </tr>
-                                            {Object.keys(annualOverview.expenseCategoryMap).length > 0 ? (
-                                                Object.entries(annualOverview.expenseCategoryMap).map(([category, months]) => {
-                                                    const catTotal = months.reduce((acc, v) => acc + v, 0);
+                                            {annualOverview.expenseMatrixRows.length > 0 ? (
+                                                annualOverview.expenseMatrixRows.map((row) => {
+                                                    const catTotal = row.months.reduce((acc, v) => acc + v, 0);
                                                     return (
-                                                        <tr key={`exp-${category}`}>
-                                                            <td>{category}</td>
-                                                            {months.map((val, idx) => (
+                                                        <tr key={`exp-${row.id}`} style={{ fontWeight: row.depth === 0 ? 600 : 400 }}>
+                                                            <td style={{ paddingLeft: row.depth > 0 ? `${row.depth * 1.25 + 0.5}rem` : '0.5rem' }}>
+                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                                                                    {row.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.35)', fontSize: '0.75rem' }}>↳</span>}
+                                                                    <span style={{ color: row.isDirectSubRow ? 'var(--text-muted)' : 'inherit' }}>
+                                                                        {row.displayName}
+                                                                    </span>
+                                                                    {row.hasChildren && !row.isDirectSubRow && (
+                                                                        <span style={{ fontSize: '0.62rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)', color: 'var(--text-muted)' }}>
+                                                                            group
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </td>
+                                                            {row.months.map((val, idx) => (
                                                                 <td key={idx}>
                                                                     {val > 0 ? formatCurrency(val) : '-'}
                                                                 </td>
