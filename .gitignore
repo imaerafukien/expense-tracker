@@ -28,3 +28,7 @@ dist-ssr
 *.sw?
 backups/
 mcp-server/backups/
+
+# Local agent hooks (handled globally in ~/.gemini/config/)
+.agents/scripts/
+.agents/hooks.json
