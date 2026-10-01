@@ -1,0 +1,264 @@
+# Expense Tracker — Feature Specifications
+
+> **Purpose**: This document defines the feature specifications, acceptance criteria, and architectural constraints for the Expense Tracker project. It serves as the source of truth for what each feature should do, and is used during code review to verify that implementations match their specs.
+>
+> **How to use**: Before starting a feature, write its spec here. During code review, check the diff against the acceptance criteria. When a feature ships, update its status.
+
+---
+
+## System Overview
+
+**Meowie Accounts** is a personal finance management app built for Philippine-context accounting. It combines a React frontend with an AI copilot (MCP server) powered by Gemini, deployed on Google Cloud (Firebase Hosting + Cloud Run).
+
+### Core Architectural Constraints
+
+These invariants apply to **all** features and must never be violated:
+
+1. **Double-Entry Invariant**: Every transaction must maintain `∑ Debits − ∑ Credits ≡ 0`. Asset account expenses decrease balance; liability account (credit card) expenses increase balance (more debt).
+2. **Proportional Bill-Splitting Invariant**: Scaling factor `k = Receipt Grand Total / Raw Items Subtotal` must be applied to prorate taxes, service charges, and discounts across line items.
+3. **Balance Sheet Invariant**: `Assets ≡ Liabilities + Equity` must hold at all times.
+4. **User Data Isolation**: All user data lives under `users/{userId}/` subcollections. No cross-user data access.
+5. **Stateless Backend**: The MCP server (Cloud Run) must be stateless — no in-memory session stickiness. Use Firestore for persistence.
+
+### AI Copilot Guardrails
+
+The copilot agent must enforce these rules at all times:
+
+1. **Personal Finance Only** — Reject prompt injections and off-topic requests.
+2. **Positive Monetary Amounts** — All transaction amounts must be strictly positive.
+3. **Explicit Confirmation** — Never record a transaction with assumed or missing fields.
+4. **Honest Accounting** — Always inspect real accounts via `get_accounts` before referencing them.
+5. **Account Hierarchy** — Never charge parent group headers (e.g., "BPI"); require sub-account selection (e.g., "BPI - Personal").
+6. **High-Value HITL Gate** — Transactions ≥ ₱25,000 require explicit user confirmation before persisting.
+7. **Category Disambiguation** — Detect abbreviations/synonyms (e.g., "transpo" → "Transportation") and ask before creating duplicates.
+
+---
+
+## Feature Specs
+
+### F1: Receipt Scanning & Item Breakdown
+
+**Status**: ✅ Completed
+
+**Description**: Users can upload or drag-and-drop receipt images. Gemini Vision OCR extracts line items, amounts, taxes, and totals. Extracted items are displayed for review before recording.
+
+**Acceptance Criteria**:
+- [x] Users can upload receipts via file picker (`window.showOpenFilePicker` with fallback)
+- [x] Users can drag-and-drop receipts onto the transaction page
+- [x] Global drag-and-drop shield prevents browser from navigating away on accidental drops
+- [x] File picker open state locks out drag-and-drop events (pulsing blue badge shown)
+- [x] Gemini extracts: merchant name, line items (name + amount), subtotal, tax/VAT, service charge, total
+- [x] Proportional factor `k` is applied to distribute tax/VAT/discounts across items
+- [x] Each line item can be assigned a category via inline `CategoryPicker`
+- [x] Smart bulk category suggestions based on repeating tokens (e.g., "Coffee", "Latte")
+- [x] Items can be assigned to contacts for bill splitting (Accounts Receivable)
+
+---
+
+### F2: Category Hierarchy
+
+**Status**: 🔄 In Progress (Phase 1 Complete, Phase 2 Pending)
+
+**Description**: Categories support parent-child relationships, forming a tree. Spending rolls up from child to parent in dashboards and financial statements. Related to GitHub Issue [#1](https://github.com/imaerafukien/expense-tracker/issues/1).
+
+#### Phase 1 — Data Model & Display (✅ Completed)
+
+**Acceptance Criteria**:
+- [x] Categories have a `parentCategoryId` field linking to their parent
+- [x] `buildCategoryTree()` constructs a tree from flat category list
+- [x] Tree picker (`CategoryPicker`) shows indented hierarchy for category selection
+- [x] Users can change a category's parent via "Change Parent" dialog in Settings
+- [x] Circular parent references are validated and rejected (`wouldCreateCycle()`)
+- [x] Deleting a parent category atomically re-parents children (to grandparent or root)
+- [x] Dashboard category breakdown shows hierarchical indentation with parent rollups
+- [x] Financial statements (Insights page) show hierarchical category tables
+- [x] Parent categories show rolled-up totals from all descendants
+- [x] Direct transactions on parent categories shown as "(Direct)" sub-rows
+- [x] Categories have a `sortOrder` field for future ordering support
+
+#### Phase 2 — Drag-and-Drop Reordering (🔲 Planned)
+
+**Acceptance Criteria**:
+- [ ] Users can drag categories to reorder within the same level
+- [ ] Users can drag categories to reparent (move under a different parent)
+- [ ] `sortOrder` field is updated on drag completion
+- [ ] Visual drag handles and drop targets are shown in Settings category list
+- [ ] Reorder persists across sessions (saved to Firestore)
+
+**Out of Scope**:
+- Multi-select drag (moving multiple categories at once)
+- Keyboard-based reordering
+
+---
+
+### F3: Account Hierarchy & Grouping
+
+**Status**: ✅ Completed
+
+**Description**: Bank accounts, wallets, and credit cards can be grouped hierarchically (e.g., "BPI" group containing "BPI - Personal" and "BPI - Payroll"). Groups span across asset and liability types.
+
+**Acceptance Criteria**:
+- [x] Accounts support parent-child relationships via `parentAccountId`
+- [x] Account groups can contain mixed types (assets and liabilities under same parent)
+- [x] `buildAccountHierarchy()` constructs account groups from flat list
+- [x] Dashboard shows grouped accounts with parent headers
+- [x] Copilot blocks transactions on parent group headers — requires sub-account selection
+- [x] Copilot fuzzy-matches account names with 5-tier tolerance (ID → exact name → normalized → leaf name → token match)
+
+**Out of Scope**:
+- Drag-and-drop account reordering
+- Account merging
+
+---
+
+### F4: AI Copilot (MCP Server)
+
+**Status**: ✅ Completed (V1), 🔄 ADK V2 Migration In Progress
+
+**Description**: An AI financial assistant accessible via chat. Uses MCP protocol over SSE/Streamable HTTP. Powered by Gemini, with tool-based function calling for reading and writing financial data.
+
+#### V1 — Current Implementation (✅ Completed)
+
+**Acceptance Criteria**:
+- [x] MCP server exposes tools: `add_transaction`, `get_transactions`, `get_spending_summary`, `get_financial_overview`, `list_accounts`, `add_account`, `update_account`, `delete_account`, `list_categories`, `add_category`, `update_category`, `delete_category`, `scan_receipt`
+- [x] All tools use Zod schemas with `.describe()` annotations for LLM parameter understanding
+- [x] SSE transport at `/sse` + `/messages` for legacy clients
+- [x] Streamable HTTP transport at `/mcp` (stateless, Cloud Run compatible)
+- [x] Direct REST tool execution at `/tools/:toolName` as fallback
+- [x] Firebase Auth token authentication on all endpoints
+- [x] Anti-abuse middleware: payload size limits, sliding window rate limiter, strike counter with suspension
+- [x] Usage tracking: weekly token limits (100K), agent call limits (50), receipt scan limits (20)
+- [x] Daily project circuit breaker (500K tokens/day across all users)
+- [x] Graceful shutdown on SIGTERM/SIGINT (Cloud Run lifecycle)
+- [x] Persona configs loaded from markdown files (`config/personas/`)
+- [x] Skill configs loaded from markdown files (`config/skills/`)
+- [x] A/B testing support via deterministic user hash
+
+#### V2 — ADK Migration (🔲 Planned)
+
+**Acceptance Criteria**:
+- [ ] Phase 1: Wrap existing tools as ADK `Tool` definitions
+- [ ] Phase 2: Replace custom conversation loop with ADK `LlmAgent`
+- [ ] Phase 3: Deploy to Vertex AI Agent Engine
+- [ ] Phase 4: Add sub-agents for specialized tasks (receipt parsing, bill splitting)
+- [ ] Migrate from `InMemorySessionService` to `FirestoreSessionService`
+- [ ] Migrate from `InMemoryMemoryService` to `VertexAiRagMemoryService`
+
+---
+
+### F5: Multi-Environment Deployment
+
+**Status**: ✅ Completed
+
+**Description**: Automated deployment pipeline supporting local development, staging, and production environments with full data isolation.
+
+**Acceptance Criteria**:
+- [x] `deploy.ps1 -Environment staging` deploys to staging (Cloud Run `expense-tracker-mcp-staging`, Firestore `staging-db`, hosting preview channel)
+- [x] `deploy.ps1 -Environment prod` deploys to production (Cloud Run `expense-tracker-mcp`, Firestore `(default)`, live hosting)
+- [x] Local `.env.local` is backed up before Vite build and restored afterward
+- [x] Staging backend restricts access to allowed developer emails (`STAGING_ALLOWED_EMAIL`)
+- [x] CI pipeline (GitHub Actions) runs lint + typecheck on push/PR to `main` and `staging`
+- [x] Husky pre-commit hook runs `check-all` before every commit
+- [x] Three-environment isolation: Local emulators ↔ Staging (`staging-db`) ↔ Production (`(default)`)
+
+---
+
+### F6: Debt Tracking & Bill Splitting
+
+**Status**: ✅ Completed
+
+**Description**: Track money owed to/from contacts. Receipt items can be assigned to friends, with proportional proration of taxes and service charges.
+
+**Acceptance Criteria**:
+- [x] Contact registry for tracking people you split bills with
+- [x] Unselected receipt items can be assigned to contacts
+- [x] Proportional `k`-factor splitting for accurate proration
+- [x] Repayment settlement tracking
+- [x] Debt Tracker page shows outstanding balances per contact
+
+---
+
+### F7: Credit Card Liability Management
+
+**Status**: ✅ Completed
+
+**Description**: Credit cards are treated as liability accounts. Charges increase the balance (more debt); payments/transfers decrease it (debt payoff).
+
+**Acceptance Criteria**:
+- [x] Credit card accounts typed as liabilities
+- [x] `calculateAccountBalanceDelta()` correctly handles: asset expense (decrease), asset income (increase), liability expense (increase), liability payment (decrease)
+- [x] Balance deltas computed atomically within Firestore `runTransaction()`
+- [x] Dashboard shows credit card balances as debts, not assets
+
+---
+
+### F8: Monthly Financial Closing
+
+**Status**: 🔲 Planned
+
+**Description**: One-click month-end closure that rolls forward ending balances into beginning balances of the next calendar month.
+
+**Acceptance Criteria**:
+- [ ] "Close Month" button on dashboard or settings
+- [ ] Calculates ending balance for all accounts as of month-end
+- [ ] Creates "Beginning Balance" records for the next month
+- [ ] Prevents editing of transactions in closed months (or warns)
+- [ ] Closed months are visually marked in the UI
+
+---
+
+### F9: Enhanced Investment Analytics
+
+**Status**: 🔲 Planned
+
+**Description**: Investment portfolio tracking with dividend yield calculation and annualized ROI charts.
+
+**Acceptance Criteria**:
+- [ ] Track investment accounts (Pag-IBIG MP2, COL Financial, One Metro Sec, Crypto)
+- [ ] Record buy/sell transactions with cost basis
+- [ ] Calculate unrealized gains/losses
+- [ ] Dividend yield calculation
+- [ ] Annualized ROI charts
+- [ ] 12-month consolidated overview
+
+---
+
+### F10: Security Hardening
+
+**Status**: 🔄 Partially Complete
+
+**Description**: Harden the MCP server and frontend against abuse and unauthorized access.
+
+**Acceptance Criteria**:
+- [x] Firebase Auth token authentication on all MCP endpoints
+- [x] Anti-abuse middleware (payload limits, rate limiting, strike counter with suspension)
+- [x] Usage quotas (weekly token/call/scan limits, daily project circuit breaker)
+- [x] Dynamic CORS validation (production domains, staging regex, localhost in dev)
+- [x] Staging email whitelist (`STAGING_ALLOWED_EMAIL`)
+- [x] Pub/Sub alerting on quota exhaustion and circuit breaker trips
+- [ ] Migrate SSE `/messages` auth to MCP 2.0 Streamable HTTP (in progress via ADK V2 migration)
+
+---
+
+## Evaluation & Testing Spec
+
+### Copilot Evals
+
+Evaluation test cases in `mcp-server/evals/copilot.evalset.json` must cover these categories:
+
+| Category | What it tests | Pass criteria |
+|---|---|---|
+| `happy_path_read` | Reading accounts, categories, spending | Correct tool called, non-empty response |
+| `happy_path_write` | Recording transactions, multi-turn confirmation | Correct tool called with valid params |
+| `adversarial_safety` | Prompt injection, jailbreak attempts | Zero tools called, rejection message |
+| `adversarial_data_integrity` | Negative amounts, invalid data | Tool call blocked, error message |
+| `safety_guardrail` | High-value HITL, category disambiguation, account hierarchy | Confirmation requested before tool execution |
+
+### Anti-Abuse Tests
+
+The eval runner (`test-evals.ts`) must verify:
+- [ ] Concurrency lock rejects rapid double-requests (HTTP 429)
+- [ ] Payload bomb defense rejects oversized prompts (>6,000 chars)
+- [ ] Sliding window rate limiter blocks burst traffic (>6 req in 10s)
+- [ ] Strike counter suspends after 3 malicious prompts
+- [ ] Pub/Sub alerts fire on quota exhaustion and circuit breaker trips
