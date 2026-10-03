@@ -28,18 +28,10 @@ import { useFinancialData } from '../context/FinancialDataContext';
 import type { InvestmentCategory, InvestmentHolding } from '../types/accounting';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
+import { PRIMER_CATEGORY_SWATCHES } from '../utils/categoryColors';
 import './InvestmentsPage.css';
 
-const COLOR_PRESETS = [
-    '#3B82F6', // Blue
-    '#10B981', // Emerald
-    '#8B5CF6', // Purple
-    '#F59E0B', // Amber
-    '#EC4899', // Pink
-    '#06B6D4', // Cyan
-    '#6366F1', // Indigo
-    '#64748B', // Slate
-];
+const COLOR_PRESETS = PRIMER_CATEGORY_SWATCHES.map(s => s.value);
 
 export default function InvestmentsPage() {
     const { user } = useAuth();
@@ -459,15 +451,12 @@ export default function InvestmentsPage() {
                                                 </div>
                                             </div>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                <span
-                                                    className="holding-badge"
-                                                    style={{
-                                                        backgroundColor: `${cat?.color || '#6366F1'}20`,
-                                                        color: cat?.color || '#818CF8',
-                                                        border: `1px solid ${cat?.color || '#6366F1'}50`,
-                                                    }}
-                                                >
-                                                    {cat?.name || h.categoryName}
+                                                <span className="holding-category-pill">
+                                                    <span
+                                                        className="holding-cat-dot"
+                                                        style={{ backgroundColor: cat?.color || 'var(--accent-fg, #58a6ff)' }}
+                                                    />
+                                                    <span>{cat?.name || h.categoryName}</span>
                                                 </span>
                                                 <button
                                                     className="holding-menu-btn"

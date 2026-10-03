@@ -1,0 +1,508 @@
+/**
+ * SheetLedger CSS
+ * High-density spreadsheet ledger grid with hairline borders, tabular numbers,
+ * and directional linear gradient hover wash.
+ */
+
+.sheet-ledger-container {
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+    display: flex;
+    flex-direction: column;
+}
+
+.sheet-grid-wrapper {
+    overflow-x: auto;
+    width: 100%;
+    scrollbar-width: thin;
+}
+
+.sheet-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+    text-align: left;
+}
+
+/* =========================================================================
+   HEADER ROW
+   ========================================================================= */
+
+.sheet-header-row th {
+    padding: 0.45rem 0.65rem;
+    background: rgba(0, 0, 0, 0.35);
+    border-bottom: 1px solid var(--border-default, #30363d);
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    user-select: none;
+}
+
+/* Column Width Specifications */
+.col-index {
+    width: 36px;
+    text-align: center;
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.72rem;
+    font-family: var(--font-mono, monospace);
+    border-right: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.col-status {
+    width: 34px;
+    text-align: center;
+    padding: 0 4px !important;
+    position: relative;
+}
+
+.col-date {
+    width: 95px;
+    font-family: var(--font-mono, monospace);
+    font-size: 0.78rem;
+    color: var(--fg-muted, #8b949e);
+    white-space: nowrap;
+}
+
+.col-desc {
+    min-width: 220px;
+}
+
+.col-account {
+    width: 150px;
+}
+
+.col-category {
+    width: 170px;
+}
+
+.col-amount {
+    width: 130px;
+    text-align: right;
+    font-family: var(--font-mono, monospace);
+    font-weight: 700;
+    padding-right: 1rem !important;
+}
+
+.col-actions {
+    width: 36px;
+    text-align: center;
+}
+
+/* =========================================================================
+   COMPACT SHEET ROWS (38px Density with Atmospheric Gradient Cadence)
+   ========================================================================= */
+
+.sheet-row {
+    height: 38px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    transition: background 0.15s ease;
+    position: relative;
+}
+
+.sheet-row td {
+    padding: 0.35rem 0.65rem;
+    vertical-align: middle;
+}
+
+/* Directional Linear Gradient Atmospheric Wash: Visible by default for instant visual cadence */
+.sheet-row.status-expense {
+    background: linear-gradient(90deg, rgba(255, 123, 114, 0.07) 0%, rgba(255, 123, 114, 0.02) 20%, transparent 45%);
+}
+
+.sheet-row.status-income {
+    background: linear-gradient(90deg, rgba(63, 185, 80, 0.07) 0%, rgba(63, 185, 80, 0.02) 20%, transparent 45%);
+}
+
+.sheet-row.status-transfer {
+    background: linear-gradient(90deg, rgba(88, 166, 255, 0.07) 0%, rgba(88, 166, 255, 0.02) 20%, transparent 45%);
+}
+
+/* Hover State: Gracefully illuminated highlight */
+.sheet-row:hover {
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.sheet-row.status-expense:hover {
+    background: linear-gradient(90deg, rgba(255, 123, 114, 0.16) 0%, rgba(255, 123, 114, 0.05) 30%, transparent 55%);
+}
+
+.sheet-row.status-income:hover {
+    background: linear-gradient(90deg, rgba(63, 185, 80, 0.16) 0%, rgba(63, 185, 80, 0.05) 30%, transparent 55%);
+}
+
+.sheet-row.status-transfer:hover {
+    background: linear-gradient(90deg, rgba(88, 166, 255, 0.16) 0%, rgba(88, 166, 255, 0.05) 30%, transparent 55%);
+}
+
+/* 3px Solid Status Bar */
+.status-indicator-bar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+}
+
+.status-expense .status-indicator-bar {
+    background: #ff7b72;
+}
+
+.status-income .status-indicator-bar {
+    background: #3fb950;
+}
+
+.status-transfer .status-indicator-bar {
+    background: #58a6ff;
+}
+
+/* Micro Type Icons */
+.type-icon {
+    display: inline-block;
+    vertical-align: middle;
+}
+
+.type-expense {
+    color: #ff7b72;
+}
+
+.type-income {
+    color: #3fb950;
+}
+
+.type-transfer {
+    color: #58a6ff;
+}
+
+/* Description & Notes */
+.desc-content {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    overflow: hidden;
+}
+
+.merchant-name {
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+    white-space: nowrap;
+}
+
+.note-snippet {
+    font-size: 0.75rem;
+    color: var(--fg-muted, #8b949e);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-style: italic;
+    opacity: 0.85;
+}
+
+.receipt-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.65rem;
+    flex-shrink: 0;
+}
+
+.itemized-chip {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(188, 140, 255, 0.1);
+    border: 1px solid rgba(188, 140, 255, 0.25);
+    color: #d2a8ff;
+    font-size: 0.65rem;
+    font-family: var(--font-mono, monospace);
+    flex-shrink: 0;
+}
+
+/* Badges */
+.account-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-default, #30363d);
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.73rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 140px;
+}
+
+.category-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-default, #30363d);
+    color: var(--fg-default, #f0f6fc);
+    font-size: 0.73rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 160px;
+}
+
+.category-swatch-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.category-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Amounts */
+.amount-value {
+    display: inline-block;
+}
+
+.amount-income {
+    color: #3fb950;
+}
+
+.amount-expense {
+    color: #ff7b72;
+}
+
+.amount-transfer {
+    color: #58a6ff;
+}
+
+/* Actions Menu */
+.action-wrapper {
+    position: relative;
+    display: inline-block;
+}
+
+.sheet-action-trigger {
+    border: none;
+    background: transparent;
+    color: var(--fg-muted, #8b949e);
+    cursor: pointer;
+    padding: 3px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    opacity: 0.5;
+    transition: all 0.15s ease;
+}
+
+.sheet-row:hover .sheet-action-trigger {
+    opacity: 1;
+}
+
+.sheet-action-trigger:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--fg-default, #f0f6fc);
+}
+
+.sheet-action-dropdown {
+    position: absolute;
+    right: 0;
+    top: 24px;
+    z-index: 40;
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 6px;
+    padding: 4px;
+    min-width: 120px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+    animation: fadeIn 0.1s ease-out;
+}
+
+.dropdown-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 0.35rem 0.6rem;
+    border: none;
+    background: transparent;
+    color: var(--fg-default, #f0f6fc);
+    font-size: 0.75rem;
+    border-radius: 4px;
+    cursor: pointer;
+    text-align: left;
+}
+
+.dropdown-item:hover {
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.dropdown-item.delete-item {
+    color: #ff7b72;
+}
+
+.dropdown-item.delete-item:hover {
+    background: rgba(255, 123, 114, 0.12);
+}
+
+.row-deleting {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
+/* Empty State */
+.sheet-empty-cell {
+    padding: 3rem 1rem !important;
+    text-align: center;
+    color: var(--fg-muted, #8b949e);
+}
+
+.empty-message {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.empty-clear-btn {
+    border: 1px solid var(--border-default, #30363d);
+    background: rgba(255, 255, 255, 0.04);
+    color: #58a6ff;
+    padding: 0.3rem 0.75rem;
+    border-radius: 4px;
+    font-size: 0.78rem;
+    cursor: pointer;
+}
+
+.empty-clear-btn:hover {
+    background: rgba(88, 166, 255, 0.1);
+}
+
+/* =========================================================================
+   EXCEL-STYLE BOTTOM STATUS BAR
+   ========================================================================= */
+
+.sheet-status-bar {
+    height: 28px;
+    background: var(--canvas-inset, #010409);
+    border-top: 1px solid var(--border-default, #30363d);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 0.75rem;
+    font-size: 0.68rem;
+    color: var(--fg-muted, #8b949e);
+    user-select: none;
+}
+
+.status-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.status-pill {
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-weight: 700;
+    font-size: 0.62rem;
+    letter-spacing: 0.05em;
+}
+
+.status-ready {
+    background: rgba(63, 185, 80, 0.15);
+    color: #3fb950;
+    border: 1px solid rgba(63, 185, 80, 0.3);
+}
+
+.status-bar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.status-divider {
+    opacity: 0.3;
+}
+
+.net-pos {
+    color: #3fb950;
+}
+
+.net-neg {
+    color: #ff7b72;
+}
+
+/* =========================================================================
+   SHEET TYPE FILTER TABS (Ledger sub-toolbar)
+   ========================================================================= */
+
+.sheet-type-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.75rem;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.sheet-type-tabs {
+    display: inline-flex;
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+}
+
+.sheet-type-tab {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.76rem;
+    font-weight: 500;
+    padding: 0.25rem 0.65rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    transition: all 0.15s ease;
+}
+
+.sheet-type-tab:hover {
+    color: var(--fg-default, #f0f6fc);
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.sheet-type-tab.active {
+    background: var(--canvas-overlay, #1f242c);
+    color: var(--fg-default, #f0f6fc);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+.sheet-type-tab .tab-count {
+    font-size: 0.68rem;
+    font-family: var(--font-mono, monospace);
+    background: rgba(255, 255, 255, 0.08);
+    padding: 0 4px;
+    border-radius: 10px;
+    color: var(--fg-muted, #8b949e);
+}
+
+.sheet-type-tab.active .tab-count {
+    background: rgba(255, 255, 255, 0.16);
+    color: var(--fg-default, #f0f6fc);
+}

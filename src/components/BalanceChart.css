@@ -1,38 +1,45 @@
+/**
+ * BalanceChart CSS
+ * Harmonized to GitHub Primer Dark Mode:
+ * Solid surfaces, hairline borders, and dark canvas-inset selectors.
+ */
+
 .chart-container {
-    background: var(--glass-bg);
-    border: var(--glass-border);
-    border-radius: 1rem;
-    padding: var(--space-6);
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 8px;
+    padding: 1.25rem;
     display: flex;
     flex-direction: column;
-    height: 400px;
+    height: 380px;
 }
 
 .chart-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: var(--space-6);
+    margin-bottom: 1rem;
 }
 
 .chart-title {
-    font-size: 1.1rem;
-    color: var(--text-primary);
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
 }
 
 .chart-filter {
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid var(--border-color);
-    color: var(--text-secondary);
-    padding: var(--space-1) var(--space-3);
-    border-radius: 0.5rem;
-    font-size: 0.85rem;
+    background: var(--canvas-inset, #010409);
+    border: 1px solid var(--border-default, #30363d);
+    color: var(--fg-default, #f0f6fc);
+    padding: 0.35rem 0.65rem;
+    border-radius: 6px;
+    font-size: 0.82rem;
     outline: none;
     cursor: pointer;
 }
 
 .chart-filter:focus {
-    border-color: var(--accent-primary);
+    border-color: var(--accent-fg, #58a6ff);
 }
 
 .chart-body {

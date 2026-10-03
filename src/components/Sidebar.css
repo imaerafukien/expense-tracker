@@ -1,7 +1,12 @@
+/**
+ * Sidebar CSS
+ * Understated, precision dark-mode navigation sidebar aligned with the Sheet aesthetic.
+ */
+
 .sidebar {
-    width: 260px;
-    background: var(--bg-surface);
-    border-right: 1px solid var(--border-color);
+    width: 240px;
+    background: var(--canvas-default, #0d1117);
+    border-right: 1px solid var(--border-default, #30363d);
     display: flex;
     flex-direction: column;
     position: sticky;
@@ -10,66 +15,86 @@
 }
 
 .sidebar-header {
-    height: 64px;
+    height: 56px;
     display: flex;
     align-items: center;
-    gap: var(--space-3);
-    padding: 0 var(--space-6);
-    border-bottom: 1px solid var(--border-color);
+    gap: 0.65rem;
+    padding: 0 1.25rem;
+    border-bottom: 1px solid var(--border-default, #30363d);
 }
 
 .logo-icon {
-    width: 32px;
-    height: 32px;
-    background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
-    border-radius: 8px;
+    width: 28px;
+    height: 28px;
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 6px;
     display: flex;
     align-items: center;
     justify-content: center;
     font-weight: 700;
-    font-size: 0.85rem;
-    color: white;
-    box-shadow: 0 0 15px rgba(99, 102, 241, 0.4);
+    font-size: 0.75rem;
+    color: var(--fg-default, #f0f6fc);
+    font-family: var(--font-mono, monospace);
+    letter-spacing: -0.02em;
 }
 
 .logo-text {
     font-weight: 600;
-    font-size: 1.1rem;
+    font-size: 0.95rem;
+    color: var(--fg-default, #f0f6fc);
     letter-spacing: -0.01em;
 }
 
 .sidebar-nav {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
-    padding: var(--space-6);
+    gap: 2px;
+    padding: 1rem 0.75rem;
     flex: 1;
 }
 
 .nav-item {
     display: flex;
     align-items: center;
-    gap: var(--space-3);
-    padding: var(--space-3);
-    border-radius: 0.75rem;
-    color: var(--text-secondary);
-    transition: all 0.2s ease-in-out;
+    gap: 0.65rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: 6px;
+    color: var(--fg-muted, #8b949e);
+    transition: all 0.15s ease;
     font-weight: 500;
-    font-size: 0.95rem;
+    font-size: 0.85rem;
+    text-decoration: none;
+    position: relative;
 }
 
 .nav-item:hover {
-    background: var(--bg-surface-elevated);
-    color: var(--text-primary);
-    transform: translateX(4px);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--fg-default, #f0f6fc);
 }
 
 .nav-item.active {
-    background: linear-gradient(90deg, rgba(99, 102, 241, 0.1) 0%, transparent 100%);
-    color: var(--accent-primary);
-    border-left: 3px solid var(--accent-primary);
+    background: var(--canvas-subtle, #161b22);
+    color: var(--fg-default, #f0f6fc);
+    font-weight: 600;
+    border: 1px solid var(--border-default, #30363d);
+}
+
+.nav-item.active::before {
+    content: '';
+    position: absolute;
+    left: -0.75rem;
+    top: 6px;
+    bottom: 6px;
+    width: 3px;
+    background: var(--accent-fg, #58a6ff);
+    border-radius: 0 2px 2px 0;
+}
+
+.nav-item .nav-icon {
+    flex-shrink: 0;
 }
 
 .nav-item.active .nav-icon {
-    color: var(--accent-primary);
+    color: var(--accent-fg, #58a6ff);
 }

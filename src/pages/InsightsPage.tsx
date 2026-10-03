@@ -767,6 +767,9 @@ export default function InsightsPage() {
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
                                     {incomeStatement.expenses.map((e) => {
                                         const isParentGroup = e.hasChildren && !e.isDirectSubRow;
+                                        const catObj = categories.find(c => c.id === e.id || c.name.toLowerCase() === e.name.toLowerCase());
+                                        const catColor = catObj?.color || 'var(--accent-fg, #58a6ff)';
+
                                         return (
                                             <div
                                                 key={e.id}
@@ -778,10 +781,20 @@ export default function InsightsPage() {
                                                 }}
                                             >
                                                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: e.depth === 0 ? '0.92rem' : '0.86rem', alignItems: 'center' }}>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
                                                         {e.depth > 0 && (
                                                             <span style={{ color: 'rgba(255,255,255,0.35)', fontSize: '0.8rem', userSelect: 'none' }}>↳</span>
                                                         )}
+                                                        <span
+                                                            style={{
+                                                                width: '8px',
+                                                                height: '8px',
+                                                                borderRadius: '50%',
+                                                                backgroundColor: catColor,
+                                                                flexShrink: 0,
+                                                                display: 'inline-block'
+                                                            }}
+                                                        />
                                                         <span style={{
                                                             fontWeight: e.depth === 0 ? 600 : 400,
                                                             color: e.isDirectSubRow ? 'var(--text-muted)' : 'inherit'
@@ -810,11 +823,7 @@ export default function InsightsPage() {
                                                         style={{
                                                             width: `${Math.min(100, Math.max(2, e.percentage))}%`,
                                                             height: '100%',
-                                                            background: isParentGroup
-                                                                ? 'var(--accent-primary, #3b82f6)'
-                                                                : e.isDirectSubRow
-                                                                    ? 'rgba(59, 130, 246, 0.45)'
-                                                                    : 'rgba(59, 130, 246, 0.85)',
+                                                            background: `linear-gradient(90deg, ${catColor}, ${catColor}cc)`,
                                                             borderRadius: '4px'
                                                         }}
                                                     />

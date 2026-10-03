@@ -7,7 +7,6 @@ import ErrorBoundary from './components/ErrorBoundary';
 
 const Login = lazy(() => import('./pages/Login'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
-const TransactionsPage = lazy(() => import('./pages/TransactionsPage'));
 const InsightsPage = lazy(() => import('./pages/InsightsPage'));
 const DebtTrackerPage = lazy(() => import('./pages/DebtTrackerPage'));
 const InvestmentsPage = lazy(() => import('./pages/InvestmentsPage'));
@@ -80,7 +79,7 @@ function App() {
                   <ErrorBoundary>
                     <Routes>
                       <Route path="/" element={<Dashboard />} />
-                      <Route path="/transactions" element={<TransactionsPage />} />
+                      <Route path="/transactions" element={<Navigate to="/" replace />} />
                       <Route path="/debts" element={<DebtTrackerPage />} />
                       <Route path="/investments" element={<InvestmentsPage />} />
                       <Route path="/insights" element={<InsightsPage />} />

@@ -1,0 +1,103 @@
+/**
+ * SettingsPage CSS
+ * Harmonized to GitHub Primer Dark Mode:
+ * Solid surfaces, hairline borders, tabular numerals, and curated color swatches.
+ */
+
+.settings-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(440px, 1fr));
+    gap: 1.25rem;
+}
+
+.settings-panel {
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 8px;
+    padding: 1.25rem;
+}
+
+.settings-panel h3 {
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+    margin-bottom: 1rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.settings-stat-card {
+    background: var(--canvas-inset, #010409);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 6px;
+    padding: 0.75rem;
+    text-align: center;
+}
+
+.settings-stat-card .stat-value {
+    font-size: 1.25rem;
+    font-weight: 700;
+    font-family: var(--font-mono, monospace);
+    font-variant-numeric: tabular-nums;
+}
+
+.settings-stat-card .stat-label {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted, #8b949e);
+    margin-top: 0.25rem;
+}
+
+/* =========================================================================
+   Elevated Neutral Chip for Metadata Badges (No pitch-black void holes)
+   ========================================================================= */
+
+.settings-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 6px;
+    background: var(--canvas-overlay, #21262d);
+    border: 1px solid var(--border-default, #30363d);
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.68rem;
+    font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
+    line-height: 1.25;
+}
+
+.settings-chip-mono {
+    font-family: var(--font-mono, monospace);
+}
+
+.settings-section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.5rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.settings-section-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--fg-muted, #8b949e);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.settings-section-total {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--fg-muted, #8b949e);
+    font-family: var(--font-mono, monospace);
+}
+
+.settings-section-total span {
+    color: var(--fg-default, #f0f6fc);
+}

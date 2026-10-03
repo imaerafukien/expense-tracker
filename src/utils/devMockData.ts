@@ -2,86 +2,135 @@
  * Dev Mock Data Generator & Seeder
  * 
  * Provides realistic, multi-year (2025-2026) financial datasets for local developer testing.
- * Bypasses cloud Firestore and populates the browser's localStorage dev store.
+ * Updated to support:
+ * 1. GitHub Primer Dark Mode color swatches (calibrated for WCAG contrast).
+ * 2. Multi-level category hierarchy (parent categories + subcategories + rollups).
+ * 3. Account hierarchy (parent account groups + transactable leaf sub-accounts).
+ * 4. Current active timeline extending through October 2026.
+ * 5. Itemized bill-splitting with proportional tax/service charge proration.
  */
 
 import type { Account, Category, Transaction, Contact, DebtRecord, DebtPayment, InvestmentHolding, InvestmentCategory, InvestmentLog } from '../firebase/db';
 import { doc, writeBatch, Timestamp } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { cleanFirestoreData } from '../firebase/helpers';
 
 // -----------------------------------------------------------------------------
-// 1. ACCOUNTS FIXTURES
+// 1. ACCOUNTS FIXTURES (Hierarchical + Primer Swatches)
 // -----------------------------------------------------------------------------
 
 export function generateDevAccounts(userId: string): Account[] {
     return [
+        // Parent Group: BPI (Bank of the Philippine Islands)
+        {
+            id: 'dev-acc-bpi-group',
+            userId,
+            name: 'BPI (Bank of the Philippine Islands)',
+            type: 'bank',
+            color: '#58A6FF', // Primer Blue
+            createdAt: new Date('2025-01-01T00:00:00Z')
+        },
+        // Leaf Sub-Account: BPI Personal Savings
         {
             id: 'dev-acc-bpi',
             userId,
             name: 'BPI Personal Savings',
             type: 'bank',
+            parentAccountId: 'dev-acc-bpi-group',
             balance: 52400,
-            color: '#3B82F6',
+            color: '#58A6FF', // Primer Blue
             createdAt: new Date('2025-01-01T00:00:00Z')
         },
+        // Leaf Sub-Account: BPI Visa Signature (Credit Card)
+        {
+            id: 'dev-acc-cc',
+            userId,
+            name: 'BPI Visa Signature',
+            type: 'credit',
+            parentAccountId: 'dev-acc-bpi-group',
+            balance: 14350, // Credit card debt
+            creditLimit: 100000,
+            statementClosingDay: 15,
+            paymentDueDay: 5,
+            color: '#FF7B72', // Primer Coral
+            createdAt: new Date('2025-01-01T00:00:00Z')
+        },
+        // Standalone E-Wallet: GCash
         {
             id: 'dev-acc-gcash',
             userId,
             name: 'GCash Wallet',
             type: 'wallet',
             balance: 6850,
-            color: '#0EA5E9',
+            color: '#39C5CF', // Primer Teal
             createdAt: new Date('2025-01-01T00:00:00Z')
         },
+        // Standalone E-Wallet: Maya
         {
             id: 'dev-acc-maya',
             userId,
             name: 'Maya Wallet & Savings',
             type: 'wallet',
             balance: 18500,
-            color: '#8B5CF6',
+            color: '#BC8CFF', // Primer Purple
             createdAt: new Date('2025-01-01T00:00:00Z')
         },
+        // Standalone Cash on Hand
         {
             id: 'dev-acc-cash',
             userId,
             name: 'Cash on Hand',
             type: 'cash',
             balance: 4200,
-            color: '#10B981',
-            createdAt: new Date('2025-01-01T00:00:00Z')
-        },
-        {
-            id: 'dev-acc-cc',
-            userId,
-            name: 'BPI Visa Signature',
-            type: 'credit',
-            balance: 14350, // Credit card debt
-            creditLimit: 100000,
-            statementClosingDay: 15,
-            paymentDueDay: 5,
-            color: '#EF4444',
+            color: '#3FB950', // Primer Green
             createdAt: new Date('2025-01-01T00:00:00Z')
         }
     ];
 }
 
 // -----------------------------------------------------------------------------
-// 2. CATEGORIES FIXTURES
+// 2. CATEGORIES FIXTURES (Hierarchical Tree + Primer Swatches)
 // -----------------------------------------------------------------------------
 
 export function generateDevCategories(userId: string): Category[] {
     return [
-        { id: 'dev-cat-food', userId, name: 'Food & Dining', type: 'expense', icon: 'Utensils', color: '#EF4444', createdAt: new Date('2025-01-01') },
-        { id: 'dev-cat-trans', userId, name: 'Transportation', type: 'expense', icon: 'Car', color: '#F59E0B', createdAt: new Date('2025-01-01') },
-        { id: 'dev-cat-rent', userId, name: 'Housing & Rent', type: 'expense', icon: 'Home', color: '#8B5CF6', createdAt: new Date('2025-01-01') },
-        { id: 'dev-cat-util', userId, name: 'Utilities & Bills', type: 'expense', icon: 'Zap', color: '#3B82F6', createdAt: new Date('2025-01-01') },
-        { id: 'dev-cat-shop', userId, name: 'Shopping & Leisure', type: 'expense', icon: 'ShoppingBag', color: '#EC4899', createdAt: new Date('2025-01-01') },
-        { id: 'dev-cat-ent', userId, name: 'Entertainment & Subs', type: 'expense', icon: 'Tv', color: '#6366F1', createdAt: new Date('2025-01-01') },
-        { id: 'dev-cat-health', userId, name: 'Healthcare & Meds', type: 'expense', icon: 'Heart', color: '#10B981', createdAt: new Date('2025-01-01') },
-        { id: 'dev-cat-sal', userId, name: 'Salary / Income', type: 'income', icon: 'DollarSign', color: '#10B981', createdAt: new Date('2025-01-01') },
-        { id: 'dev-cat-inv', userId, name: 'Investments', type: 'income', icon: 'TrendingUp', color: '#06B6D4', createdAt: new Date('2025-01-01') },
-        { id: 'dev-cat-free', userId, name: 'Freelance & Side Gig', type: 'income', icon: 'Briefcase', color: '#8B5CF6', createdAt: new Date('2025-01-01') },
+        // --- 1. Food & Dining (Parent) + Subcategories ---
+        { id: 'dev-cat-food', userId, name: 'Food & Dining', type: 'expense', element: 'expense', icon: 'Utensils', color: '#D29922', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-food-groceries', userId, name: 'Groceries & Supermarket', type: 'expense', element: 'expense', icon: 'ShoppingCart', color: '#3FB950', parentCategoryId: 'dev-cat-food', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-food-dine', userId, name: 'Restaurants & Dining Out', type: 'expense', element: 'expense', icon: 'Utensils', color: '#D29922', parentCategoryId: 'dev-cat-food', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-food-cafe', userId, name: 'Coffee & Cafes', type: 'expense', element: 'expense', icon: 'Coffee', color: '#F0883E', parentCategoryId: 'dev-cat-food', createdAt: new Date('2025-01-01') },
+
+        // --- 2. Housing & Living (Parent) + Subcategories ---
+        { id: 'dev-cat-rent', userId, name: 'Housing & Living', type: 'expense', element: 'expense', icon: 'Home', color: '#FF7B72', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-rent-mortgage', userId, name: 'Condo Rent & Dues', type: 'expense', element: 'expense', icon: 'Home', color: '#FF7B72', parentCategoryId: 'dev-cat-rent', createdAt: new Date('2025-01-01') },
+
+        // --- 3. Utilities & Bills (Parent) + Subcategories ---
+        { id: 'dev-cat-util', userId, name: 'Utilities & Bills', type: 'expense', element: 'expense', icon: 'Zap', color: '#58A6FF', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-util-elec', userId, name: 'Electricity (Meralco)', type: 'expense', element: 'expense', icon: 'Zap', color: '#58A6FF', parentCategoryId: 'dev-cat-util', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-util-net', userId, name: 'Internet & Fiber (PLDT)', type: 'expense', element: 'expense', icon: 'Wifi', color: '#39C5CF', parentCategoryId: 'dev-cat-util', createdAt: new Date('2025-01-01') },
+
+        // --- 4. Transportation (Parent) + Subcategories ---
+        { id: 'dev-cat-trans', userId, name: 'Transportation', type: 'expense', element: 'expense', icon: 'Car', color: '#39C5CF', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-trans-grab', userId, name: 'Grab & Taxi Rideshare', type: 'expense', element: 'expense', icon: 'Car', color: '#39C5CF', parentCategoryId: 'dev-cat-trans', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-trans-fuel', userId, name: 'Fuel & Tollways', type: 'expense', element: 'expense', icon: 'Fuel', color: '#D29922', parentCategoryId: 'dev-cat-trans', createdAt: new Date('2025-01-01') },
+
+        // --- 5. Shopping & Leisure (Parent) + Subcategories ---
+        { id: 'dev-cat-shop', userId, name: 'Shopping & Leisure', type: 'expense', element: 'expense', icon: 'ShoppingBag', color: '#F0883E', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-shop-apparel', userId, name: 'Clothing & Apparel', type: 'expense', element: 'expense', icon: 'ShoppingBag', color: '#F0883E', parentCategoryId: 'dev-cat-shop', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-shop-tech', userId, name: 'Electronics & Gadgets', type: 'expense', element: 'expense', icon: 'Smartphone', color: '#58A6FF', parentCategoryId: 'dev-cat-shop', createdAt: new Date('2025-01-01') },
+
+        // --- 6. Standalone Expenses ---
+        { id: 'dev-cat-ent', userId, name: 'Entertainment & Subs', type: 'expense', element: 'expense', icon: 'Tv', color: '#BC8CFF', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-health', userId, name: 'Healthcare & Meds', type: 'expense', element: 'expense', icon: 'Heart', color: '#F778BA', createdAt: new Date('2025-01-01') },
+
+        // --- 7. Income: Salary (Parent) + Subcategories ---
+        { id: 'dev-cat-sal', userId, name: 'Salary / Compensation', type: 'income', element: 'income', icon: 'DollarSign', color: '#3FB950', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-sal-primary', userId, name: 'Full-Time Employment', type: 'income', element: 'income', icon: 'DollarSign', color: '#3FB950', parentCategoryId: 'dev-cat-sal', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-sal-bonus', userId, name: '13th Month & Bonus', type: 'income', element: 'income', icon: 'Award', color: '#79C0FF', parentCategoryId: 'dev-cat-sal', createdAt: new Date('2025-01-01') },
+
+        // --- 8. Standalone Income Categories ---
+        { id: 'dev-cat-free', userId, name: 'Freelance & Side Gig', type: 'income', element: 'income', icon: 'Briefcase', color: '#BC8CFF', createdAt: new Date('2025-01-01') },
+        { id: 'dev-cat-inv', userId, name: 'Investments & Dividends', type: 'income', element: 'income', icon: 'TrendingUp', color: '#3FB950', createdAt: new Date('2025-01-01') },
     ];
 }
 
@@ -149,6 +198,7 @@ export function generateDevDebts(userId: string): { debts: DebtRecord[]; payment
             userId,
             contactId: 'dev-contact-sarah',
             contactName: 'Sarah Chen',
+            transactionId: 'tx-2026-sep-dintaifung',
             type: 'receivable',
             amount: 1250,
             amountSettled: 0,
@@ -235,7 +285,7 @@ export function generateDevDebts(userId: string): { debts: DebtRecord[]; payment
 }
 
 // -----------------------------------------------------------------------------
-// 4. INVESTMENT PORTFOLIO FIXTURES
+// 4. INVESTMENT PORTFOLIO FIXTURES (Primer Swatches)
 // -----------------------------------------------------------------------------
 
 export function generateDevInvestments(userId: string): {
@@ -244,11 +294,11 @@ export function generateDevInvestments(userId: string): {
     logs: InvestmentLog[];
 } {
     const categories: InvestmentCategory[] = [
-        { id: 'dev-inv-cat-stocks', userId, name: 'Stocks & Equities', color: '#3B82F6', icon: 'TrendingUp', isDefault: true, createdAt: new Date('2025-01-01') },
-        { id: 'dev-inv-cat-funds', userId, name: 'Mutual & Bond Funds', color: '#8B5CF6', icon: 'PieChart', isDefault: true, createdAt: new Date('2025-01-01') },
-        { id: 'dev-inv-cat-mp2', userId, name: 'Voluntary Savings (Pag-IBIG MP2)', color: '#10B981', icon: 'Landmark', isDefault: true, createdAt: new Date('2025-01-01') },
-        { id: 'dev-inv-cat-crypto', userId, name: 'Cryptocurrency', color: '#F59E0B', icon: 'Coins', isDefault: true, createdAt: new Date('2025-01-01') },
-        { id: 'dev-inv-cat-re', userId, name: 'Real Estate & REITs', color: '#EC4899', icon: 'Building', isDefault: true, createdAt: new Date('2025-01-01') },
+        { id: 'dev-inv-cat-stocks', userId, name: 'Stocks & Equities', color: '#58A6FF', icon: 'TrendingUp', isDefault: true, createdAt: new Date('2025-01-01') },
+        { id: 'dev-inv-cat-funds', userId, name: 'Mutual & Bond Funds', color: '#BC8CFF', icon: 'PieChart', isDefault: true, createdAt: new Date('2025-01-01') },
+        { id: 'dev-inv-cat-mp2', userId, name: 'Voluntary Savings (Pag-IBIG MP2)', color: '#3FB950', icon: 'Landmark', isDefault: true, createdAt: new Date('2025-01-01') },
+        { id: 'dev-inv-cat-crypto', userId, name: 'Cryptocurrency', color: '#D29922', icon: 'Coins', isDefault: true, createdAt: new Date('2025-01-01') },
+        { id: 'dev-inv-cat-re', userId, name: 'Real Estate & REITs', color: '#FF7B72', icon: 'Building', isDefault: true, createdAt: new Date('2025-01-01') },
     ];
 
     const holdings: InvestmentHolding[] = [
@@ -346,17 +396,16 @@ export function generateDevInvestments(userId: string): {
 }
 
 // -----------------------------------------------------------------------------
-// 5. MULTI-YEAR TRANSACTIONS (2025 + 2026)
+// 5. MULTI-YEAR TRANSACTIONS (2025 + 2026 YTD Through October)
 // -----------------------------------------------------------------------------
 
 /**
  * Generates ~65 transactions for the closed calendar year 2025 (Jan - Dec 2025).
- * Guarantees a fully populated 12-month Annual Financial Matrix.
+ * Guarantees a fully populated 12-month Annual Financial Matrix with sub-category rollups.
  */
 export function generate2025Transactions(userId: string): Transaction[] {
     const txs: Transaction[] = [];
 
-    // Monthly baseline for 12 months in 2025
     for (let month = 0; month < 12; month++) {
         const salaryDay1 = new Date(2025, month, 15, 9, 0, 0);
         const salaryDay2 = new Date(2025, month, 28, 9, 0, 0);
@@ -366,14 +415,14 @@ export function generate2025Transactions(userId: string): Transaction[] {
         const groceryDay = new Date(2025, month, 7, 16, 30, 0);
         const diningDay = new Date(2025, month, 21, 19, 0, 0);
 
-        // 1. Semi-monthly Salary (₱40,000 x 2 = ₱80,000/mo)
+        // 1. Semi-monthly Salary (₱40,000 x 2 = ₱80,000/mo) -> mapped to child category
         txs.push({
             id: `tx-2025-sal1-${month}`,
             userId,
             type: 'income',
             amount: 40000,
-            category: 'Salary / Income',
-            categoryId: 'dev-cat-sal',
+            category: 'Full-Time Employment',
+            categoryId: 'dev-cat-sal-primary',
             account: 'BPI Personal Savings',
             accountId: 'dev-acc-bpi',
             date: salaryDay1,
@@ -387,8 +436,8 @@ export function generate2025Transactions(userId: string): Transaction[] {
             userId,
             type: 'income',
             amount: 40000,
-            category: 'Salary / Income',
-            categoryId: 'dev-cat-sal',
+            category: 'Full-Time Employment',
+            categoryId: 'dev-cat-sal-primary',
             account: 'BPI Personal Savings',
             accountId: 'dev-acc-bpi',
             date: salaryDay2,
@@ -397,14 +446,14 @@ export function generate2025Transactions(userId: string): Transaction[] {
             createdAt: salaryDay2
         });
 
-        // 2. Fixed Housing & Rent (₱16,000/mo)
+        // 2. Fixed Housing & Rent (₱16,000/mo) -> mapped to child category
         txs.push({
             id: `tx-2025-rent-${month}`,
             userId,
             type: 'expense',
             amount: 16000,
-            category: 'Housing & Rent',
-            categoryId: 'dev-cat-rent',
+            category: 'Condo Rent & Dues',
+            categoryId: 'dev-cat-rent-mortgage',
             account: 'BPI Personal Savings',
             accountId: 'dev-acc-bpi',
             date: rentDay,
@@ -413,15 +462,15 @@ export function generate2025Transactions(userId: string): Transaction[] {
             createdAt: rentDay
         });
 
-        // 3. Electricity & Utilities (Meralco ₱3,200 - ₱3,800)
+        // 3. Electricity & Utilities (Meralco ₱3,200 - ₱3,800) -> mapped to child category
         const meralcoAmount = 3200 + (month * 50) % 600;
         txs.push({
             id: `tx-2025-meralco-${month}`,
             userId,
             type: 'expense',
             amount: meralcoAmount,
-            category: 'Utilities & Bills',
-            categoryId: 'dev-cat-util',
+            category: 'Electricity (Meralco)',
+            categoryId: 'dev-cat-util-elec',
             account: 'GCash Wallet',
             accountId: 'dev-acc-gcash',
             date: meralcoDay,
@@ -430,14 +479,14 @@ export function generate2025Transactions(userId: string): Transaction[] {
             createdAt: meralcoDay
         });
 
-        // 4. Fiber Internet (₱1,899 fixed)
+        // 4. Fiber Internet (₱1,899 fixed) -> mapped to child category
         txs.push({
             id: `tx-2025-pldt-${month}`,
             userId,
             type: 'expense',
             amount: 1899,
-            category: 'Utilities & Bills',
-            categoryId: 'dev-cat-util',
+            category: 'Internet & Fiber (PLDT)',
+            categoryId: 'dev-cat-util-net',
             account: 'BPI Visa Signature',
             accountId: 'dev-acc-cc',
             date: pldtDay,
@@ -446,15 +495,15 @@ export function generate2025Transactions(userId: string): Transaction[] {
             createdAt: pldtDay
         });
 
-        // 5. Groceries (₱3,100 - ₱3,600)
+        // 5. Groceries (₱3,100 - ₱3,600) -> mapped to child category
         const groceryAmount = 3100 + (month * 70) % 500;
         txs.push({
             id: `tx-2025-groc-${month}`,
             userId,
             type: 'expense',
             amount: groceryAmount,
-            category: 'Food & Dining',
-            categoryId: 'dev-cat-food',
+            category: 'Groceries & Supermarket',
+            categoryId: 'dev-cat-food-groceries',
             account: 'BPI Visa Signature',
             accountId: 'dev-acc-cc',
             date: groceryDay,
@@ -463,15 +512,15 @@ export function generate2025Transactions(userId: string): Transaction[] {
             createdAt: groceryDay
         });
 
-        // 6. Dining Out (₱850 - ₱1,400)
+        // 6. Dining Out (₱850 - ₱1,400) -> mapped to child category
         const diningAmount = 850 + (month * 90) % 550;
         txs.push({
             id: `tx-2025-dine-${month}`,
             userId,
             type: 'expense',
             amount: diningAmount,
-            category: 'Food & Dining',
-            categoryId: 'dev-cat-food',
+            category: 'Restaurants & Dining Out',
+            categoryId: 'dev-cat-food-dine',
             account: 'GCash Wallet',
             accountId: 'dev-acc-gcash',
             date: diningDay,
@@ -488,8 +537,8 @@ export function generate2025Transactions(userId: string): Transaction[] {
         userId,
         type: 'income',
         amount: 40000,
-        category: 'Salary / Income',
-        categoryId: 'dev-cat-sal',
+        category: '13th Month & Bonus',
+        categoryId: 'dev-cat-sal-bonus',
         account: 'BPI Personal Savings',
         accountId: 'dev-acc-bpi',
         date: new Date(2025, 11, 18, 10, 0, 0),
@@ -504,8 +553,8 @@ export function generate2025Transactions(userId: string): Transaction[] {
         userId,
         type: 'expense',
         amount: 6800,
-        category: 'Shopping & Leisure',
-        categoryId: 'dev-cat-shop',
+        category: 'Clothing & Apparel',
+        categoryId: 'dev-cat-shop-apparel',
         account: 'BPI Visa Signature',
         accountId: 'dev-acc-cc',
         date: new Date(2025, 11, 22, 17, 30, 0),
@@ -518,9 +567,9 @@ export function generate2025Transactions(userId: string): Transaction[] {
 }
 
 /**
- * Generates ~60 transactions for Year-to-Date 2026 (Jan - Sep 2026).
- * Includes higher salary (raise), freelance income, bill split with receipt breakdown,
- * and current month live expenses.
+ * Generates ~80 transactions for Year-to-Date 2026 (Jan - Oct 2026).
+ * Fully extends through current month (October 2026) so the dashboard and recent transaction
+ * feed are richly populated right away!
  */
 export function generate2026Transactions(userId: string): Transaction[] {
     const txs: Transaction[] = [];
@@ -541,8 +590,8 @@ export function generate2026Transactions(userId: string): Transaction[] {
             userId,
             type: 'income',
             amount: 45000,
-            category: 'Salary / Income',
-            categoryId: 'dev-cat-sal',
+            category: 'Full-Time Employment',
+            categoryId: 'dev-cat-sal-primary',
             account: 'BPI Personal Savings',
             accountId: 'dev-acc-bpi',
             date: sal1,
@@ -556,8 +605,8 @@ export function generate2026Transactions(userId: string): Transaction[] {
             userId,
             type: 'income',
             amount: 45000,
-            category: 'Salary / Income',
-            categoryId: 'dev-cat-sal',
+            category: 'Full-Time Employment',
+            categoryId: 'dev-cat-sal-primary',
             account: 'BPI Personal Savings',
             accountId: 'dev-acc-bpi',
             date: sal2,
@@ -572,8 +621,8 @@ export function generate2026Transactions(userId: string): Transaction[] {
             userId,
             type: 'expense',
             amount: 18000,
-            category: 'Housing & Rent',
-            categoryId: 'dev-cat-rent',
+            category: 'Condo Rent & Dues',
+            categoryId: 'dev-cat-rent-mortgage',
             account: 'BPI Personal Savings',
             accountId: 'dev-acc-bpi',
             date: rent,
@@ -589,8 +638,8 @@ export function generate2026Transactions(userId: string): Transaction[] {
             userId,
             type: 'expense',
             amount: meralcoAmount,
-            category: 'Utilities & Bills',
-            categoryId: 'dev-cat-util',
+            category: 'Electricity (Meralco)',
+            categoryId: 'dev-cat-util-elec',
             account: 'GCash Wallet',
             accountId: 'dev-acc-gcash',
             date: elec,
@@ -605,8 +654,8 @@ export function generate2026Transactions(userId: string): Transaction[] {
             userId,
             type: 'expense',
             amount: 1899,
-            category: 'Utilities & Bills',
-            categoryId: 'dev-cat-util',
+            category: 'Internet & Fiber (PLDT)',
+            categoryId: 'dev-cat-util-net',
             account: 'BPI Visa Signature',
             accountId: 'dev-acc-cc',
             date: fiber,
@@ -621,8 +670,8 @@ export function generate2026Transactions(userId: string): Transaction[] {
             userId,
             type: 'expense',
             amount: 3500 + (month * 60) % 500,
-            category: 'Food & Dining',
-            categoryId: 'dev-cat-food',
+            category: 'Groceries & Supermarket',
+            categoryId: 'dev-cat-food-groceries',
             account: 'BPI Visa Signature',
             accountId: 'dev-acc-cc',
             date: groc,
@@ -637,8 +686,8 @@ export function generate2026Transactions(userId: string): Transaction[] {
             userId,
             type: 'expense',
             amount: 550,
-            category: 'Transportation',
-            categoryId: 'dev-cat-trans',
+            category: 'Grab & Taxi Rideshare',
+            categoryId: 'dev-cat-trans-grab',
             account: 'GCash Wallet',
             accountId: 'dev-acc-gcash',
             date: trans,
@@ -681,7 +730,7 @@ export function generate2026Transactions(userId: string): Transaction[] {
     });
 
     // -------------------------------------------------------------------------
-    // CURRENT MONTH: SEPTEMBER 2026 (Live active transactions)
+    // COMPLETED PRIOR MONTH: SEPTEMBER 2026
     // -------------------------------------------------------------------------
     const sepRent = new Date(2026, 8, 1, 10, 0, 0);
     txs.push({
@@ -689,8 +738,8 @@ export function generate2026Transactions(userId: string): Transaction[] {
         userId,
         type: 'expense',
         amount: 18000,
-        category: 'Housing & Rent',
-        categoryId: 'dev-cat-rent',
+        category: 'Condo Rent & Dues',
+        categoryId: 'dev-cat-rent-mortgage',
         account: 'BPI Personal Savings',
         accountId: 'dev-acc-bpi',
         date: sepRent,
@@ -699,41 +748,57 @@ export function generate2026Transactions(userId: string): Transaction[] {
         createdAt: sepRent
     });
 
+    const sepXfer = new Date(2026, 8, 2, 9, 0, 0);
+    txs.push({
+        id: 'tx-2026-sep-xfer',
+        userId,
+        type: 'transfer',
+        amount: 6000,
+        category: 'Transfer',
+        account: 'BPI Personal Savings',
+        accountId: 'dev-acc-bpi',
+        toAccount: 'GCash Wallet',
+        toAccountId: 'dev-acc-gcash',
+        date: sepXfer,
+        note: 'September e-wallet allowance transfer',
+        createdAt: sepXfer
+    });
+
     // September 3: Din Tai Fung Group Dinner with itemized receipt split!
+    // Total: ₱3,750. Raw items sum: ₱2,805. Taxes & Service Charge: ₱945. Proportional scale factor k ≈ 1.3369.
     const dtFungDate = new Date(2026, 8, 3, 19, 30, 0);
     txs.push({
         id: 'tx-2026-sep-dintaifung',
         userId,
         type: 'expense',
         amount: 3750,
-        category: 'Food & Dining',
-        categoryId: 'dev-cat-food',
+        category: 'Restaurants & Dining Out',
+        categoryId: 'dev-cat-food-dine',
         account: 'BPI Visa Signature',
         accountId: 'dev-acc-cc',
         date: dtFungDate,
         merchant: 'Din Tai Fung Philippines',
         note: 'Team celebration dinner split with Sarah and Alex',
         itemizedBreakdown: [
-            { name: 'Pork Xiao Long Bao (10pcs)', price: 385, category: 'Food & Dining' },
-            { name: 'Shrimp Fried Rice', price: 320, category: 'Food & Dining' },
-            { name: 'House Iced Tea (x3)', price: 360, category: 'Food & Dining' },
-            { name: 'Truffle & Pork Xiao Long Bao', price: 550, category: 'Food & Dining', assignedContactId: 'dev-contact-sarah', assignedContactName: 'Sarah Chen' },
-            { name: 'Braised Beef Noodle Soup', price: 420, category: 'Food & Dining', assignedContactId: 'dev-contact-sarah', assignedContactName: 'Sarah Chen' },
-            { name: 'Spicy Wontons & Noodles', price: 480, category: 'Food & Dining', assignedContactId: 'dev-contact-alex', assignedContactName: 'Alex Rivera' },
-            { name: 'Golden Lava Buns', price: 290, category: 'Food & Dining', assignedContactId: 'dev-contact-alex', assignedContactName: 'Alex Rivera' },
+            { name: 'Pork Xiao Long Bao (10pcs)', price: 385, proratedTotal: 514.71, category: 'Restaurants & Dining Out', categoryId: 'dev-cat-food-dine' },
+            { name: 'Shrimp Fried Rice', price: 320, proratedTotal: 427.81, category: 'Restaurants & Dining Out', categoryId: 'dev-cat-food-dine' },
+            { name: 'House Iced Tea (x3)', price: 360, proratedTotal: 481.28, category: 'Restaurants & Dining Out', categoryId: 'dev-cat-food-dine' },
+            { name: 'Truffle & Pork Xiao Long Bao', price: 550, proratedTotal: 735.30, category: 'Restaurants & Dining Out', categoryId: 'dev-cat-food-dine', assignedContactId: 'dev-contact-sarah', assignedContactName: 'Sarah Chen' },
+            { name: 'Braised Beef Noodle Soup', price: 420, proratedTotal: 561.50, category: 'Restaurants & Dining Out', categoryId: 'dev-cat-food-dine', assignedContactId: 'dev-contact-sarah', assignedContactName: 'Sarah Chen' },
+            { name: 'Spicy Wontons & Noodles', price: 480, proratedTotal: 641.71, category: 'Restaurants & Dining Out', categoryId: 'dev-cat-food-dine', assignedContactId: 'dev-contact-alex', assignedContactName: 'Alex Rivera' },
+            { name: 'Golden Lava Buns', price: 290, proratedTotal: 387.69, category: 'Restaurants & Dining Out', categoryId: 'dev-cat-food-dine', assignedContactId: 'dev-contact-alex', assignedContactName: 'Alex Rivera' },
         ],
         createdAt: dtFungDate
     });
 
-    // September 5: Supermarket groceries
     const sepGroc = new Date(2026, 8, 5, 17, 0, 0);
     txs.push({
         id: 'tx-2026-sep-groc',
         userId,
         type: 'expense',
         amount: 3420,
-        category: 'Food & Dining',
-        categoryId: 'dev-cat-food',
+        category: 'Groceries & Supermarket',
+        categoryId: 'dev-cat-food-groceries',
         account: 'GCash Wallet',
         accountId: 'dev-acc-gcash',
         date: sepGroc,
@@ -742,15 +807,14 @@ export function generate2026Transactions(userId: string): Transaction[] {
         createdAt: sepGroc
     });
 
-    // September 7: GrabCar ride
     const sepGrab = new Date(2026, 8, 7, 8, 45, 0);
     txs.push({
         id: 'tx-2026-sep-grab',
         userId,
         type: 'expense',
         amount: 380,
-        category: 'Transportation',
-        categoryId: 'dev-cat-trans',
+        category: 'Grab & Taxi Rideshare',
+        categoryId: 'dev-cat-trans-grab',
         account: 'GCash Wallet',
         accountId: 'dev-acc-gcash',
         date: sepGrab,
@@ -759,21 +823,233 @@ export function generate2026Transactions(userId: string): Transaction[] {
         createdAt: sepGrab
     });
 
-    // September 9: Coffee & snacks
     const sepCoffee = new Date(2026, 8, 9, 15, 20, 0);
     txs.push({
         id: 'tx-2026-sep-coffee',
         userId,
         type: 'expense',
         amount: 245,
-        category: 'Food & Dining',
-        categoryId: 'dev-cat-food',
+        category: 'Coffee & Cafes',
+        categoryId: 'dev-cat-food-cafe',
         account: 'Cash on Hand',
         accountId: 'dev-acc-cash',
         date: sepCoffee,
         merchant: 'Starbucks Reserve',
         note: 'Nitro Cold Brew & Blueberry Muffin',
         createdAt: sepCoffee
+    });
+
+    const sepElec = new Date(2026, 8, 12, 14, 0, 0);
+    txs.push({
+        id: 'tx-2026-sep-elec',
+        userId,
+        type: 'expense',
+        amount: 4150,
+        category: 'Electricity (Meralco)',
+        categoryId: 'dev-cat-util-elec',
+        account: 'GCash Wallet',
+        accountId: 'dev-acc-gcash',
+        date: sepElec,
+        merchant: 'Meralco',
+        note: 'September electricity bill',
+        createdAt: sepElec
+    });
+
+    const sepSal1 = new Date(2026, 8, 15, 9, 0, 0);
+    txs.push({
+        id: 'tx-2026-sep-sal1',
+        userId,
+        type: 'income',
+        amount: 45000,
+        category: 'Full-Time Employment',
+        categoryId: 'dev-cat-sal-primary',
+        account: 'BPI Personal Savings',
+        accountId: 'dev-acc-bpi',
+        date: sepSal1,
+        merchant: 'TechCorp Solutions Inc.',
+        note: 'Mid-September payroll direct deposit',
+        createdAt: sepSal1
+    });
+
+    const sepFiber = new Date(2026, 8, 18, 11, 0, 0);
+    txs.push({
+        id: 'tx-2026-sep-fiber',
+        userId,
+        type: 'expense',
+        amount: 1899,
+        category: 'Internet & Fiber (PLDT)',
+        categoryId: 'dev-cat-util-net',
+        account: 'BPI Visa Signature',
+        accountId: 'dev-acc-cc',
+        date: sepFiber,
+        merchant: 'PLDT Home Fiber',
+        note: 'Broadband internet plan 1899',
+        createdAt: sepFiber
+    });
+
+    const sepGroc2 = new Date(2026, 8, 22, 16, 0, 0);
+    txs.push({
+        id: 'tx-2026-sep-groc2',
+        userId,
+        type: 'expense',
+        amount: 3820,
+        category: 'Groceries & Supermarket',
+        categoryId: 'dev-cat-food-groceries',
+        account: 'BPI Visa Signature',
+        accountId: 'dev-acc-cc',
+        date: sepGroc2,
+        merchant: 'Landers Superstore',
+        note: 'Bulk groceries & pantry restock',
+        createdAt: sepGroc2
+    });
+
+    const sepSal2 = new Date(2026, 8, 28, 9, 0, 0);
+    txs.push({
+        id: 'tx-2026-sep-sal2',
+        userId,
+        type: 'income',
+        amount: 45000,
+        category: 'Full-Time Employment',
+        categoryId: 'dev-cat-sal-primary',
+        account: 'BPI Personal Savings',
+        accountId: 'dev-acc-bpi',
+        date: sepSal2,
+        merchant: 'TechCorp Solutions Inc.',
+        note: 'End-of-September payroll direct deposit',
+        createdAt: sepSal2
+    });
+
+    // -------------------------------------------------------------------------
+    // CURRENT ACTIVE MONTH: OCTOBER 2026 (Live active transactions)
+    // -------------------------------------------------------------------------
+    const octRent = new Date(2026, 9, 1, 10, 0, 0);
+    txs.push({
+        id: 'tx-2026-oct-rent',
+        userId,
+        type: 'expense',
+        amount: 18000,
+        category: 'Condo Rent & Dues',
+        categoryId: 'dev-cat-rent-mortgage',
+        account: 'BPI Personal Savings',
+        accountId: 'dev-acc-bpi',
+        date: octRent,
+        merchant: 'Cityland Condominium Corp.',
+        note: 'October condo unit rent fee',
+        createdAt: octRent
+    });
+
+    const octXfer = new Date(2026, 9, 2, 9, 0, 0);
+    txs.push({
+        id: 'tx-2026-oct-xfer',
+        userId,
+        type: 'transfer',
+        amount: 6000,
+        category: 'Transfer',
+        account: 'BPI Personal Savings',
+        accountId: 'dev-acc-bpi',
+        toAccount: 'GCash Wallet',
+        toAccountId: 'dev-acc-gcash',
+        date: octXfer,
+        note: 'October e-wallet living allowance',
+        createdAt: octXfer
+    });
+
+    const octGroc = new Date(2026, 9, 2, 16, 30, 0);
+    txs.push({
+        id: 'tx-2026-oct-groc',
+        userId,
+        type: 'expense',
+        amount: 3650,
+        category: 'Groceries & Supermarket',
+        categoryId: 'dev-cat-food-groceries',
+        account: 'BPI Visa Signature',
+        accountId: 'dev-acc-cc',
+        date: octGroc,
+        merchant: 'SM Supermarket Megamall',
+        note: 'Weekly fresh meat, dairy, vegetables, and pantry essentials',
+        createdAt: octGroc
+    });
+
+    // Direct transaction assigned directly to parent category "Food & Dining"
+    // This allows testing and verifying parent category direct transactions and "(Direct)" sub-row rollups!
+    const octParentLunch = new Date(2026, 9, 2, 12, 15, 0);
+    txs.push({
+        id: 'tx-2026-oct-lunch-direct',
+        userId,
+        type: 'expense',
+        amount: 650,
+        category: 'Food & Dining',
+        categoryId: 'dev-cat-food',
+        account: 'GCash Wallet',
+        accountId: 'dev-acc-gcash',
+        date: octParentLunch,
+        merchant: 'Office Cafeteria & Deli',
+        note: 'Team sprint retro working lunch (Direct Parent Category)',
+        createdAt: octParentLunch
+    });
+
+    const octGrab = new Date(2026, 9, 3, 8, 45, 0);
+    txs.push({
+        id: 'tx-2026-oct-grab',
+        userId,
+        type: 'expense',
+        amount: 420,
+        category: 'Grab & Taxi Rideshare',
+        categoryId: 'dev-cat-trans-grab',
+        account: 'GCash Wallet',
+        accountId: 'dev-acc-gcash',
+        date: octGrab,
+        merchant: 'GrabCar Philippines',
+        note: 'Roundtrip Grab to client strategy meeting in BGC',
+        createdAt: octGrab
+    });
+
+    const octCoffee = new Date(2026, 9, 3, 10, 30, 0);
+    txs.push({
+        id: 'tx-2026-oct-coffee',
+        userId,
+        type: 'expense',
+        amount: 280,
+        category: 'Coffee & Cafes',
+        categoryId: 'dev-cat-food-cafe',
+        account: 'Cash on Hand',
+        accountId: 'dev-acc-cash',
+        date: octCoffee,
+        merchant: 'Starbucks Reserve',
+        note: 'Pour-over iced coffee and almond croissant',
+        createdAt: octCoffee
+    });
+
+    const octDinner = new Date(2026, 9, 3, 19, 15, 0);
+    txs.push({
+        id: 'tx-2026-oct-dinner',
+        userId,
+        type: 'expense',
+        amount: 1850,
+        category: 'Restaurants & Dining Out',
+        categoryId: 'dev-cat-food-dine',
+        account: 'BPI Visa Signature',
+        accountId: 'dev-acc-cc',
+        date: octDinner,
+        merchant: 'Wildflour Cafe & Bakery',
+        note: 'Friday dinner with pasta, sourdough bread, and iced teas',
+        createdAt: octDinner
+    });
+
+    const octRetainer = new Date(2026, 9, 3, 16, 0, 0);
+    txs.push({
+        id: 'tx-2026-oct-retainer',
+        userId,
+        type: 'income',
+        amount: 25000,
+        category: 'Freelance & Side Gig',
+        categoryId: 'dev-cat-free',
+        account: 'Maya Wallet & Savings',
+        accountId: 'dev-acc-maya',
+        date: octRetainer,
+        merchant: 'Aegis Systems Corp.',
+        note: 'Q4 Fractional Architecture Advisory Retainer',
+        createdAt: octRetainer
     });
 
     return txs;
@@ -790,7 +1066,7 @@ export interface SeedOptions {
 
 /**
  * Seeds sample financial data directly into Firestore (for Local Emulator testing).
- * Uses batched writes for fast, atomic database seeding.
+ * Uses atomic batched writes with sanitization for reliable execution.
  */
 export async function seedFirestoreUserData(userId: string, options: SeedOptions = {}): Promise<{
     transactionCount: number;
@@ -803,92 +1079,92 @@ export async function seedFirestoreUserData(userId: string, options: SeedOptions
 
     const batch = writeBatch(db);
 
-    // 1. User doc
+    // 1. User document
     const userRef = doc(db, 'users', userId);
     batch.set(userRef, { uid: userId, defaultCurrency: 'PHP', updatedAt: Timestamp.now() }, { merge: true });
 
-    // 2. Accounts
+    // 2. Accounts (Group parent accounts created alongside leaf sub-accounts)
     const accounts = generateDevAccounts(userId);
     for (const acc of accounts) {
         const accRef = doc(db, 'users', userId, 'accounts', acc.id!);
-        batch.set(accRef, {
+        batch.set(accRef, cleanFirestoreData({
             ...acc,
             createdAt: acc.createdAt ? Timestamp.fromDate(acc.createdAt) : Timestamp.now()
-        });
+        }));
     }
 
-    // 3. Categories
+    // 3. Categories (Multi-level taxonomy with parentCategoryIds)
     const categories = generateDevCategories(userId);
     for (const cat of categories) {
         const catRef = doc(db, 'users', userId, 'categories', cat.id!);
-        batch.set(catRef, {
+        batch.set(catRef, cleanFirestoreData({
             ...cat,
             createdAt: cat.createdAt ? Timestamp.fromDate(cat.createdAt) : Timestamp.now()
-        });
+        }));
     }
 
-    // 4. Contacts
+    // 4. Contacts (Accounts Receivable / Payable)
     const contacts = generateDevContacts(userId);
     for (const c of contacts) {
         const cRef = doc(db, 'users', userId, 'contacts', c.id!);
-        batch.set(cRef, {
+        batch.set(cRef, cleanFirestoreData({
             ...c,
             createdAt: c.createdAt ? Timestamp.fromDate(c.createdAt) : Timestamp.now(),
             updatedAt: c.updatedAt ? Timestamp.fromDate(c.updatedAt) : Timestamp.now()
-        });
+        }));
     }
 
     // 5. Debts & Payments
     const { debts, payments } = generateDevDebts(userId);
     for (const d of debts) {
         const dRef = doc(db, 'users', userId, 'debt_records', d.id!);
-        batch.set(dRef, {
+        batch.set(dRef, cleanFirestoreData({
             ...d,
             dueDate: d.dueDate ? Timestamp.fromDate(d.dueDate) : null,
             settledAt: d.settledAt ? Timestamp.fromDate(d.settledAt) : null,
             createdAt: d.createdAt ? Timestamp.fromDate(d.createdAt) : Timestamp.now(),
             updatedAt: d.updatedAt ? Timestamp.fromDate(d.updatedAt) : Timestamp.now()
-        });
+        }));
     }
     for (const p of payments) {
         const pRef = doc(db, 'users', userId, 'debt_payments', p.id!);
-        batch.set(pRef, {
+        batch.set(pRef, cleanFirestoreData({
             ...p,
             date: Timestamp.fromDate(p.date),
             createdAt: p.createdAt ? Timestamp.fromDate(p.createdAt) : Timestamp.now()
-        });
+        }));
     }
 
     // 6. Investments
     const { categories: invCats, holdings, logs } = generateDevInvestments(userId);
     for (const ic of invCats) {
         const icRef = doc(db, 'users', userId, 'investment_categories', ic.id!);
-        batch.set(icRef, {
+        batch.set(icRef, cleanFirestoreData({
             ...ic,
             createdAt: ic.createdAt ? Timestamp.fromDate(ic.createdAt) : Timestamp.now()
-        });
+        }));
     }
     for (const h of holdings) {
         const hRef = doc(db, 'users', userId, 'investments', h.id!);
-        batch.set(hRef, {
+        batch.set(hRef, cleanFirestoreData({
             ...h,
             createdAt: h.createdAt ? Timestamp.fromDate(h.createdAt) : Timestamp.now(),
             updatedAt: h.updatedAt ? Timestamp.fromDate(h.updatedAt) : Timestamp.now()
-        });
+        }));
     }
     for (const l of logs) {
         const lRef = doc(db, 'users', userId, 'investment_logs', l.id!);
-        batch.set(lRef, {
+        batch.set(lRef, cleanFirestoreData({
             ...l,
             date: Timestamp.fromDate(l.date),
             createdAt: l.createdAt ? Timestamp.fromDate(l.createdAt) : Timestamp.now()
-        });
+        }));
     }
 
     // Commit definitions first (batch limit 500)
     await batch.commit();
 
-    // 7. Transactions (commit in chunks of 400)
+    // 7. Transactions (commit in chunks of 400 to respect Firestore batch limit)
     let allTransactions: Transaction[] = [];
     if (include2025) {
         allTransactions = allTransactions.concat(generate2025Transactions(userId));
@@ -904,12 +1180,12 @@ export async function seedFirestoreUserData(userId: string, options: SeedOptions
         const txBatch = writeBatch(db);
         const chunk = allTransactions.slice(i, i + chunkSize);
         for (const tx of chunk) {
-            const txRef = doc(db, 'transactions', tx.id!);
-            txBatch.set(txRef, {
+            const txRef = doc(db, 'users', userId, 'transactions', tx.id!);
+            txBatch.set(txRef, cleanFirestoreData({
                 ...tx,
                 date: Timestamp.fromDate(tx.date),
                 createdAt: tx.createdAt ? Timestamp.fromDate(tx.createdAt) : Timestamp.now()
-            });
+            }));
         }
         await txBatch.commit();
     }
@@ -922,4 +1198,3 @@ export async function seedFirestoreUserData(userId: string, options: SeedOptions
         investmentCount: holdings.length
     };
 }
-

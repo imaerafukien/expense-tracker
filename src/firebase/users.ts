@@ -24,10 +24,10 @@ export const initializeUserData = async (userId: string) => {
         // Seed default accounts if user has none
         if (accounts.length === 0) {
             const defaultAccounts: Omit<Account, 'id'>[] = [
-                { userId, name: 'Cash on Hand', type: 'cash', balance: 0, color: '#10B981' },
-                { userId, name: 'BPI Personal', type: 'bank', balance: 0, color: '#3B82F6' },
-                { userId, name: 'GCash', type: 'wallet', balance: 0, color: '#0EA5E9' },
-                { userId, name: 'Maya', type: 'wallet', balance: 0, color: '#8B5CF6' },
+                { userId, name: 'Cash on Hand', type: 'cash', balance: 0, color: '#3FB950' },
+                { userId, name: 'BPI Personal', type: 'bank', balance: 0, color: '#58A6FF' },
+                { userId, name: 'GCash', type: 'wallet', balance: 0, color: '#39C5CF' },
+                { userId, name: 'Maya', type: 'wallet', balance: 0, color: '#BC8CFF' },
             ];
 
             for (const acc of defaultAccounts) {
@@ -40,13 +40,13 @@ export const initializeUserData = async (userId: string) => {
         // Seed default categories if user has none
         if (categories.length === 0) {
             const defaultCategories: Omit<Category, 'id'>[] = [
-                { userId, name: 'Food & Dining', type: 'expense', icon: 'Utensils', color: '#EF4444' },
-                { userId, name: 'Transportation', type: 'expense', icon: 'Car', color: '#F59E0B' },
-                { userId, name: 'Housing & Rent', type: 'expense', icon: 'Home', color: '#8B5CF6' },
-                { userId, name: 'Utilities & Bills', type: 'expense', icon: 'Zap', color: '#3B82F6' },
-                { userId, name: 'Shopping & Leisure', type: 'expense', icon: 'ShoppingBag', color: '#EC4899' },
-                { userId, name: 'Salary / Income', type: 'income', icon: 'DollarSign', color: '#10B981' },
-                { userId, name: 'Investments', type: 'income', icon: 'TrendingUp', color: '#06B6D4' },
+                { userId, name: 'Food & Dining', type: 'expense', element: 'expense', icon: 'Utensils', color: '#D29922' },
+                { userId, name: 'Transportation', type: 'expense', element: 'expense', icon: 'Car', color: '#39C5CF' },
+                { userId, name: 'Housing & Rent', type: 'expense', element: 'expense', icon: 'Home', color: '#FF7B72' },
+                { userId, name: 'Utilities & Bills', type: 'expense', element: 'expense', icon: 'Zap', color: '#58A6FF' },
+                { userId, name: 'Shopping & Leisure', type: 'expense', element: 'expense', icon: 'ShoppingBag', color: '#F0883E' },
+                { userId, name: 'Salary / Income', type: 'income', element: 'income', icon: 'DollarSign', color: '#3FB950' },
+                { userId, name: 'Investments', type: 'income', element: 'income', icon: 'TrendingUp', color: '#3FB950' },
             ];
 
             for (const cat of defaultCategories) {

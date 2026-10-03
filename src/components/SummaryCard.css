@@ -1,35 +1,23 @@
+/**
+ * SummaryCard CSS
+ * Harmonized to GitHub Primer Dark Mode:
+ * Solid surfaces, hairline borders, tabular numerals, and calibrated status pips.
+ */
+
 .summary-card {
-    background: var(--glass-bg);
-    border: var(--glass-border);
-    border-radius: 1rem;
-    padding: var(--space-4) var(--space-6);
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 8px;
+    padding: 1rem 1.25rem;
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
-    transition: transform 0.2s, box-shadow 0.2s;
+    gap: 0.75rem;
+    transition: border-color 0.15s ease;
 }
 
 .summary-card:hover {
-    transform: translateY(-2px);
-    box-shadow: var(--shadow-md);
+    border-color: var(--accent-fg, #58a6ff);
 }
-
-.card-primary:hover {
-    box-shadow: 0 4px 20px rgba(99, 102, 241, 0.15);
-}
-
-.card-success:hover {
-    box-shadow: 0 4px 20px rgba(16, 185, 129, 0.15);
-}
-
-.card-danger:hover {
-    box-shadow: 0 4px 20px rgba(239, 68, 68, 0.15);
-}
-
-.card-warning:hover {
-    box-shadow: 0 4px 20px rgba(245, 158, 11, 0.15);
-}
-
 
 .card-header {
     display: flex;
@@ -38,64 +26,61 @@
 }
 
 .card-title {
-    font-size: 0.95rem;
-    color: var(--text-secondary);
-    font-weight: 500;
+    font-size: 0.76rem;
+    color: var(--fg-muted, #8b949e);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
 }
 
 .card-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
     display: flex;
     align-items: center;
     justify-content: center;
+    background: var(--canvas-inset, #010409);
+    border: 1px solid var(--border-default, #30363d);
 }
 
 .card-primary .card-icon {
-    background: rgba(99, 102, 241, 0.1);
-    color: var(--accent-primary);
+    color: var(--accent-fg, #58a6ff);
 }
 
 .card-success .card-icon {
-    background: var(--success-bg);
-    color: var(--success);
+    color: var(--success-fg, #3fb950);
 }
 
 .card-danger .card-icon {
-    background: var(--danger-bg);
-    color: var(--danger);
+    color: var(--danger-fg, #ff7b72);
 }
 
 .card-warning .card-icon {
-    background: rgba(245, 158, 11, 0.12);
-    color: #f59e0b;
+    color: var(--attention-fg, #d29922);
 }
 
 .card-amount {
-    font-size: 2rem;
+    font-size: 1.5rem;
     font-weight: 700;
-    color: var(--text-primary);
-    margin-bottom: var(--space-2);
+    color: var(--fg-default, #f0f6fc);
+    font-family: var(--font-mono, monospace);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
 }
 
-.card-trend {
+.card-footer {
     display: flex;
     align-items: center;
-    gap: var(--space-2);
-    font-size: 0.85rem;
-    font-weight: 500;
+    gap: 0.4rem;
+    font-size: 0.76rem;
+    color: var(--fg-muted, #8b949e);
 }
 
-.trend-up {
-    color: var(--success);
+.trend-positive {
+    color: var(--success-fg, #3fb950);
 }
 
-.trend-down {
-    color: var(--danger);
-}
-
-.trend-text {
-    color: var(--text-muted);
-    font-weight: 400;
+.trend-negative {
+    color: var(--danger-fg, #ff7b72);
 }

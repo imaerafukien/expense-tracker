@@ -23,6 +23,8 @@ import {
     flattenCategoryTree,
     wouldCreateCycle
 } from '../utils/categoryTree';
+import { PRIMER_CATEGORY_SWATCHES } from '../utils/categoryColors';
+import './SettingsPage.css';
 
 export default function SettingsPage() {
     const { user } = useAuth();
@@ -51,11 +53,13 @@ export default function SettingsPage() {
     const [newCategoryName, setNewCategoryName] = useState('');
     const [newCategoryType, setNewCategoryType] = useState<'expense' | 'income'>('expense');
     const [newCategoryParentId, setNewCategoryParentId] = useState<string>('');
+    const [newCategoryColor, setNewCategoryColor] = useState<string>('#58A6FF');
 
     // Editing category state
     const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
     const [editCategoryName, setEditCategoryName] = useState('');
     const [editCategoryParentId, setEditCategoryParentId] = useState<string>('');
+    const [editCategoryColor, setEditCategoryColor] = useState<string>('#58A6FF');
 
     const loadUsage = useCallback(async () => {
         if (!user) return;
@@ -268,7 +272,7 @@ export default function SettingsPage() {
             name: catCheck.sanitizedText,
             type: newCategoryType,
             parentCategoryId: newCategoryParentId || null,
-            color: '#10B981'
+            color: newCategoryColor
         });
 
         setNewCategoryName('');
@@ -287,7 +291,8 @@ export default function SettingsPage() {
         try {
             await updateCategory(user.uid, categoryId, {
                 name: editCategoryName.trim(),
-                parentCategoryId: targetParentId
+                parentCategoryId: targetParentId,
+                color: editCategoryColor
             });
             setEditingCategoryId(null);
             setEditCategoryParentId('');
@@ -384,22 +389,22 @@ export default function SettingsPage() {
                         </div>
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(440px, 1fr))', gap: '1.5rem' }}>
+                    <div className="settings-grid">
                         {/* Profile Info */}
-                        <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem' }}>
-                            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-                                <User size={20} /> Profile Details
+                        <div className="settings-panel">
+                            <h3>
+                                <User size={18} /> Profile Details
                             </h3>
-                            <p style={{ margin: '0.5rem 0', color: 'var(--text-secondary)' }}><strong>Name:</strong> {user?.displayName || 'User'}</p>
-                            <p style={{ margin: '0.5rem 0', color: 'var(--text-secondary)' }}><strong>Email:</strong> {user?.email || 'N/A'}</p>
-                            <p style={{ margin: '0.5rem 0', color: 'var(--text-secondary)' }}><strong>Default Currency:</strong> Philippine Peso (₱ PHP)</p>
-                            <p style={{ margin: '0.5rem 0', color: 'var(--text-secondary)' }}><strong>User ID:</strong> <code style={{ fontSize: '0.8rem', color: 'var(--accent-primary)' }}>{user?.uid}</code></p>
+                            <p style={{ margin: '0.4rem 0', color: 'var(--fg-muted)' }}><strong>Name:</strong> {user?.displayName || 'User'}</p>
+                            <p style={{ margin: '0.4rem 0', color: 'var(--fg-muted)' }}><strong>Email:</strong> {user?.email || 'N/A'}</p>
+                            <p style={{ margin: '0.4rem 0', color: 'var(--fg-muted)' }}><strong>Default Currency:</strong> Philippine Peso (₱ PHP)</p>
+                            <p style={{ margin: '0.4rem 0', color: 'var(--fg-muted)' }}><strong>User ID:</strong> <code style={{ fontSize: '0.8rem', color: 'var(--accent-fg)' }}>{user?.uid}</code></p>
                         </div>
 
                         {/* Custom Accounts */}
-                        <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem' }}>
-                            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-                                <Wallet size={20} /> My Accounts & Wallets
+                        <div className="settings-panel">
+                            <h3>
+                                <Wallet size={18} /> My Accounts & Wallets
                             </h3>
 
                             <form onSubmit={handleAddAccount} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1.25rem' }}>
@@ -511,12 +516,12 @@ export default function SettingsPage() {
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxHeight: '420px', overflowY: 'auto' }}>
                                 {/* Hierarchy Group 1: Liquid Assets */}
                                 <div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', paddingBottom: '0.25rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-                                        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--success)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                                            🏦 Assets ({assetHierarchy.transactableAccounts.length})
+                                    <div className="settings-section-header">
+                                        <span className="settings-section-title">
+                                            Assets ({assetHierarchy.transactableAccounts.length})
                                         </span>
-                                        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--success)' }}>
-                                            Total: {formatCurrency(totalAssetBalance)}
+                                        <span className="settings-section-total">
+                                            Total: <span>{formatCurrency(totalAssetBalance)}</span>
                                         </span>
                                     </div>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
@@ -524,17 +529,17 @@ export default function SettingsPage() {
                                         {assetHierarchy.parentGroups.map(group => (
                                             <div key={group.account.id} style={{ background: 'rgba(255,255,255,0.02)', borderRadius: '0.6rem', border: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
                                                 {/* Parent Group Header */}
-                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid rgba(255,255,255,0.04)', gap: '0.75rem' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0, flex: 1 }}>
                                                         {getAccountTypeIcon(group.account.type)}
                                                         {editingAccountId === group.account.id ? (
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flex: 1 }}>
                                                                 <input
                                                                     type="text"
                                                                     value={editAccountName}
                                                                     onChange={(e) => setEditAccountName(e.target.value)}
                                                                     autoFocus
-                                                                    style={{ padding: '0.2rem 0.4rem', fontSize: '0.85rem' }}
+                                                                    style={{ padding: '0.2rem 0.4rem', fontSize: '0.85rem', flex: 1 }}
                                                                 />
                                                                 <button
                                                                     onClick={() => group.account.id && handleSaveAccountEdit(group.account.id)}
@@ -552,16 +557,18 @@ export default function SettingsPage() {
                                                                 </button>
                                                             </div>
                                                         ) : (
-                                                            <>
-                                                                <span style={{ fontWeight: 600, fontSize: '0.92rem' }}>{group.account.name}</span>
-                                                                <span style={{ fontSize: '0.68rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(59, 130, 246, 0.15)', color: 'var(--accent-primary)', fontWeight: 500 }}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', minWidth: 0 }}>
+                                                                <span style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--fg-default, #f0f6fc)', wordBreak: 'break-word' }} title={group.account.name}>
+                                                                    {group.account.name}
+                                                                </span>
+                                                                <span className="settings-chip settings-chip-mono">
                                                                     {group.children.length} sub-account{group.children.length > 1 ? 's' : ''}
                                                                 </span>
-                                                            </>
+                                                            </div>
                                                         )}
                                                     </div>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                        <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+                                                        <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--fg-default, #f0f6fc)', fontFamily: 'var(--font-mono, monospace)' }}>
                                                             {formatCurrency(group.totalBalance)}
                                                         </span>
                                                         <div style={{ display: 'flex', gap: '0.2rem' }}>
@@ -762,12 +769,12 @@ export default function SettingsPage() {
 
                                 {/* Hierarchy Group 2: Liabilities */}
                                 <div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', paddingBottom: '0.25rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-                                        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#f87171', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                                            💳 Liabilities ({liabilityHierarchy.transactableAccounts.length})
+                                    <div className="settings-section-header">
+                                        <span className="settings-section-title">
+                                            Liabilities ({liabilityHierarchy.transactableAccounts.length})
                                         </span>
-                                        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#f87171' }}>
-                                            Total Debt: {formatCurrency(totalLiabilityDebt)}
+                                        <span className="settings-section-total">
+                                            Total Debt: <span style={{ color: 'var(--danger-fg, #ff7b72)' }}>{formatCurrency(totalLiabilityDebt)}</span>
                                         </span>
                                     </div>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
@@ -775,17 +782,17 @@ export default function SettingsPage() {
                                         {liabilityHierarchy.parentGroups.map(group => (
                                             <div key={group.account.id} style={{ background: 'rgba(255,255,255,0.02)', borderRadius: '0.6rem', border: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
                                                 {/* Parent Group Header */}
-                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                        <CreditCard size={16} style={{ color: '#EF4444' }} />
+                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid rgba(255,255,255,0.04)', gap: '0.75rem' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0, flex: 1 }}>
+                                                        <CreditCard size={16} style={{ color: 'var(--danger-fg, #ff7b72)', flexShrink: 0 }} />
                                                         {editingAccountId === group.account.id ? (
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flex: 1 }}>
                                                                 <input
                                                                     type="text"
                                                                     value={editAccountName}
                                                                     onChange={(e) => setEditAccountName(e.target.value)}
                                                                     autoFocus
-                                                                    style={{ padding: '0.2rem 0.4rem', fontSize: '0.85rem' }}
+                                                                    style={{ padding: '0.2rem 0.4rem', fontSize: '0.85rem', flex: 1 }}
                                                                 />
                                                                 <button
                                                                     onClick={() => group.account.id && handleSaveAccountEdit(group.account.id)}
@@ -803,16 +810,18 @@ export default function SettingsPage() {
                                                                 </button>
                                                             </div>
                                                         ) : (
-                                                            <>
-                                                                <span style={{ fontWeight: 600, fontSize: '0.92rem' }}>{group.account.name}</span>
-                                                                <span style={{ fontSize: '0.68rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', fontWeight: 500 }}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', minWidth: 0 }}>
+                                                                <span style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--fg-default, #f0f6fc)', wordBreak: 'break-word' }} title={group.account.name}>
+                                                                    {group.account.name}
+                                                                </span>
+                                                                <span className="settings-chip settings-chip-mono">
                                                                     {group.children.length} card{group.children.length > 1 ? 's' : ''}
                                                                 </span>
-                                                            </>
+                                                            </div>
                                                         )}
                                                     </div>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                        <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#f87171' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+                                                        <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--danger-fg, #ff7b72)', fontFamily: 'var(--font-mono, monospace)' }}>
                                                             {formatCurrency(group.totalBalance)} Owed
                                                         </span>
                                                         <div style={{ display: 'flex', gap: '0.2rem' }}>
@@ -1016,9 +1025,9 @@ export default function SettingsPage() {
                         </div>
 
                         {/* Custom Categories */}
-                        <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem' }}>
-                            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-                                <Tag size={20} /> Categories
+                        <div className="settings-panel">
+                            <h3>
+                                <Tag size={18} /> Categories
                             </h3>
 
                             {categoryError && (
@@ -1077,13 +1086,36 @@ export default function SettingsPage() {
                                         <Plus size={16} />
                                     </button>
                                 </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '2px 0', flexWrap: 'wrap' }}>
+                                    <span style={{ fontSize: '11px', color: 'var(--fg-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Color:</span>
+                                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                                        {PRIMER_CATEGORY_SWATCHES.map(swatch => (
+                                            <button
+                                                key={swatch.value}
+                                                type="button"
+                                                onClick={() => setNewCategoryColor(swatch.value)}
+                                                style={{
+                                                    width: '18px',
+                                                    height: '18px',
+                                                    borderRadius: '50%',
+                                                    backgroundColor: swatch.value,
+                                                    border: newCategoryColor === swatch.value ? '2px solid #ffffff' : '1px solid rgba(255,255,255,0.2)',
+                                                    boxShadow: newCategoryColor === swatch.value ? `0 0 6px ${swatch.value}` : 'none',
+                                                    cursor: 'pointer',
+                                                    padding: 0
+                                                }}
+                                                title={swatch.label}
+                                            />
+                                        ))}
+                                    </div>
+                                </div>
                             </form>
 
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxHeight: '380px', overflowY: 'auto', paddingRight: '4px' }}>
                                 {/* Expenses Section */}
                                 <div>
-                                    <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.4rem', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: '0.2rem' }}>
-                                        Expenses ({flattenedExpenseCategories.length})
+                                    <div className="settings-section-header">
+                                        <span className="settings-section-title">Expenses ({flattenedExpenseCategories.length})</span>
                                     </div>
                                     {flattenedExpenseCategories.length > 0 ? (
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
@@ -1144,14 +1176,45 @@ export default function SettingsPage() {
                                                                         ))}
                                                                     </select>
                                                                 </div>
+                                                                <div style={{ display: 'flex', gap: '4px', alignItems: 'center', marginTop: '2px', flexWrap: 'wrap' }}>
+                                                                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Color:</span>
+                                                                    {PRIMER_CATEGORY_SWATCHES.map(swatch => (
+                                                                        <button
+                                                                            key={swatch.value}
+                                                                            type="button"
+                                                                            onClick={() => setEditCategoryColor(swatch.value)}
+                                                                            style={{
+                                                                                width: '14px',
+                                                                                height: '14px',
+                                                                                borderRadius: '50%',
+                                                                                backgroundColor: swatch.value,
+                                                                                border: editCategoryColor === swatch.value ? '2px solid #ffffff' : '1px solid rgba(255,255,255,0.2)',
+                                                                                cursor: 'pointer',
+                                                                                padding: 0
+                                                                            }}
+                                                                            title={swatch.label}
+                                                                        />
+                                                                    ))}
+                                                                </div>
                                                             </div>
                                                         ) : (
                                                             <>
-                                                                <div style={{ display: 'flex', alignItems: 'center', paddingLeft: catItem.depth > 0 ? `${catItem.depth * 1.15}rem` : '0', gap: '0.35rem' }}>
+                                                                <div style={{ display: 'flex', alignItems: 'center', paddingLeft: catItem.depth > 0 ? `${catItem.depth * 1.15}rem` : '0', gap: '0.45rem' }}>
                                                                     {catItem.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.3)', fontSize: '0.75rem' }}>↳</span>}
+                                                                    <span
+                                                                        style={{
+                                                                            width: '8px',
+                                                                            height: '8px',
+                                                                            borderRadius: '50%',
+                                                                            backgroundColor: catItem.category.color || '#58A6FF',
+                                                                            display: 'inline-block',
+                                                                            flexShrink: 0
+                                                                        }}
+                                                                        title={catItem.category.color || '#58A6FF'}
+                                                                    />
                                                                     <span style={{ fontWeight: catItem.depth === 0 ? 600 : 400 }}>{catItem.name}</span>
                                                                     {catItem.hasChildren && (
-                                                                        <span style={{ fontSize: '0.65rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: 'var(--text-muted)' }}>
+                                                                        <span className="settings-chip">
                                                                             group
                                                                         </span>
                                                                     )}
@@ -1162,6 +1225,7 @@ export default function SettingsPage() {
                                                                             setEditingCategoryId(catItem.id || null);
                                                                             setEditCategoryName(catItem.name);
                                                                             setEditCategoryParentId(catItem.category.parentCategoryId || '');
+                                                                            setEditCategoryColor(catItem.category.color || '#58A6FF');
                                                                         }}
                                                                         style={{ color: 'var(--text-muted)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
                                                                         title="Edit"
@@ -1189,8 +1253,8 @@ export default function SettingsPage() {
 
                                 {/* Income Section */}
                                 <div>
-                                    <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.4rem', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: '0.2rem' }}>
-                                        Income ({flattenedIncomeCategories.length})
+                                    <div className="settings-section-header">
+                                        <span className="settings-section-title">Income ({flattenedIncomeCategories.length})</span>
                                     </div>
                                     {flattenedIncomeCategories.length > 0 ? (
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
@@ -1251,14 +1315,45 @@ export default function SettingsPage() {
                                                                         ))}
                                                                     </select>
                                                                 </div>
+                                                                <div style={{ display: 'flex', gap: '4px', alignItems: 'center', marginTop: '2px', flexWrap: 'wrap' }}>
+                                                                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Color:</span>
+                                                                    {PRIMER_CATEGORY_SWATCHES.map(swatch => (
+                                                                        <button
+                                                                            key={swatch.value}
+                                                                            type="button"
+                                                                            onClick={() => setEditCategoryColor(swatch.value)}
+                                                                            style={{
+                                                                                width: '14px',
+                                                                                height: '14px',
+                                                                                borderRadius: '50%',
+                                                                                backgroundColor: swatch.value,
+                                                                                border: editCategoryColor === swatch.value ? '2px solid #ffffff' : '1px solid rgba(255,255,255,0.2)',
+                                                                                cursor: 'pointer',
+                                                                                padding: 0
+                                                                            }}
+                                                                            title={swatch.label}
+                                                                        />
+                                                                    ))}
+                                                                </div>
                                                             </div>
                                                         ) : (
                                                             <>
-                                                                <div style={{ display: 'flex', alignItems: 'center', paddingLeft: catItem.depth > 0 ? `${catItem.depth * 1.15}rem` : '0', gap: '0.35rem' }}>
+                                                                <div style={{ display: 'flex', alignItems: 'center', paddingLeft: catItem.depth > 0 ? `${catItem.depth * 1.15}rem` : '0', gap: '0.45rem' }}>
                                                                     {catItem.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.3)', fontSize: '0.75rem' }}>↳</span>}
+                                                                    <span
+                                                                        style={{
+                                                                            width: '8px',
+                                                                            height: '8px',
+                                                                            borderRadius: '50%',
+                                                                            backgroundColor: catItem.category.color || '#3FB950',
+                                                                            display: 'inline-block',
+                                                                            flexShrink: 0
+                                                                        }}
+                                                                        title={catItem.category.color || '#3FB950'}
+                                                                    />
                                                                     <span style={{ fontWeight: catItem.depth === 0 ? 600 : 400 }}>{catItem.name}</span>
                                                                     {catItem.hasChildren && (
-                                                                        <span style={{ fontSize: '0.65rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: 'var(--text-muted)' }}>
+                                                                        <span className="settings-chip">
                                                                             group
                                                                         </span>
                                                                     )}
@@ -1269,6 +1364,7 @@ export default function SettingsPage() {
                                                                             setEditingCategoryId(catItem.id || null);
                                                                             setEditCategoryName(catItem.name);
                                                                             setEditCategoryParentId(catItem.category.parentCategoryId || '');
+                                                                            setEditCategoryColor(catItem.category.color || '#3FB950');
                                                                         }}
                                                                         style={{ color: 'var(--text-muted)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
                                                                         title="Edit"
@@ -1297,56 +1393,56 @@ export default function SettingsPage() {
                         </div>
 
                         {/* AI Co-Pilot & Usage Status */}
-                        <div style={{ background: 'var(--glass-bg)', border: 'var(--glass-border)', borderRadius: '1rem', padding: '1.5rem' }}>
+                        <div className="settings-panel">
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-                                <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
-                                    <Sparkles size={20} color="#8b5cf6" /> AI Agent & Quota Status
+                                <h3 style={{ margin: 0 }}>
+                                    <Sparkles size={18} color="var(--done-fg, #bc8cff)" /> AI Agent & Quota Status
                                 </h3>
                                 <button
                                     onClick={loadUsage}
                                     disabled={isLoadingUsage}
-                                    style={{ color: 'var(--text-muted)', padding: '4px', cursor: 'pointer' }}
+                                    style={{ color: 'var(--fg-muted)', padding: '4px', cursor: 'pointer' }}
                                     title="Refresh usage"
                                 >
-                                    <RefreshCw size={16} className={isLoadingUsage ? 'animate-spin' : ''} />
+                                    <RefreshCw size={15} className={isLoadingUsage ? 'animate-spin' : ''} />
                                 </button>
                             </div>
 
-                            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
+                            <p style={{ fontSize: '0.82rem', color: 'var(--fg-muted)', marginBottom: '1rem' }}>
                                 Multimodal receipt parsing and financial co-pilot queries are processed via our Cloud Run proxy.
                             </p>
 
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem', marginBottom: '1rem' }}>
-                                <div style={{ background: 'rgba(0,0,0,0.2)', padding: '0.75rem', borderRadius: '0.5rem', textAlign: 'center' }}>
-                                    <div style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--accent-primary)' }}>
+                                <div className="settings-stat-card">
+                                    <div className="stat-value" style={{ color: 'var(--accent-fg)' }}>
                                         {usage ? formatNumber(usage.totalTokensThisWeek) : '0'}
                                     </div>
-                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Tokens (Week)</div>
+                                    <div className="stat-label">Tokens (Week)</div>
                                 </div>
-                                <div style={{ background: 'rgba(0,0,0,0.2)', padding: '0.75rem', borderRadius: '0.5rem', textAlign: 'center' }}>
-                                    <div style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--success)' }}>
+                                <div className="settings-stat-card">
+                                    <div className="stat-value" style={{ color: 'var(--success-fg, #3fb950)' }}>
                                         {usage ? usage.receiptScansThisWeek : '0'}
                                     </div>
-                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Receipts</div>
+                                    <div className="stat-label">Receipts</div>
                                 </div>
-                                <div style={{ background: 'rgba(0,0,0,0.2)', padding: '0.75rem', borderRadius: '0.5rem', textAlign: 'center' }}>
-                                    <div style={{ fontSize: '1.25rem', fontWeight: 600, color: '#38bdf8' }}>
+                                <div className="settings-stat-card">
+                                    <div className="stat-value" style={{ color: 'var(--done-fg, #bc8cff)' }}>
                                         {usage ? usage.agentCallsThisWeek : '0'}
                                     </div>
-                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Chat Calls</div>
+                                    <div className="stat-label">Chat Calls</div>
                                 </div>
                             </div>
 
                             <div style={{ marginBottom: '1rem' }}>
-                                <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                                <label style={{ display: 'block', fontSize: '0.74rem', textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600, color: 'var(--fg-muted)', marginBottom: '4px' }}>
                                     Active Model
                                 </label>
-                                <div style={{ padding: '0.6rem 0.8rem', background: 'rgba(0,0,0,0.2)', borderRadius: '0.5rem', fontSize: '0.9rem', color: 'var(--accent-primary)', fontWeight: 500 }}>
+                                <div style={{ padding: '0.5rem 0.75rem', background: 'var(--canvas-inset, #010409)', border: '1px solid var(--border-default, #30363d)', borderRadius: '6px', fontSize: '0.85rem', color: 'var(--accent-fg)', fontWeight: 500 }}>
                                     Gemini 2.5 Flash (Multimodal OCR + Tool Calling)
                                 </div>
                             </div>
 
-                            <div style={{ padding: '0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: '1.4' }}>
+                            <div style={{ padding: '0.65rem 0.85rem', background: 'var(--canvas-inset, #010409)', border: '1px solid var(--border-muted, #21262d)', borderRadius: '6px', fontSize: '0.78rem', color: 'var(--fg-muted)', lineHeight: '1.4' }}>
                                 💡 <strong>Weekly Rollover:</strong> Usage resets each Monday at 00:00 UTC. Week key: <code>{usage?.weekKey || 'active'}</code>.
                             </div>
                         </div>

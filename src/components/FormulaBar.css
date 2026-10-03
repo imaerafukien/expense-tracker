@@ -1,0 +1,343 @@
+/**
+ * FormulaBar CSS
+ * Excel-style unified command bar with segmented mode selector and transient action card.
+ */
+
+.formula-bar-container {
+    position: relative;
+    width: 100%;
+    margin-bottom: 1rem;
+}
+
+.formula-bar {
+    display: flex;
+    align-items: center;
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 8px;
+    padding: 0.25rem 0.5rem;
+    height: 42px;
+    transition: all 0.2s ease;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+.formula-bar:focus-within {
+    border-color: var(--accent-fg, #58a6ff);
+    box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.15);
+}
+
+.formula-bar.mode-copilot:focus-within {
+    border-color: #bc8cff;
+    box-shadow: 0 0 0 2px rgba(188, 140, 255, 0.2);
+}
+
+/* Segmented Mode Selector */
+.formula-mode-switch {
+    display: flex;
+    align-items: center;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.mode-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0.25rem 0.55rem;
+    border-radius: 4px;
+    border: none;
+    background: transparent;
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.mode-btn:hover {
+    color: var(--fg-default, #f0f6fc);
+}
+
+.mode-btn.active {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--fg-default, #f0f6fc);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.mode-btn .mode-icon {
+    flex-shrink: 0;
+}
+
+.formula-bar.mode-copilot .mode-btn.active {
+    background: rgba(188, 140, 255, 0.15);
+    color: #d2a8ff;
+}
+
+/* Vertical divider */
+.formula-divider {
+    width: 1px;
+    height: 20px;
+    background: var(--border-default, #30363d);
+    margin: 0 0.5rem;
+    flex-shrink: 0;
+}
+
+/* Input Area */
+.formula-input-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 1;
+    min-width: 0;
+}
+
+.formula-prefix-label {
+    font-family: var(--font-mono, monospace);
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--fg-muted, #8b949e);
+    font-style: italic;
+    user-select: none;
+}
+
+.formula-input {
+    width: 100%;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--fg-default, #f0f6fc);
+    font-size: 0.88rem;
+    font-family: inherit;
+}
+
+.formula-input::placeholder {
+    color: var(--fg-muted, #8b949e);
+    opacity: 0.75;
+}
+
+/* Trailing Controls */
+.formula-trailing {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+}
+
+.filter-badge {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0.2rem 0.45rem;
+    border-radius: 4px;
+    background: rgba(88, 166, 255, 0.1);
+    border: 1px solid rgba(88, 166, 255, 0.3);
+    color: #58a6ff;
+    font-size: 0.72rem;
+    font-family: var(--font-mono, monospace);
+    font-weight: 600;
+}
+
+.clear-btn {
+    border: none;
+    background: transparent;
+    color: #58a6ff;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    padding: 0;
+    opacity: 0.7;
+    transition: opacity 0.15s ease;
+}
+
+.clear-btn:hover {
+    opacity: 1;
+}
+
+.copilot-submit-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0.25rem 0.5rem;
+    border-radius: 4px;
+    background: rgba(188, 140, 255, 0.15);
+    border: 1px solid rgba(188, 140, 255, 0.4);
+    color: #d2a8ff;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.copilot-submit-btn:hover {
+    background: rgba(188, 140, 255, 0.25);
+    border-color: #bc8cff;
+}
+
+.kbd-shortcut {
+    padding: 0.15rem 0.35rem;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.68rem;
+    font-family: var(--font-mono, monospace);
+    user-select: none;
+}
+
+/* =========================================================================
+   TRANSIENT ACTION CONFIRMATION CARD (AI COPILOT)
+   ========================================================================= */
+
+.copilot-action-card {
+    position: absolute;
+    top: 48px;
+    left: 0;
+    right: 0;
+    z-index: 50;
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-left: 3px solid #bc8cff;
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+    background-image: linear-gradient(90deg, rgba(188, 140, 255, 0.06) 0%, transparent 40%);
+    animation: fadeInSlideDown 0.15s ease-out;
+}
+
+@keyframes fadeInSlideDown {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.action-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.65rem;
+    border-bottom: 1px solid var(--border-default, #30363d);
+    padding-bottom: 0.4rem;
+}
+
+.action-card-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    color: #d2a8ff;
+    text-transform: uppercase;
+}
+
+.action-card-close {
+    border: none;
+    background: transparent;
+    color: var(--fg-muted, #8b949e);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+}
+
+.action-card-close:hover {
+    color: var(--fg-default, #f0f6fc);
+}
+
+.action-card-body {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.75rem;
+}
+
+.action-card-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.action-card-field .field-label {
+    font-size: 0.65rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    color: var(--fg-muted, #8b949e);
+    text-transform: uppercase;
+}
+
+.action-card-field .field-value {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+}
+
+.action-card-field .status-expense {
+    color: #ff7b72;
+    font-family: var(--font-mono, monospace);
+}
+
+.action-card-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 0.4rem;
+    border-top: 1px solid var(--border-default, #30363d);
+}
+
+.action-card-hint {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.72rem;
+    color: var(--fg-muted, #8b949e);
+}
+
+.action-card-btns {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.action-cancel-btn {
+    border: 1px solid var(--border-default, #30363d);
+    background: transparent;
+    color: var(--fg-muted, #8b949e);
+    padding: 0.25rem 0.6rem;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.action-cancel-btn:hover {
+    color: var(--fg-default, #f0f6fc);
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.action-confirm-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid #238636;
+    background: #238636;
+    color: white;
+    padding: 0.25rem 0.65rem;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+.action-confirm-btn:hover {
+    background: #2ea043;
+}

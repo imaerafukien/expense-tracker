@@ -1,39 +1,62 @@
 :root {
-  /* Premium Dark Theme Core Colors */
-  --bg-base: #0f172a;
-  /* slate-900 */
-  --bg-surface: #1e293b;
-  /* slate-800 */
-  --bg-surface-elevated: #334155;
-  /* slate-700 */
-
-  --text-primary: #f8fafc;
-  /* slate-50 */
-  --text-secondary: #94a3b8;
-  /* slate-400 */
-  --text-muted: #64748b;
-  /* slate-500 */
-
-  /* Accents */
-  --accent-primary: #6366f1;
-  /* indigo-500 */
-  --accent-primary-hover: #4f46e5;
-  /* indigo-600 */
-  --accent-secondary: #8b5cf6;
-  /* violet-500 */
-
-  /* Semantic Colors */
-  --success: #10b981;
-  /* emerald-500 */
-  --success-bg: rgba(16, 185, 129, 0.1);
-  --danger: #ef4444;
-  /* red-500 */
-  --danger-bg: rgba(239, 68, 68, 0.1);
-  --warning: #f59e0b;
+  /* ==========================================================================
+     GitHub Primer Dark Mode Core Tokens
+     ========================================================================== */
+  --canvas-default: #0d1117;       /* Main canvas background */
+  --canvas-subtle: #161b22;        /* Cards, rows, sidebar surfaces */
+  --canvas-inset: #010409;         /* Form inputs, formula bar */
+  --canvas-overlay: #1f242c;       /* Dropdowns, modals */
 
   /* Borders & Dividers */
-  --border-color: #334155;
-  --border-light: rgba(255, 255, 255, 0.05);
+  --border-default: #30363d;       /* Standard 1px boundaries */
+  --border-muted: #21262d;         /* Subtle row dividers & hairlines */
+  --border-subtle: rgba(240, 246, 252, 0.1);
+
+  /* Foreground / Typography */
+  --fg-default: #f0f6fc;          /* High-contrast primary text */
+  --fg-muted: #8b949e;            /* Secondary metadata / sub-rows */
+  --fg-subtle: #6e7681;           /* Tertiary hints & middots */
+
+  /* Semantic State Colors */
+  --accent-fg: #58a6ff;           /* Primer blue */
+  --success-fg: #3fb950;          /* Verified / Income green */
+  --attention-fg: #d29922;        /* Pending / Attention amber */
+  --danger-fg: #ff7b72;           /* Expense / Danger red */
+  --done-fg: #b392f0;             /* AI Parsed / Reconciled purple */
+
+  /* Curated Category Color Palette (Accessible Dark Mode Swatches) */
+  --cat-blue: #58a6ff;
+  --cat-green: #3fb950;
+  --cat-purple: #bc8cff;
+  --cat-amber: #d29922;
+  --cat-coral: #ff7b72;
+  --cat-teal: #39c5cf;
+  --cat-pink: #f778ba;
+  --cat-orange: #f0883e;
+  --cat-indigo: #79c0ff;
+  --cat-gray: #8b949e;
+
+  /* Backward Compatibility Aliases (Seamless legacy component support) */
+  --bg-base: var(--canvas-default);
+  --bg-surface: var(--canvas-subtle);
+  --bg-surface-elevated: var(--canvas-overlay);
+
+  --text-primary: var(--fg-default);
+  --text-secondary: var(--fg-muted);
+  --text-muted: var(--fg-subtle);
+
+  --accent-primary: var(--accent-fg);
+  --accent-primary-hover: #1f6feb;
+  --accent-secondary: var(--done-fg);
+
+  --success: var(--success-fg);
+  --success-bg: rgba(63, 185, 80, 0.12);
+  --danger: var(--danger-fg);
+  --danger-bg: rgba(255, 123, 114, 0.12);
+  --warning: var(--attention-fg);
+
+  --border-color: var(--border-default);
+  --border-light: var(--border-subtle);
 
   /* Spacing */
   --space-1: 0.25rem;
@@ -45,13 +68,14 @@
 
   /* Typography */
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', 'Consolas', monospace;
 
   /* Shadows & Effects */
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
-  --glass-bg: rgba(30, 41, 59, 0.7);
-  --glass-border: 1px solid rgba(255, 255, 255, 0.1);
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5);
+  --glass-bg: var(--canvas-subtle);
+  --glass-border: 1px solid var(--border-default);
 }
 
 * {
@@ -105,6 +129,12 @@ a {
 }
 
 /* Typography Utility */
+.tabular-nums {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
 h1,
 h2,
 h3,
@@ -269,31 +299,34 @@ h6 {
   font-size: 1.1rem;
 }
 
-/* Standard Buttons */
+/* Standard Buttons (Modern Pro Precision: Monochrome Primary CTA) */
 .btn-primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  padding: 0.75rem 1.5rem;
-  border-radius: 0.75rem;
-  background: var(--accent-primary);
-  color: white;
-  font-weight: 500;
-  font-size: 0.95rem;
+  padding: 0.45rem 0.95rem;
+  border-radius: 6px;
+  background: #f0f6fc;
+  color: #0d1117;
+  font-weight: 600;
+  font-size: 0.85rem;
   cursor: pointer;
-  border: none;
-  transition: all 0.2s ease-in-out;
+  border: 1px solid #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transition: all 0.15s ease-in-out;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-primary-hover);
-  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.3);
+  background: #ffffff;
+  box-shadow: 0 0 12px rgba(240, 246, 252, 0.25);
+  transform: translateY(-1px);
 }
 
 .btn-primary:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+  transform: none;
 }
 
 .btn-secondary {
@@ -301,19 +334,21 @@ h6 {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  padding: 0.75rem 1.5rem;
-  border-radius: 0.75rem;
-  color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.05);
+  padding: 0.45rem 0.95rem;
+  border-radius: 6px;
+  color: var(--fg-default);
+  background: var(--canvas-subtle);
   font-weight: 500;
-  font-size: 0.95rem;
+  font-size: 0.85rem;
   cursor: pointer;
-  border: 1px solid var(--border-color);
-  transition: all 0.2s ease-in-out;
+  border: 1px solid var(--border-default);
+  box-shadow: 0 1px 0 rgba(27, 31, 36, 0.04);
+  transition: all 0.15s ease-in-out;
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
+  background: #21262d;
+  border-color: #8b949e;
 }
 
 .btn-secondary:disabled {
@@ -326,54 +361,56 @@ h6 {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  padding: 0.5rem 1rem;
-  border-radius: 0.5rem;
-  color: #fca5a5;
-  background: rgba(239, 68, 68, 0.1);
-  border: 1px solid rgba(239, 68, 68, 0.2);
+  padding: 0.45rem 0.85rem;
+  border-radius: 6px;
+  color: #f85149;
+  background: var(--canvas-subtle);
+  border: 1px solid var(--border-default);
   font-weight: 500;
-  font-size: 0.875rem;
+  font-size: 0.82rem;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: all 0.15s;
 }
 
 .btn-danger:hover {
-  background: rgba(239, 68, 68, 0.2);
-  color: #f87171;
+  background: #b62324;
+  color: #ffffff;
+  border-color: rgba(240, 246, 252, 0.1);
 }
 
-/* Global Form Controls */
+/* Global Form Controls (Solid Inset Dark) */
 input,
 select,
 textarea {
   min-width: 0;
-  background: rgba(0, 0, 0, 0.2);
-  border: 1px solid var(--border-color);
-  color: var(--text-primary);
-  padding: 0.75rem 1rem;
-  border-radius: 0.75rem;
-  font-size: 1rem;
+  background: var(--canvas-inset, #010409);
+  border: 1px solid var(--border-default, #30363d);
+  color: var(--fg-default, #f0f6fc);
+  padding: 0.45rem 0.75rem;
+  border-radius: 6px;
+  font-size: 0.875rem;
   outline: none;
   font-family: inherit;
-  transition: border-color 0.2s;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 input:focus,
 select:focus,
 textarea:focus {
-  border-color: var(--accent-primary);
+  border-color: var(--accent-fg, #58a6ff);
+  box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.25);
 }
 
 /* Explicit styling for select dropdown options in dark mode */
 select option {
-  background-color: var(--bg-surface);
-  color: var(--text-primary);
+  background-color: var(--canvas-subtle, #161b22);
+  color: var(--fg-default, #f0f6fc);
   padding: 0.5rem;
 }
 
 select option:disabled {
-  color: var(--text-muted);
-  background-color: var(--bg-base);
+  color: var(--fg-muted, #8b949e);
+  background-color: var(--canvas-default, #0d1117);
 }
 
 
