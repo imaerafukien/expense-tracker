@@ -14,12 +14,14 @@
 - Dead components (`TransactionsPage.tsx`, `RecentTransactions.tsx` + `.css`) were removed.
 - `npm run check-all` ✅ · `npm run build` ✅ · `devMockData` absent from `dist/` ✅
 
-### Immediate next steps (in order)
+### Status & Next Steps
 
-1. Push to `staging` branch: `git push origin staging`.
-2. Deploy to staging: `./deploy.ps1 -Environment staging`.
-3. Manual smoke test against the live staging channel.
-4. Deploy to prod when ready: `./deploy.ps1 -Environment prod`.
+1. **Pushed to `staging` branch**: `git push origin staging` ✅
+2. **Deployed to Staging Environment**: `./deploy.ps1 -Environment staging` ✅
+   - Live Preview Channel: [https://meowie-accounts-b85ee--staging-kic28ltb.web.app](https://meowie-accounts-b85ee--staging-kic28ltb.web.app)
+   - Staging Cloud Run Backend: `https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app`
+3. **Manual smoke test**: Verify on the live staging preview URL (checklist in §3).
+4. **Deploy to production**: Once verified, push `main` and run `./deploy.ps1 -Environment prod`.
 
 ---
 
