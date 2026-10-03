@@ -10,6 +10,8 @@
 
 **Meowie Accounts** is a personal finance management app built for Philippine-context accounting. It combines a React frontend with an AI copilot (MCP server) powered by Gemini, deployed on Google Cloud (Firebase Hosting + Cloud Run).
 
+> **Note**: The standalone Transactions page was merged into Home (sheet ledger + formula bar); /transactions redirects to /.
+
 ### Core Architectural Constraints
 
 These invariants apply to **all** features and must never be violated:
@@ -44,7 +46,7 @@ The copilot agent must enforce these rules at all times:
 
 **Acceptance Criteria**:
 - [x] Users can upload receipts via file picker (`window.showOpenFilePicker` with fallback)
-- [x] Users can drag-and-drop receipts onto the transaction page
+- [x] Users can drag-and-drop receipts onto the Home page
 - [x] Global drag-and-drop shield prevents browser from navigating away on accidental drops
 - [x] File picker open state locks out drag-and-drop events (pulsing blue badge shown)
 - [x] Gemini extracts: merchant name, line items (name + amount), subtotal, tax/VAT, service charge, total

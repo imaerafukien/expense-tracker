@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { PeriodProvider } from './context/PeriodContext';
 import { FinancialDataProvider } from './context/FinancialDataContext';
@@ -11,6 +11,11 @@ const InsightsPage = lazy(() => import('./pages/InsightsPage'));
 const DebtTrackerPage = lazy(() => import('./pages/DebtTrackerPage'));
 const InvestmentsPage = lazy(() => import('./pages/InvestmentsPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+
+function LegacyTransactionsRedirect() {
+  const location = useLocation();
+  return <Navigate to={{ pathname: '/', search: location.search }} replace />;
+}
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -79,7 +84,8 @@ function App() {
                   <ErrorBoundary>
                     <Routes>
                       <Route path="/" element={<Dashboard />} />
-                      <Route path="/transactions" element={<Navigate to="/" replace />} />
+                      {/* Legacy route: Transactions was merged into Home */}
+                      <Route path="/transactions" element={<LegacyTransactionsRedirect />} />
                       <Route path="/debts" element={<DebtTrackerPage />} />
                       <Route path="/investments" element={<InvestmentsPage />} />
                       <Route path="/insights" element={<InsightsPage />} />

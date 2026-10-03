@@ -45,7 +45,7 @@ mcp-server/
 
 | Type | Convention | Example |
 |---|---|---|
-| Page component | `<Feature>Page.tsx` | `TransactionsPage.tsx` |
+| Page component | `<Feature>Page.tsx` | `InvestmentsPage.tsx` |
 | UI component | `<Feature><Widget>.tsx` | `CategoryPicker.tsx`, `AddTransactionModal.tsx` |
 | Firebase helper | `<entity>.ts` (camelCase) | `categories.ts`, `accounts.ts` |
 | Utility module | `<domain>.ts` (camelCase) | `categoryTree.ts`, `accountHierarchy.ts` |

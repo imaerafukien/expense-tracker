@@ -89,5 +89,3 @@ export const SheetSummaryRibbon: React.FC<SheetSummaryRibbonProps> = ({
         </div>
     );
 };
-
-export default SheetSummaryRibbon;

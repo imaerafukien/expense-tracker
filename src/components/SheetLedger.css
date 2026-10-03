@@ -506,3 +506,57 @@
     background: rgba(255, 255, 255, 0.16);
     color: var(--fg-default, #f0f6fc);
 }
+
+/* =========================================================================
+   INLINE ERROR BANNER
+   ========================================================================= */
+
+.sheet-ledger-error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2, 0.5rem);
+    padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem);
+    background: var(--danger-bg, rgba(255, 123, 114, 0.12));
+    border-bottom: 1px solid var(--border-default, #30363d);
+    color: var(--danger, #ff7b72);
+    font-size: 0.82rem;
+    animation: fadeIn 0.15s ease-out;
+}
+
+.sheet-ledger-error-content {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2, 0.5rem);
+    min-width: 0;
+}
+
+.sheet-ledger-error-icon {
+    flex-shrink: 0;
+    color: var(--danger, #ff7b72);
+}
+
+.sheet-ledger-error-text {
+    color: var(--fg-default, #f0f6fc);
+    font-weight: 500;
+}
+
+.sheet-ledger-error-dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-1, 0.25rem);
+    border-radius: 4px;
+    color: var(--fg-muted, #8b949e);
+    cursor: pointer;
+    background: transparent;
+    border: none;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+}
+
+.sheet-ledger-error-dismiss:hover {
+    color: var(--fg-default, #f0f6fc);
+    background: rgba(255, 255, 255, 0.08);
+}
+

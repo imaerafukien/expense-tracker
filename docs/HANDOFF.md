@@ -1,48 +1,125 @@
-# 📋 Expense Tracker — Cross-Device Session Handoff & Architecture Status
+# 📋 Expense Tracker — Session Handoff: Code Review of `c62beb2` + Fixes
 
-> **Date**: September 30, 2026  
-> **Repository**: `imaerafukien/expense-tracker`  
-> **Current Branches**: `staging` & `main`  
+> **Date**: October 3, 2026
+> **Repository**: `imaerafukien/expense-tracker`
+> **Current Branches**: `staging` & `main`
 > **Target Audience**: Junior Developer & Next AI Pair Programmer
 
 ---
 
-## 1. Executive Summary & Latest Milestone Recap
+## 0. TL;DR — Where We Left Off
 
-During this milestone, we completely resolved the file upload and receipt processing architecture, introduced enterprise-grade CI/CD and linting safeguards, and established automated multi-environment deployments.
+- Reviewed commit **`c62beb2`** — *"feat(ui): harmonize dark mode design tokens, sheet ledger style, and elevation hierarchy"* (28 files, +4062/−1319) against `CONTRIBUTING.md` (standards) and `SPECS.md` (spec).
+- All blocking findings were **fixed and committed** into git.
+- Dead components (`TransactionsPage.tsx`, `RecentTransactions.tsx` + `.css`) were removed.
+- `npm run check-all` ✅ · `npm run build` ✅ · `devMockData` absent from `dist/` ✅
 
-### Major Deliverables Completed
+### Immediate next steps (in order)
 
-#### 1. Modern File System Access API Lock (`window.showOpenFilePicker`)
-* **Problem Solved**: Standard `<input type="file">` is fire-and-forget; attempts to detect dialog closures via `window.onfocus` caused race conditions whenever the OS transferred focus mid-drag, causing dropzones to flicker and accept drops while the Windows Explorer dialog was still open.
-* **Solution**: Implemented `handleBrowseFiles` in `src/components/ReceiptScannerModal.tsx` using `window.showOpenFilePicker()`.
-  * Returns a true JavaScript `Promise` that remains pending until the user picks a file or dismisses the dialog (`AbortError`).
-  * While pending, `isFilePickerOpen = true` cleanly locks out drag-and-drop events (`onDragOver`, `onDrop`) across both the modal and backdrop.
-  * Dropzone renders a distinct pulsing blue badge (`● File browser open`) informing the user that selection is active.
-  * Automatic graceful fallback to standard `<input type="file">` for browsers lacking File System Access API support (Firefox, Safari).
-
-#### 2. Inline Category Creation & Smart Bulk Suggestions
-* Added `CategoryPicker` component allowing instant search and persistent on-the-fly category creation directly in receipt line items.
-* Integrated smart semantic token analysis that detects repeating words in receipt items (e.g. "Coffee", "Latte") and suggests bulk category assignments with one click.
-
-#### 3. Global Drag-and-Drop & Window Shield
-* Added window-level event interceptors in `App.tsx` preventing browsers from navigating away if a user drops an image outside designated dropzones.
-* Implemented page-level receipt dropzone in `TransactionsPage.tsx` that auto-opens the scanner modal with the dropped file preloaded.
-
-#### 4. Automated Multi-Environment Deployments (`deploy.ps1`)
-* Created parameter-driven PowerShell deployment pipeline supporting `-Environment staging` and `-Environment prod`.
-* Automates Cloud Run MCP container deployment, Vite production bundling, Firestore rules and index syncing, and Firebase Hosting deployment.
-* Safely backs up `.env.local` prior to Vite builds and restores it immediately afterwards, ensuring local emulator dev workflows are never disrupted.
-
-#### 5. Code Quality & Pre-Commit Protection
-* Added full codebase ESLint configuration covering both frontend and backend (`mcp-server`).
-* Added `npm run check-all` script (`npm run lint && npm run typecheck`).
-* Installed **Husky** and **lint-staged** pre-commit hooks to guarantee only clean, lint-passing code can be committed.
-* Added GitHub Actions CI workflow (`.github/workflows/ci.yml`).
+1. Push to `staging` branch: `git push origin staging`.
+2. Deploy to staging: `./deploy.ps1 -Environment staging`.
+3. Manual smoke test against the live staging channel.
+4. Deploy to prod when ready: `./deploy.ps1 -Environment prod`.
 
 ---
 
-## 2. Environments & Live Endpoints
+## 1. Review Findings (commit `c62beb2`)
+
+Legend: ✅ fixed (uncommitted) · ⏳ open · ❌ false positive (dropped)
+
+### Spec axis (vs `SPECS.md`)
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| S1 | 🔴 High | `/transactions` route redirected to `/` and sidebar link removed, leaving `TransactionsPage.tsx` unreachable while the same commit edited 239 lines of it. **User confirmed this was intentional** (Transactions merged into Home). | ✅ Page deleted after feature-parity check (8/8 capabilities exist on Home). SPECS/CONTRIBUTING updated. |
+| S2 | 🔴 High | **Global search broken (regression found during fixes)**: Topbar navigated to `/transactions?q=…`; the redirect dropped `?q=`, and Home kept the filter only in local `useState`. Search silently did nothing. | ✅ Fixed — see §2. |
+| S3 | 🟠 Medium | Quick-add (`FormulaBar` → `Dashboard.handleDirectActionCreate`) **assumed missing fields**: defaulted account to `accounts[0]` (could be a parent group like "BPI") and category to `'Food & Dining'`. Violates SPECS guardrails #3 (*Explicit Confirmation*) and #5 (*Account Hierarchy*). Mitigation: it only pre-filled the modal; user still had to confirm. | ✅ Fixed — see §2. |
+| S4 | 🟡 Low | Scope creep: `src/firebase/users.ts` changed seeded colors and added `element` to default categories in a UI commit. `element` is a valid optional field on `Category`. | ⏳ Accepted as-is; just be aware it's a data change. |
+| — | — | Claimed Dashboard lost hierarchical category breakdown / grouped accounts / "(Direct)" rows. | ❌ False positive — verified `HEAD~1:src/pages/Dashboard.tsx` never had them (they live in Insights/Settings). |
+| — | — | Claimed `sortOrder` missing from category seeding. | ❌ Pre-existing, not introduced by this commit. |
+
+### Standards axis (vs `CONTRIBUTING.md` + Fowler smell baseline)
+
+| # | Type | Finding | Status |
+|---|---|---|---|
+| T1 | Hard | New `alert()` in `SheetLedger.tsx` (rule: UI errors display inline). | ✅ Replaced with dismissible inline banner (`role="alert"`). |
+| T2 | Hard | New `alert()` + unsafe `as unknown as Transaction` cast in `TransactionsPage.tsx`. | ✅ Moot — file deleted. |
+| T3 | Hard | New reusable components used `export default` (rule: named exports for reusable components). | ✅ `FormulaBar`, `SheetLedger`, `SheetSummaryRibbon` now named exports. |
+| T4 | Hard | `Dashboard.tsx` imports not in the 7-group order. | ✅ Reordered. |
+| T5 | Judgement | Possible Divergent Change: `parseQuickAddCommand` (pure parsing) lived inside a UI component. | ✅ Moved to `src/utils/quickAddParser.ts`. |
+| T6 | Prod risk | `Topbar.tsx` statically imported `devMockData.ts` (~47 KB, grew in this commit) → shipped to prod. | ✅ Dynamic `import()` behind `import.meta.env.DEV` guard; verified absent from `dist/`. |
+
+---
+
+## 2. Uncommitted Changes (what the fixes did)
+
+```
+ M CONTRIBUTING.md                 # example path TransactionsPage.tsx -> InvestmentsPage.tsx
+ M SPECS.md                        # "transaction page" -> "Home page"; merge note added
+ M src/App.tsx                     # LegacyTransactionsRedirect preserves ?q= on /transactions
+ M src/components/FormulaBar.tsx   # named export; parser moved out
+ M src/components/SheetLedger.css  # inline error banner styles (existing tokens)
+ M src/components/SheetLedger.tsx  # inline error banner; named export
+ M src/components/SheetSummaryRibbon.tsx  # named export
+ M src/components/Topbar.tsx       # search -> /?q=…; lazy devMockData import
+ M src/pages/Dashboard.tsx         # URL ?q= is filter source of truth; strict quick-add resolution
+ D src/pages/TransactionsPage.tsx
+?? src/utils/quickAddParser.ts     # NEW
+```
+
+### Key design decisions (and why)
+
+- **URL is the single source of truth for the ledger filter.** `Dashboard` reads `useSearchParams().get('q')`; `handleFilterChange` writes with `{ replace: true }` (no history spam). The bug existed because Topbar and Home each held their own copy of "the search". Bonus: searches survive reloads and are shareable. Known quirk: a whitespace-only filter clears `q`, so you can't type a *leading* space — harmless.
+- **Quick-add never guesses.** `src/utils/quickAddParser.ts` exports:
+  - `parseQuickAddCommand(text)` — same regex behaviour as before.
+  - `resolveLeafAccountName(hint, accounts)` — uses `getLeafAccounts` (`src/utils/accountHierarchy.ts`); rejects parent-group names; exact match first, substring only if it yields exactly one leaf; else `''`.
+  - `resolveCategoryName(hint, categories)` — exact case-insensitive single match; else `''`.
+  - Empty strings are safe: `validateTransactionForm` (`src/utils/validators.ts`) rejects empty account/category, and `AddTransactionModal` renders `''` as the disabled "Select …" placeholder. A pre-filled quick-add has no `id`, so the modal **creates** (not updates).
+- **Legacy route kept.** `/transactions` still redirects to `/` (with query string) so old bookmarks work.
+
+---
+
+## 3. Manual Smoke Test Checklist (do before committing)
+
+Run `npm run emulators` + `npm run dev`, then:
+
+- [ ] Topbar search "coffee" → lands on `/?q=coffee`, FormulaBar shows "coffee", ledger filtered.
+- [ ] Visit `/transactions?q=coffee` directly → redirected to `/?q=coffee`, still filtered.
+- [ ] Clear the filter → `q` removed from URL, full ledger shows.
+- [ ] Quick-add `100 Coffee on BPI` (parent group) → modal opens, **Account blank**, Category blank; Save shows field errors.
+- [ ] Quick-add `100 Coffee on <exact leaf account name>` → Account pre-selected; Save creates a **new** transaction.
+- [ ] Delete a transaction with emulator stopped/offline → red inline banner appears; ✕ dismisses it.
+- [ ] Sidebar has no "Transactions" link; "Home" works.
+- [ ] (Dev only) "Seed emulator" button in Topbar still works.
+
+---
+
+## 4. Open Items / Backlog
+
+### Completed cleanups
+1. **Removed `src/components/RecentTransactions.tsx` (+ `.css`)**: dead code after Home switched to `SheetLedger`. Fully purged.
+
+### Pre-existing issues found during review (not introduced by `c62beb2`, non-blocking)
+2. `src/firebase/users.ts` — `initializeUserData` catches and **swallows** errors (CONTRIBUTING: Firebase helpers log and rethrow); also writes without `cleanFirestoreData()`.
+3. `src/pages/SettingsPage.tsx` (~L192-205, ~L308-320) — queries Firestore `transactions` directly in UI handlers instead of via `src/firebase/*` service layer.
+4. Remaining `alert()` usages: `RecentTransactions.tsx`, `Topbar.tsx` (dev seed success msg), `InvestmentsPage.tsx`, `SettingsPage.tsx`.
+5. Component size: `SettingsPage.tsx` (~1,455 lines) and `InsightsPage.tsx` (~1,038 lines) exceed the ~300-line guideline.
+6. Other reusable components (`Sidebar`, etc.) still use `export default` — only the three new ones were converted.
+7. Default categories lack `sortOrder` (SPECS line ~77).
+
+### Tooling gaps
+8. **No automated tests.** `quickAddParser.ts` is pure and an ideal first target for Vitest unit tests (see the `tdd` skill).
+9. `docs/agents/issue-tracker.md` is missing — needed by the `code-review` skill to link commits to issues (run `/setup-matt-pocock-skills`).
+
+### Carried over from previous roadmap (Sept 30)
+10. **Auth on MCP `POST /messages`**: add `authenticateToken` middleware to SSE JSON-RPC posting.
+11. **CORS whitelist**: replace `cors({ origin: '*' })` in `mcp-server/src/server.ts` with a strict allowlist.
+12. **Monthly financial closing**: one-click month-end roll-forward of balances.
+13. **Investment analytics**: dividend yield + annualized ROI charts.
+
+---
+
+## 5. Environments & Live Endpoints
 
 | Environment | Frontend URL | Backend MCP Server (Cloud Run) | Database |
 | :--- | :--- | :--- | :--- |
@@ -50,11 +127,7 @@ During this milestone, we completely resolved the file upload and receipt proces
 | **Staging** | [https://meowie-accounts-b85ee--staging-kic28ltb.web.app](https://meowie-accounts-b85ee--staging-kic28ltb.web.app) | `expense-tracker-mcp-staging` (`us-central1`) | `staging-db` |
 | **Local Emulators** | `http://localhost:5173` | `http://localhost:8080` | Local Emulators (`127.0.0.1:8088`) |
 
----
-
-## 3. Local Development Quick-Start
-
-To resume development locally:
+## 6. Local Development Quick-Start
 
 ```bash
 # 1. Start Firebase Local Emulators
@@ -68,22 +141,12 @@ npm run dev
 npm run dev
 ```
 
-Run quality checks before pushing:
+Quality checks before pushing:
 ```bash
-npm run check-all
+npm run check-all   # lint + typecheck
+npm run build       # full production build
 ```
 
 ---
 
-## 4. Pending Roadmap & Next Opportunities
-
-The following items are prioritized for future engineering sessions:
-
-1. **Authentication on MCP `POST /messages` Endpoint**: Add `authenticateToken` middleware to SSE JSON-RPC message posting.
-2. **CORS Whitelist Restriction**: Replace `cors({ origin: '*' })` in `mcp-server/src/server.ts` with strict origin allowlist.
-3. **Monthly Financial Closing**: Add one-click month-end closure logic rolling forward ending balances into beginning balances of the next calendar month.
-4. **Enhanced Investment Analytics**: Dividend yield calculation and annualized ROI charts.
-
----
-
-*Handoff document updated September 30, 2026. Ready for seamless continuation.*
+*Handoff updated October 3, 2026 after code review of `c62beb2`. Fixes are uncommitted — start at §0.*

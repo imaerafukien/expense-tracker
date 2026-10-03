@@ -1,8 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Search, Sparkles, X, CornerDownLeft, Check, AlertCircle } from 'lucide-react';
+import { parseQuickAddCommand, type ParsedActionPreview } from '../utils/quickAddParser';
 import './FormulaBar.css';
 
 export type FormulaMode = 'filter' | 'copilot';
+export type { ParsedActionPreview };
 
 interface FormulaBarProps {
     mode: FormulaMode;
@@ -13,14 +15,6 @@ interface FormulaBarProps {
     onDirectTransactionCreate?: (parsed: { merchant: string; amount: number; accountName?: string; categoryName?: string }) => void;
     filteredCount?: number;
     totalCount?: number;
-}
-
-interface ParsedActionPreview {
-    rawPrompt: string;
-    merchant: string;
-    amount: number;
-    accountHint?: string;
-    categoryHint?: string;
 }
 
 /**
@@ -69,49 +63,6 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
     const handleClearFilter = () => {
         onFilterChange('');
         inputRef.current?.focus();
-    };
-
-    /**
-     * Simple client-side heuristic parser for quick "Add" commands
-     * Provides an immediate local action confirmation preview before dispatching.
-     */
-    const parseQuickAddCommand = (text: string): ParsedActionPreview | null => {
-        const trimmed = text.trim();
-        // Case 1: With explicit account delimiter (e.g. "Add ₱1,850 Wildflour on BPI Visa")
-        const withAccountMatch = trimmed.match(
-            /^(?:add|spend|spent|record)?\s*(?:₱|p|php)?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:for|at)?\s+(.+?)\s+(?:on|via|using|from)\s+(.+)$/i
-        );
-        if (withAccountMatch) {
-            const rawAmount = parseFloat(withAccountMatch[1].replace(/,/g, ''));
-            const merchant = withAccountMatch[2]?.trim() || 'Expense';
-            const accountHint = withAccountMatch[3]?.trim();
-            if (!isNaN(rawAmount) && rawAmount > 0) {
-                return {
-                    rawPrompt: trimmed,
-                    amount: rawAmount,
-                    merchant,
-                    accountHint
-                };
-            }
-        }
-
-        // Case 2: Simple amount + merchant (e.g. "Add ₱1,850 Wildflour" or "1850 Wildflour")
-        const simpleMatch = trimmed.match(
-            /^(?:add|spend|spent|record)?\s*(?:₱|p|php)?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:for|at)?\s+(.+)$/i
-        );
-        if (simpleMatch) {
-            const rawAmount = parseFloat(simpleMatch[1].replace(/,/g, ''));
-            const merchant = simpleMatch[2]?.trim() || 'Expense';
-            if (!isNaN(rawAmount) && rawAmount > 0) {
-                return {
-                    rawPrompt: trimmed,
-                    amount: rawAmount,
-                    merchant
-                };
-            }
-        }
-
-        return null;
     };
 
     const handleCopilotKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -317,5 +268,3 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
         </div>
     );
 };
-
-export default FormulaBar;

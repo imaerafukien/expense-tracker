@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { LogOut, Bell, Sparkles, Search, CheckCircle2 } from 'lucide-react';
 import AiChatDrawer from './AiChatDrawer';
-import { seedFirestoreUserData } from '../utils/devMockData';
 import './Topbar.css';
 
 export default function Topbar() {
@@ -31,7 +30,7 @@ export default function Topbar() {
     const handleSearch = (e: React.FormEvent) => {
         e.preventDefault();
         if (searchQuery.trim()) {
-            navigate(`/transactions?q=${encodeURIComponent(searchQuery.trim())}`);
+            navigate(`/?q=${encodeURIComponent(searchQuery.trim())}`);
         }
     };
 
@@ -43,9 +42,11 @@ export default function Topbar() {
     };
 
     const handleSeedEmulator = async () => {
+        if (!import.meta.env.DEV) return;
         if (!user || isSeeding) return;
         setIsSeeding(true);
         try {
+            const { seedFirestoreUserData } = await import('../utils/devMockData');
             const res = await seedFirestoreUserData(user.uid);
             alert(`✓ Successfully seeded ${res.transactionCount} transactions across 2025-2026 into Firestore Emulator!`);
         } catch (err: unknown) {

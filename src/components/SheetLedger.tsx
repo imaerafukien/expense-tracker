@@ -1,6 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { format } from 'date-fns';
-import { MoreHorizontal, Edit2, Trash2, Receipt as ReceiptIcon, ArrowDownRight, ArrowUpRight, ArrowLeftRight } from 'lucide-react';
+import {
+    MoreHorizontal,
+    Edit2,
+    Trash2,
+    Receipt as ReceiptIcon,
+    ArrowDownRight,
+    ArrowUpRight,
+    ArrowLeftRight,
+    AlertCircle,
+    X
+} from 'lucide-react';
 import type { Transaction } from '../firebase/db';
 import { formatCurrency } from '../utils/formatters';
 import { useFinancialData } from '../context/FinancialDataContext';
@@ -37,6 +47,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
     const { categories } = useFinancialData();
     const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
     const [deletingId, setDeletingId] = useState<string | null>(null);
+    const [deleteError, setDeleteError] = useState<string | null>(null);
     const menuRef = useRef<HTMLDivElement | null>(null);
 
     // Close action dropdown when clicking outside
@@ -52,6 +63,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
     }, []);
 
     const handleDelete = async (txId: string) => {
+        setDeleteError(null);
         if (!window.confirm('Delete this transaction from ledger?')) return;
         if (!onDeleteTransaction) return;
 
@@ -61,7 +73,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
             setActiveMenuId(null);
         } catch (err) {
             console.error('Failed to delete transaction:', err);
-            alert('Failed to delete transaction.');
+            setDeleteError('Failed to delete transaction. Please try again.');
         } finally {
             setDeletingId(null);
         }
@@ -93,6 +105,23 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
 
     return (
         <div className="sheet-ledger-container" role="region" aria-label="Sheet Ledger Grid">
+            {deleteError && (
+                <div className="sheet-ledger-error-banner error-banner" role="alert">
+                    <div className="sheet-ledger-error-content">
+                        <AlertCircle size={15} className="sheet-ledger-error-icon" aria-hidden="true" />
+                        <span className="sheet-ledger-error-text">{deleteError}</span>
+                    </div>
+                    <button
+                        type="button"
+                        className="sheet-ledger-error-dismiss"
+                        onClick={() => setDeleteError(null)}
+                        aria-label="Dismiss error"
+                    >
+                        <X size={14} />
+                    </button>
+                </div>
+            )}
+
             {/* Sheet Ledger Table */}
             <div className="sheet-grid-wrapper">
                 <table className="sheet-table" role="table">
@@ -285,5 +314,3 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
         </div>
     );
 };
-
-export default SheetLedger;

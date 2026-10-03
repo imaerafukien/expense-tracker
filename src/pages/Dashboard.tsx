@@ -1,21 +1,28 @@
 import { useState, useMemo } from 'react';
+
+import { useSearchParams } from 'react-router-dom';
+import { Plus, Sparkles, LineChart } from 'lucide-react';
+
 import { useAuth } from '../context/AuthContext';
+import { useFinancialData } from '../context/FinancialDataContext';
 import { usePeriod } from '../context/PeriodContext';
+import { useReceiptDropZone } from '../hooks/useReceiptDropZone';
+
+import { deleteTransaction, type Transaction } from '../firebase/db';
+
+import { resolveLeafAccountName, resolveCategoryName } from '../utils/quickAddParser';
+
+import AddTransactionModal from '../components/AddTransactionModal';
+import AiChatDrawer from '../components/AiChatDrawer';
+import BalanceChart from '../components/BalanceChart';
+import { FormulaBar, type FormulaMode } from '../components/FormulaBar';
+import { PeriodSelector } from '../components/PeriodSelector';
+import { ReceiptDropOverlay } from '../components/ReceiptDropOverlay';
+import ReceiptScannerModal from '../components/ReceiptScannerModal';
+import { SheetLedger } from '../components/SheetLedger';
+import { SheetSummaryRibbon } from '../components/SheetSummaryRibbon';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
-import { PeriodSelector } from '../components/PeriodSelector';
-import SheetSummaryRibbon from '../components/SheetSummaryRibbon';
-import SheetLedger from '../components/SheetLedger';
-import FormulaBar, { type FormulaMode } from '../components/FormulaBar';
-import BalanceChart from '../components/BalanceChart';
-import AddTransactionModal from '../components/AddTransactionModal';
-import ReceiptScannerModal from '../components/ReceiptScannerModal';
-import AiChatDrawer from '../components/AiChatDrawer';
-import { ReceiptDropOverlay } from '../components/ReceiptDropOverlay';
-import { useReceiptDropZone } from '../hooks/useReceiptDropZone';
-import { Plus, Sparkles, LineChart } from 'lucide-react';
-import { deleteTransaction, type Transaction } from '../firebase/db';
-import { useFinancialData } from '../context/FinancialDataContext';
 
 /**
  * Dashboard Component
@@ -31,7 +38,7 @@ import { useFinancialData } from '../context/FinancialDataContext';
 export default function Dashboard() {
     const { user } = useAuth();
     const { isInPeriod, periodLabel } = usePeriod();
-    const { accounts, transactions } = useFinancialData();
+    const { accounts, categories, transactions } = useFinancialData();
 
     // Modals & Drawers
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -40,9 +47,12 @@ export default function Dashboard() {
     const [droppedReceiptFile, setDroppedReceiptFile] = useState<File | null>(null);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
 
+    // URL Search Params (source of truth for ledger filter)
+    const [searchParams, setSearchParams] = useSearchParams();
+    const filterQuery = searchParams.get('q') ?? '';
+
     // Formula Bar & Filter State
     const [formulaMode, setFormulaMode] = useState<FormulaMode>('filter');
-    const [filterQuery, setFilterQuery] = useState('');
     const [selectedType, setSelectedType] = useState<'all' | 'expense' | 'income' | 'transfer'>('all');
     const [showTrendChart, setShowTrendChart] = useState(false);
 
@@ -152,11 +162,27 @@ export default function Dashboard() {
             type: 'expense',
             amount: parsed.amount,
             merchant: parsed.merchant,
-            account: parsed.accountName || (accounts[0]?.name ?? 'Cash on Hand'),
-            category: parsed.categoryName || 'Food & Dining',
+            account: resolveLeafAccountName(parsed.accountName, accounts),
+            category: resolveCategoryName(parsed.categoryName, categories),
             date: new Date()
         });
         setIsAddModalOpen(true);
+    };
+
+    const handleFilterChange = (value: string) => {
+        setSearchParams(prev => {
+            const next = new URLSearchParams(prev);
+            if (value.trim()) {
+                next.set('q', value);
+            } else {
+                next.delete('q');
+            }
+            return next;
+        }, { replace: true });
+    };
+
+    const handleClearFilter = () => {
+        handleFilterChange('');
     };
 
     return (
@@ -232,7 +258,7 @@ export default function Dashboard() {
                         mode={formulaMode}
                         onModeChange={setFormulaMode}
                         filterQuery={filterQuery}
-                        onFilterChange={setFilterQuery}
+                        onFilterChange={handleFilterChange}
                         onCopilotSubmit={handleCopilotSubmit}
                         onDirectTransactionCreate={handleDirectActionCreate}
                         filteredCount={filteredTransactions.length}
@@ -308,7 +334,7 @@ export default function Dashboard() {
                         onDeleteTransaction={handleDeleteTransaction}
                         periodLabel={periodLabel}
                         filterQuery={filterQuery}
-                        onClearFilter={() => setFilterQuery('')}
+                        onClearFilter={handleClearFilter}
                     />
                 </main>
             </div>
