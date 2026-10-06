@@ -1,0 +1,88 @@
+.category-color-picker {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 2px 0;
+    flex-wrap: wrap;
+}
+
+.category-color-picker-label {
+    font-size: 11px;
+    color: var(--fg-muted, #8b949e);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding-top: 3px;
+    flex-shrink: 0;
+}
+
+.category-color-swatches-grid {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-wrap: wrap;
+    max-width: 100%;
+}
+
+.category-color-swatch-btn {
+    border-radius: 50%;
+    cursor: pointer;
+    padding: 0;
+    position: relative;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+    flex-shrink: 0;
+}
+
+.category-color-swatch-btn:hover {
+    transform: scale(1.18);
+    border-color: rgba(255, 255, 255, 0.6);
+    z-index: 2;
+}
+
+.category-color-swatch-btn.is-selected {
+    border: 2px solid #ffffff !important;
+    transform: scale(1.15);
+    z-index: 1;
+}
+
+/* Size md: 18px */
+.category-color-swatch-btn.size-md {
+    width: 18px;
+    height: 18px;
+}
+
+/* Size sm: 14px */
+.category-color-swatch-btn.size-sm {
+    width: 14px;
+    height: 14px;
+}
+
+/* Custom Color swatch with gradient or rainbow border */
+.category-color-swatch-custom {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.category-color-swatch-custom.not-custom-active {
+    background: conic-gradient(
+        from 180deg at 50% 50%,
+        #ff7b72 0deg,
+        #f0883e 60deg,
+        #facc15 120deg,
+        #3fb950 180deg,
+        #58a6ff 240deg,
+        #bc8cff 300deg,
+        #ff7b72 360deg
+    );
+}
+
+.category-color-hidden-input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+}

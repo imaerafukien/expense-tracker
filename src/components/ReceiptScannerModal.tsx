@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
     addTransaction,
@@ -7,7 +7,8 @@ import {
 } from '../firebase/db';
 import { useFinancialData } from '../context/FinancialDataContext';
 import { CategoryPicker } from './CategoryPicker';
-import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
+import { Combobox, type ComboboxOption } from './Combobox';
+import { buildCategoryTree, flattenCategoryTree, type FlattenedCategoryItem } from '../utils/categoryTree';
 import { api, ApiError } from '../services/api';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { useBillSplitting } from '../hooks/useBillSplitting';
@@ -147,11 +148,114 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
             if (refreshCategories) {
                 await refreshCategories();
             }
+            setSelectedCategoryName(newCategoryName);
             return id;
         } catch (err) {
             console.error('Error creating category permanently:', err);
         }
     };
+
+    const flattenedExpenseCategories = useMemo(() => {
+        return flattenCategoryTree(buildCategoryTree(categories, { filterType: 'expense' }));
+    }, [categories]);
+
+    const receiptCategoryOptions = useMemo<ComboboxOption[]>(() => {
+        if (flattenedExpenseCategories.length === 0) {
+            return categories.filter(c => c.type === 'expense').map(c => ({
+                id: c.name,
+                label: c.name,
+                color: c.color
+            }));
+        }
+        return (flattenedExpenseCategories as FlattenedCategoryItem[]).map((catItem: FlattenedCategoryItem) => ({
+            id: catItem.name,
+            label: catItem.name,
+            sublabel: catItem.depth > 0 ? catItem.fullPath : undefined,
+            depth: catItem.depth,
+            color: catItem.category.color
+        }));
+    }, [flattenedExpenseCategories, categories]);
+
+    const receiptAccountOptions = useMemo<ComboboxOption[]>(() => {
+        const assetHierarchy = buildAccountHierarchy(accounts.filter(a => a.type !== 'credit'), accounts);
+        const liabilityHierarchy = buildAccountHierarchy(accounts.filter(a => a.type === 'credit'), accounts);
+
+        const options: ComboboxOption[] = [];
+
+        // 1. Liquid Assets
+        options.push({
+            id: 'header-liquid',
+            label: '🏦 Liquid Assets (Banks, Wallets, Cash)',
+            isHeader: true,
+            group: 'liquid'
+        });
+
+        for (const group of assetHierarchy.parentGroups) {
+            options.push({
+                id: `group-${group.account.id || group.account.name}`,
+                label: `── ${group.account.name} ──`,
+                disabled: true,
+                group: 'liquid'
+            });
+            for (const child of group.children) {
+                options.push({
+                    id: child.id || child.name,
+                    label: child.name,
+                    depth: 1,
+                    sublabel: child.type?.toUpperCase(),
+                    group: 'liquid'
+                });
+            }
+        }
+
+        for (const a of assetHierarchy.standaloneAccounts) {
+            options.push({
+                id: a.id || a.name,
+                label: a.name,
+                depth: 0,
+                sublabel: a.type?.toUpperCase(),
+                group: 'liquid'
+            });
+        }
+
+        // 2. Liabilities (Credit cards)
+        options.push({
+            id: 'header-liabilities',
+            label: '💳 Liabilities (Credit Cards)',
+            isHeader: true,
+            group: 'liabilities'
+        });
+
+        for (const group of liabilityHierarchy.parentGroups) {
+            options.push({
+                id: `group-${group.account.id || group.account.name}`,
+                label: `── ${group.account.name} ──`,
+                disabled: true,
+                group: 'liabilities'
+            });
+            for (const child of group.children) {
+                options.push({
+                    id: child.id || child.name,
+                    label: child.name,
+                    depth: 1,
+                    sublabel: 'Credit Card',
+                    group: 'liabilities'
+                });
+            }
+        }
+
+        for (const a of liabilityHierarchy.standaloneAccounts) {
+            options.push({
+                id: a.id || a.name,
+                label: a.name,
+                depth: 0,
+                sublabel: 'Credit Card',
+                group: 'liabilities'
+            });
+        }
+
+        return options;
+    }, [accounts]);
 
     const handleItemCategoryChange = (itemId: string, itemName: string, newCategory: string) => {
         setItemCategory(itemId, newCategory);
@@ -821,53 +925,25 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                 </div>
                                 <div className="receipt-meta-field">
                                     <label>Category</label>
-                                    <select
+                                    <Combobox
                                         value={selectedCategoryName}
-                                        onChange={(e) => setSelectedCategoryName(e.target.value)}
-                                    >
-                                        {categories.filter(c => c.type === 'expense').map(c => (
-                                            <option key={c.id} value={c.name}>{c.name}</option>
-                                        ))}
-                                    </select>
+                                        onChange={(val, opt) => setSelectedCategoryName(opt?.label || val)}
+                                        options={receiptCategoryOptions}
+                                        placeholder="Select or type category..."
+                                        canCreate={true}
+                                        onCreate={handleCreateCategory}
+                                        createPromptPrefix="Create category"
+                                    />
                                 </div>
                                 <div className="receipt-meta-field">
                                     <label>Payment Account</label>
-                                    <select
+                                    <Combobox
                                         value={selectedAccountId}
-                                        onChange={(e) => setSelectedAccountId(e.target.value)}
-                                    >
-                                        <optgroup label="🏦 Liquid Assets (Banks, Wallets, Cash)">
-                                            {(() => {
-                                                const assetHierarchy = buildAccountHierarchy(accounts.filter(a => a.type !== 'credit'));
-                                                return (
-                                                    <React.Fragment>
-                                                        {assetHierarchy.parentGroups.map(group => (
-                                                            <React.Fragment key={group.account.id}>
-                                                                <option disabled value="">
-                                                                    ── {group.account.name} ──
-                                                                </option>
-                                                                {group.children.map(child => (
-                                                                    <option key={child.id} value={child.id}>
-                                                                        &nbsp;&nbsp;&nbsp;&nbsp;{child.name} ({child.type})
-                                                                    </option>
-                                                                ))}
-                                                            </React.Fragment>
-                                                        ))}
-                                                        {assetHierarchy.standaloneAccounts.map(a => (
-                                                            <option key={a.id} value={a.id}>
-                                                                {a.name} ({a.type})
-                                                            </option>
-                                                        ))}
-                                                    </React.Fragment>
-                                                );
-                                            })()}
-                                        </optgroup>
-                                        <optgroup label="💳 Liabilities (Credit Cards)">
-                                            {accounts.filter(a => a.type === 'credit').map(a => (
-                                                <option key={a.id} value={a.id}>{a.name}</option>
-                                            ))}
-                                        </optgroup>
-                                    </select>
+                                        onChange={(val) => setSelectedAccountId(val)}
+                                        options={receiptAccountOptions}
+                                        placeholder="Select payment account..."
+                                        canCreate={false}
+                                    />
                                 </div>
                             </div>
 

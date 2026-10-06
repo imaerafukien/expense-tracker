@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
 import Sidebar from '../components/Sidebar';
@@ -23,7 +23,8 @@ import {
     flattenCategoryTree,
     wouldCreateCycle
 } from '../utils/categoryTree';
-import { PRIMER_CATEGORY_SWATCHES } from '../utils/categoryColors';
+import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { CategoryColorPicker } from '../components/CategoryColorPicker';
 import './SettingsPage.css';
 
 export default function SettingsPage() {
@@ -375,6 +376,20 @@ export default function SettingsPage() {
     const flattenedExpenseCategories = flattenCategoryTree(expenseCategoryTree);
     const incomeCategoryTree = buildCategoryTree(categories.filter(c => c.type === 'income'));
     const flattenedIncomeCategories = flattenCategoryTree(incomeCategoryTree);
+
+    const newCategoryParentOptions = useMemo<ComboboxOption[]>(() => {
+        const list = newCategoryType === 'income' ? flattenedIncomeCategories : flattenedExpenseCategories;
+        return [
+            { id: '', label: '── Standalone / Top-Level Category ──' },
+            ...list.map(p => ({
+                id: p.id,
+                label: p.name,
+                sublabel: p.depth > 0 ? p.fullPath : undefined,
+                depth: p.depth,
+                color: p.category.color
+            }))
+        ];
+    }, [newCategoryType, flattenedIncomeCategories, flattenedExpenseCategories]);
 
     return (
         <div className="app-container">
@@ -1069,46 +1084,25 @@ export default function SettingsPage() {
                                         <option value="income">Income</option>
                                     </select>
                                 </div>
-                                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                    <select
-                                        value={newCategoryParentId}
-                                        onChange={(e) => setNewCategoryParentId(e.target.value)}
-                                        style={{ flex: 1 }}
-                                    >
-                                        <option value="">── Standalone / Top-Level Category ──</option>
-                                        {(newCategoryType === 'income' ? flattenedIncomeCategories : flattenedExpenseCategories).map(p => (
-                                            <option key={p.id} value={p.id}>
-                                                Under: {p.depth > 0 ? `${'\u00A0\u00A0'.repeat(p.depth)}↳ ` : ''}{p.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <button type="submit" className="btn-primary" style={{ padding: '0.5rem 1rem', flexShrink: 0 }}>
+                                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                        <Combobox
+                                            value={newCategoryParentId}
+                                            onChange={(val) => setNewCategoryParentId(val)}
+                                            options={newCategoryParentOptions}
+                                            placeholder="Standalone / Top-Level Category"
+                                            canCreate={false}
+                                        />
+                                    </div>
+                                    <button type="submit" className="btn-primary" style={{ padding: '0.5rem 1rem', flexShrink: 0, height: '38px' }}>
                                         <Plus size={16} />
                                     </button>
                                 </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '2px 0', flexWrap: 'wrap' }}>
-                                    <span style={{ fontSize: '11px', color: 'var(--fg-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Color:</span>
-                                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                                        {PRIMER_CATEGORY_SWATCHES.map(swatch => (
-                                            <button
-                                                key={swatch.value}
-                                                type="button"
-                                                onClick={() => setNewCategoryColor(swatch.value)}
-                                                style={{
-                                                    width: '18px',
-                                                    height: '18px',
-                                                    borderRadius: '50%',
-                                                    backgroundColor: swatch.value,
-                                                    border: newCategoryColor === swatch.value ? '2px solid #ffffff' : '1px solid rgba(255,255,255,0.2)',
-                                                    boxShadow: newCategoryColor === swatch.value ? `0 0 6px ${swatch.value}` : 'none',
-                                                    cursor: 'pointer',
-                                                    padding: 0
-                                                }}
-                                                title={swatch.label}
-                                            />
-                                        ))}
-                                    </div>
-                                </div>
+                                <CategoryColorPicker
+                                    value={newCategoryColor}
+                                    onChange={setNewCategoryColor}
+                                    label="Color:"
+                                />
                             </form>
 
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxHeight: '380px', overflowY: 'auto', paddingRight: '4px' }}>
@@ -1162,40 +1156,32 @@ export default function SettingsPage() {
                                                                     </button>
                                                                 </div>
                                                                 <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Parent:</span>
-                                                                    <select
-                                                                        value={editCategoryParentId}
-                                                                        onChange={(e) => setEditCategoryParentId(e.target.value)}
-                                                                        style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
-                                                                    >
-                                                                        <option value="">── None (Make Top-Level Root) ──</option>
-                                                                        {validParents.map(p => (
-                                                                            <option key={p.id} value={p.id}>
-                                                                                {p.depth > 0 ? `${'\u00A0\u00A0'.repeat(p.depth)}↳ ` : ''}{p.name}
-                                                                            </option>
-                                                                        ))}
-                                                                    </select>
-                                                                </div>
-                                                                <div style={{ display: 'flex', gap: '4px', alignItems: 'center', marginTop: '2px', flexWrap: 'wrap' }}>
-                                                                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Color:</span>
-                                                                    {PRIMER_CATEGORY_SWATCHES.map(swatch => (
-                                                                        <button
-                                                                            key={swatch.value}
-                                                                            type="button"
-                                                                            onClick={() => setEditCategoryColor(swatch.value)}
-                                                                            style={{
-                                                                                width: '14px',
-                                                                                height: '14px',
-                                                                                borderRadius: '50%',
-                                                                                backgroundColor: swatch.value,
-                                                                                border: editCategoryColor === swatch.value ? '2px solid #ffffff' : '1px solid rgba(255,255,255,0.2)',
-                                                                                cursor: 'pointer',
-                                                                                padding: 0
-                                                                            }}
-                                                                            title={swatch.label}
+                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', flexShrink: 0 }}>Parent:</span>
+                                                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                                                        <Combobox
+                                                                            value={editCategoryParentId}
+                                                                            onChange={(val) => setEditCategoryParentId(val)}
+                                                                            options={[
+                                                                                { id: '', label: '── None (Make Top-Level Root) ──' },
+                                                                                ...validParents.map(p => ({
+                                                                                    id: p.id,
+                                                                                    label: p.name,
+                                                                                    sublabel: p.depth > 0 ? p.fullPath : undefined,
+                                                                                    depth: p.depth,
+                                                                                    color: p.category.color
+                                                                                }))
+                                                                            ]}
+                                                                            placeholder="None (Make Top-Level Root)"
+                                                                            canCreate={false}
                                                                         />
-                                                                    ))}
+                                                                    </div>
                                                                 </div>
+                                                                <CategoryColorPicker
+                                                                    value={editCategoryColor}
+                                                                    onChange={setEditCategoryColor}
+                                                                    size="sm"
+                                                                    label="Color:"
+                                                                />
                                                             </div>
                                                         ) : (
                                                             <>
@@ -1301,40 +1287,32 @@ export default function SettingsPage() {
                                                                     </button>
                                                                 </div>
                                                                 <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Parent:</span>
-                                                                    <select
-                                                                        value={editCategoryParentId}
-                                                                        onChange={(e) => setEditCategoryParentId(e.target.value)}
-                                                                        style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
-                                                                    >
-                                                                        <option value="">── None (Make Top-Level Root) ──</option>
-                                                                        {validParents.map(p => (
-                                                                            <option key={p.id} value={p.id}>
-                                                                                {p.depth > 0 ? `${'\u00A0\u00A0'.repeat(p.depth)}↳ ` : ''}{p.name}
-                                                                            </option>
-                                                                        ))}
-                                                                    </select>
-                                                                </div>
-                                                                <div style={{ display: 'flex', gap: '4px', alignItems: 'center', marginTop: '2px', flexWrap: 'wrap' }}>
-                                                                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Color:</span>
-                                                                    {PRIMER_CATEGORY_SWATCHES.map(swatch => (
-                                                                        <button
-                                                                            key={swatch.value}
-                                                                            type="button"
-                                                                            onClick={() => setEditCategoryColor(swatch.value)}
-                                                                            style={{
-                                                                                width: '14px',
-                                                                                height: '14px',
-                                                                                borderRadius: '50%',
-                                                                                backgroundColor: swatch.value,
-                                                                                border: editCategoryColor === swatch.value ? '2px solid #ffffff' : '1px solid rgba(255,255,255,0.2)',
-                                                                                cursor: 'pointer',
-                                                                                padding: 0
-                                                                            }}
-                                                                            title={swatch.label}
+                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', flexShrink: 0 }}>Parent:</span>
+                                                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                                                        <Combobox
+                                                                            value={editCategoryParentId}
+                                                                            onChange={(val) => setEditCategoryParentId(val)}
+                                                                            options={[
+                                                                                { id: '', label: '── None (Make Top-Level Root) ──' },
+                                                                                ...validParents.map(p => ({
+                                                                                    id: p.id,
+                                                                                    label: p.name,
+                                                                                    sublabel: p.depth > 0 ? p.fullPath : undefined,
+                                                                                    depth: p.depth,
+                                                                                    color: p.category.color
+                                                                                }))
+                                                                            ]}
+                                                                            placeholder="None (Make Top-Level Root)"
+                                                                            canCreate={false}
                                                                         />
-                                                                    ))}
+                                                                    </div>
                                                                 </div>
+                                                                <CategoryColorPicker
+                                                                    value={editCategoryColor}
+                                                                    onChange={setEditCategoryColor}
+                                                                    size="sm"
+                                                                    label="Color:"
+                                                                />
                                                             </div>
                                                         ) : (
                                                             <>

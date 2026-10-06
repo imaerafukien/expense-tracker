@@ -489,7 +489,7 @@
     margin-bottom: 0.35rem;
 }
 
-.receipt-meta-field input,
+.receipt-meta-field input:not(.combobox-input),
 .receipt-meta-field select {
     width: 100%;
     padding: 0.55rem 0.75rem;

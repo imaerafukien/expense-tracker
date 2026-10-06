@@ -100,42 +100,112 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+    min-width: 0;
+    width: 100%;
 }
 
 .form-group label {
-    font-size: 0.85rem;
-    font-weight: 500;
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
     color: var(--text-secondary);
 }
 
 .form-row {
     display: flex;
     gap: var(--space-4);
-    flex-wrap: wrap;
+    width: 100%;
 }
 
 .form-row .form-group {
-    flex: 1 1 200px;
+    flex: 1 1 0;
     min-width: 0;
 }
 
-.amount-group .amount-input-wrapper {
+/* Amount Input Wrapper: Unified single-surface input with zero overlapping glyphs */
+.amount-group {
+    width: 100%;
+}
+
+.amount-input-wrapper {
     position: relative;
     display: flex;
     align-items: center;
+    width: 100%;
+    background: var(--canvas-inset, #010409);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 6px;
+    padding: 0.45rem 0.85rem;
+    gap: 0.5rem;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.amount-input-wrapper:focus-within {
+    border-color: var(--accent-fg, #58a6ff);
+    box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.25);
+}
+
+.amount-input-wrapper.has-error {
+    border-color: #ef4444 !important;
+    box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2) !important;
 }
 
 .amount-input-wrapper .currency-symbol {
-    position: absolute;
-    left: 1rem;
-    color: var(--text-muted);
-    font-size: 1.25rem;
+    position: static; /* Flex item: never overlaps input content */
+    color: var(--fg-muted, #8b949e);
+    font-size: 1.4rem;
+    font-weight: 600;
+    line-height: 1;
+    user-select: none;
+    flex-shrink: 0;
 }
 
 .amount-input-wrapper input {
-    padding-left: 2.5rem;
+    flex: 1;
+    width: 100% !important;
+    min-width: 0;
+    border: none !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    outline: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
     font-size: 1.5rem;
     font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+    font-family: inherit;
+    line-height: 1.2;
+}
+
+.amount-input-wrapper input::placeholder {
+    color: var(--fg-subtle, #6e7681);
+    opacity: 0.6;
+}
+
+/* Hide number spinner steppers for clean monetary appearance */
+.amount-input-wrapper input::-webkit-outer-spin-button,
+.amount-input-wrapper input::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+.amount-input-wrapper input[type=number] {
+    -moz-appearance: textfield;
+}
+
+/* General inputs inside the transaction form */
+.transaction-form input:not(.combobox-input),
+.transaction-form select {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+/* Clean calendar picker indicator in dark mode */
+input[type="date"]::-webkit-calendar-picker-indicator {
+    filter: invert(0.8);
+    cursor: pointer;
 }
 
 .form-actions {

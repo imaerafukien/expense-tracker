@@ -446,7 +446,7 @@
     color: var(--fg-muted, #8b949e);
 }
 
-.form-group-inv input,
+.form-group-inv input:not(.combobox-input),
 .form-group-inv select,
 .form-group-inv textarea {
     padding: 0.45rem 0.75rem;
@@ -459,7 +459,7 @@
     transition: border-color 0.15s;
 }
 
-.form-group-inv input:focus,
+.form-group-inv input:not(.combobox-input):focus,
 .form-group-inv select:focus,
 .form-group-inv textarea:focus {
     border-color: var(--accent-fg, #58a6ff);

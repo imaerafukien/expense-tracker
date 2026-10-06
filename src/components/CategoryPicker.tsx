@@ -92,6 +92,10 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
         return categories.find(c => c.name.toLowerCase() === term);
     }, [categories, searchTerm]);
 
+    const activeCategoryObj = useMemo(() => {
+        return categories.find(c => c.name.toLowerCase() === (currentCategory || '').toLowerCase());
+    }, [categories, currentCategory]);
+
     const handleSelectExisting = (cat: Category, e: React.MouseEvent) => {
         e.stopPropagation();
         onSelectCategory(cat.name, cat.id);
@@ -154,6 +158,18 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
                 aria-haspopup="dialog"
                 aria-expanded={isOpen}
             >
+                {activeCategoryObj?.color && (
+                    <span
+                        style={{
+                            width: '8px',
+                            height: '8px',
+                            borderRadius: '50%',
+                            backgroundColor: activeCategoryObj.color,
+                            display: 'inline-block',
+                            flexShrink: 0
+                        }}
+                    />
+                )}
                 <span className="category-pill-text">{currentCategory || 'Uncategorized'}</span>
                 <Edit2 size={11} className="category-pill-icon" />
             </button>
@@ -238,6 +254,18 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
                                         <span className="category-item-name" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                                             {!hasSearch && item.depth > 0 && (
                                                 <span style={{ opacity: 0.45, fontSize: '0.75rem' }}>↳</span>
+                                            )}
+                                            {item.category.color && (
+                                                <span
+                                                    style={{
+                                                        width: '8px',
+                                                        height: '8px',
+                                                        borderRadius: '50%',
+                                                        backgroundColor: item.category.color,
+                                                        display: 'inline-block',
+                                                        flexShrink: 0
+                                                    }}
+                                                />
                                             )}
                                             {item.name}
                                         </span>
