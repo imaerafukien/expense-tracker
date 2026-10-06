@@ -1,27 +1,29 @@
-# 📋 Expense Tracker — Session Handoff: Code Review of `c62beb2` + Fixes
+# 📋 Expense Tracker — Session Handoff: Staging Release `37b3641`
 
-> **Date**: October 3, 2026
+> **Date**: October 7, 2026
 > **Repository**: `imaerafukien/expense-tracker`
-> **Current Branches**: `staging` & `main`
+> **Current Branches**: `staging` (deployed) & `main` (production baseline)
 > **Target Audience**: Junior Developer & Next AI Pair Programmer
 
 ---
 
 ## 0. TL;DR — Where We Left Off
 
-- Reviewed commit **`c62beb2`** — *"feat(ui): harmonize dark mode design tokens, sheet ledger style, and elevation hierarchy"* (28 files, +4062/−1319) against `CONTRIBUTING.md` (standards) and `SPECS.md` (spec).
-- All blocking findings were **fixed and committed** into git.
-- Dead components (`TransactionsPage.tsx`, `RecentTransactions.tsx` + `.css`) were removed.
-- `npm run check-all` ✅ · `npm run build` ✅ · `devMockData` absent from `dist/` ✅
+- Implemented **Hybrid Type-to-Filter Combobox** with WAI-ARIA keyboard navigation, group pruning, and inline category creation (`canCreate={true}`).
+- Expanded category color picker to **32 curated dark-mode calibrated swatches** plus native programmatic custom hex color picker.
+- Integrated standardized combobox across `AddTransactionModal`, `ReceiptScannerModal`, and `SettingsPage`.
+- Resolved amount input currency glyph overlap (`₱00`) using flexbox layout and isolated combobox inputs to eliminate nested double borders.
+- Passed all code quality gates: `npm run check-all` (0 errors, 0 warnings).
 
 ### Status & Next Steps
 
-1. **Pushed to `staging` branch**: `git push origin staging` ✅
+1. **Pushed to `staging` branch**: `git push origin staging` (commit `37b3641`) ✅
 2. **Deployed to Staging Environment**: `./deploy.ps1 -Environment staging` ✅
    - Live Preview Channel: [https://meowie-accounts-b85ee--staging-kic28ltb.web.app](https://meowie-accounts-b85ee--staging-kic28ltb.web.app)
-   - Staging Cloud Run Backend: `https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app`
-3. **Manual smoke test**: Verify on the live staging preview URL (checklist in §3).
-4. **Deploy to production**: Once verified, push `main` and run `./deploy.ps1 -Environment prod`.
+   - Staging Cloud Run Backend: [https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app](https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app)
+   - Staging Database: `staging-db`
+3. **Live verification**: Smoke tested via Chrome DevTools and live HTTP health probes ✅.
+4. **Deploy to production**: When ready for production, merge into `main` and run `./deploy.ps1 -Environment prod`.
 
 ---
 
