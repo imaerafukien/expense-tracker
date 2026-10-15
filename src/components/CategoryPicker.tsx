@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Edit2, Plus, Search, Check, X } from 'lucide-react';
 import type { Category } from '../firebase/categories';
 import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
+import './CategoryPicker.css';
 
 export interface CategoryPickerProps {
     currentCategory: string;
@@ -32,6 +33,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
     const [isOpen, setIsOpen] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [isCreating, setIsCreating] = useState(false);
+    const [createError, setCreateError] = useState<string | null>(null);
     const popoverRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
 
@@ -40,7 +42,10 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
         if (isOpen) {
             setSearchTerm('');
             setIsCreating(false);
+            setCreateError(null);
             setTimeout(() => inputRef.current?.focus(), 50);
+        } else {
+            setCreateError(null);
         }
     }, [isOpen]);
 
@@ -105,6 +110,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
     const handleCreateNew = async (e: React.MouseEvent | React.FormEvent) => {
         e.stopPropagation();
         e.preventDefault();
+        setCreateError(null);
         const trimmed = searchTerm.trim();
         if (!trimmed || isCreating) return;
 
@@ -126,13 +132,12 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
             try {
                 const newId = await onCreateCategory(formattedName);
                 onSelectCategory(formattedName, typeof newId === 'string' ? newId : undefined);
+                setIsOpen(false);
             } catch (err) {
                 console.error('Failed to create new category:', err);
-                // Fallback: still select the name locally
-                onSelectCategory(formattedName);
+                setCreateError(`Couldn't create "${formattedName}". Please try again.`);
             } finally {
                 setIsCreating(false);
-                setIsOpen(false);
             }
         } else {
             onSelectCategory(formattedName);
@@ -160,14 +165,8 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
             >
                 {activeCategoryObj?.color && (
                     <span
-                        style={{
-                            width: '8px',
-                            height: '8px',
-                            borderRadius: '50%',
-                            backgroundColor: activeCategoryObj.color,
-                            display: 'inline-block',
-                            flexShrink: 0
-                        }}
+                        className="category-color-dot"
+                        style={{ backgroundColor: activeCategoryObj.color }}
                     />
                 )}
                 <span className="category-pill-text">{currentCategory || 'Uncategorized'}</span>
@@ -194,7 +193,10 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
                             ref={inputRef}
                             type="text"
                             value={searchTerm}
-                            onChange={(e) => setSearchTerm(e.target.value)}
+                            onChange={(e) => {
+                                setSearchTerm(e.target.value);
+                                setCreateError(null);
+                            }}
                             onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                     handleCreateNew(e);
@@ -232,6 +234,12 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
                             </button>
                         )}
 
+                        {createError && (
+                            <div className="category-picker-create-error" role="alert">
+                                {createError}
+                            </div>
+                        )}
+
                         {filteredTreeItems.map(item => {
                             const isCurrent = item.name.toLowerCase() === (currentCategory || '').toLowerCase();
                             const hasSearch = searchTerm.trim().length > 0;
@@ -257,14 +265,8 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
                                             )}
                                             {item.category.color && (
                                                 <span
-                                                    style={{
-                                                        width: '8px',
-                                                        height: '8px',
-                                                        borderRadius: '50%',
-                                                        backgroundColor: item.category.color,
-                                                        display: 'inline-block',
-                                                        flexShrink: 0
-                                                    }}
+                                                    className="category-color-dot"
+                                                    style={{ backgroundColor: item.category.color }}
                                                 />
                                             )}
                                             {item.name}

@@ -1,14 +1,20 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+
 import { X } from 'lucide-react';
-import { addTransaction, updateTransaction, addCategory } from '../firebase/db';
-import type { Transaction } from '../firebase/db';
+
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
-import { validateTransactionForm } from '../utils/validators';
-import { formatLocalDateToInput } from '../utils/formatters';
-import { buildAccountHierarchy } from '../utils/accountHierarchy';
+
+import { addTransaction, updateTransaction, addCategory } from '../firebase/db';
+import type { Transaction } from '../firebase/db';
+
+import { buildAccountSelectOptions } from '../utils/accountHierarchy';
 import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
+import { formatLocalDateToInput } from '../utils/formatters';
+import { validateTransactionForm } from '../utils/validators';
+
 import { Combobox, type ComboboxOption } from './Combobox';
+
 import './AddTransactionModal.css';
 
 interface AddTransactionModalProps {
@@ -67,11 +73,8 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
     const filteredCategories = flattenCategoryTree(
         buildCategoryTree(categoriesList, { filterType: type === 'income' ? 'income' : 'expense' })
     );
-    const assetHierarchy = buildAccountHierarchy(accountsList.filter(a => a.type !== 'credit'), accountsList);
-    const liabilityHierarchy = buildAccountHierarchy(accountsList.filter(a => a.type === 'credit'), accountsList);
-
     const handleCreateCategory = useCallback(async (newCategoryName: string): Promise<string | void> => {
-        if (!user) return;
+        if (!user) throw new Error('You must be signed in to create a category.');
         try {
             const id = await addCategory({
                 userId: user.uid,
@@ -81,15 +84,13 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
             if (refreshCategories) {
                 await refreshCategories();
             }
-            setCategory(newCategoryName);
-            if (fieldErrors.category) {
-                setFieldErrors(prev => ({ ...prev, category: '' }));
-            }
             return id;
         } catch (err) {
             console.error('Error creating category inline in AddTransactionModal:', err);
+            setFieldErrors(prev => ({ ...prev, category: `Could not create "${newCategoryName}". Please try again.` }));
+            throw err;
         }
-    }, [user, type, refreshCategories, fieldErrors.category]);
+    }, [user, type, refreshCategories]);
 
     const categoryOptions = useMemo<ComboboxOption[]>(() => {
         if (filteredCategories.length === 0) {
@@ -110,99 +111,14 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
         }));
     }, [filteredCategories]);
 
-    const buildAccountComboboxOptions = useCallback((excludeId?: string, isDestination = false): ComboboxOption[] => {
-        const options: ComboboxOption[] = [];
-
-        // 1. Liquid Assets
-        options.push({
-            id: 'header-liquid',
-            label: '🏦 Liquid Assets (Banks, Wallets, Cash)',
-            isHeader: true,
-            group: 'liquid'
-        });
-
-        for (const group of assetHierarchy.parentGroups) {
-            options.push({
-                id: `parent-group-${group.account.id || group.account.name}`,
-                label: `── ${group.account.name} ──`,
-                disabled: true,
-                group: 'liquid'
-            });
-            for (const child of group.children) {
-                const childId = child.id || child.name;
-                const isExcluded = childId === excludeId;
-                options.push({
-                    id: childId,
-                    label: child.name,
-                    depth: 1,
-                    disabled: isExcluded,
-                    sublabel: isExcluded ? '(Source)' : undefined,
-                    group: 'liquid'
-                });
-            }
-        }
-
-        for (const acc of assetHierarchy.standaloneAccounts) {
-            const accId = acc.id || acc.name;
-            const isExcluded = accId === excludeId;
-            options.push({
-                id: accId,
-                label: acc.name,
-                depth: 0,
-                disabled: isExcluded,
-                sublabel: isExcluded ? '(Source)' : undefined,
-                group: 'liquid'
-            });
-        }
-
-        // 2. Liabilities
-        options.push({
-            id: 'header-liabilities',
-            label: isDestination ? '💳 Liabilities (Pay Credit Card Bill)' : '💳 Liabilities (Credit Cards)',
-            isHeader: true,
-            group: 'liabilities'
-        });
-
-        for (const group of liabilityHierarchy.parentGroups) {
-            options.push({
-                id: `parent-group-${group.account.id || group.account.name}`,
-                label: `── ${group.account.name} ──`,
-                disabled: true,
-                group: 'liabilities'
-            });
-            for (const child of group.children) {
-                const childId = child.id || child.name;
-                const isExcluded = childId === excludeId;
-                options.push({
-                    id: childId,
-                    label: isDestination ? `${child.name} (Credit Card Payment)` : child.name,
-                    depth: 1,
-                    disabled: isExcluded,
-                    sublabel: isExcluded ? '(Source)' : undefined,
-                    group: 'liabilities'
-                });
-            }
-        }
-
-        for (const acc of liabilityHierarchy.standaloneAccounts) {
-            const accId = acc.id || acc.name;
-            const isExcluded = accId === excludeId;
-            options.push({
-                id: accId,
-                label: isDestination ? `${acc.name} (Credit Card Payment)` : acc.name,
-                depth: 0,
-                disabled: isExcluded,
-                sublabel: isExcluded ? '(Source)' : undefined,
-                group: 'liabilities'
-            });
-        }
-
-        return options;
-    }, [assetHierarchy, liabilityHierarchy]);
-
-    const accountOptions = useMemo(() => buildAccountComboboxOptions(), [buildAccountComboboxOptions]);
-    const fromAccountOptions = useMemo(() => buildAccountComboboxOptions(), [buildAccountComboboxOptions]);
-    const toAccountOptions = useMemo(() => buildAccountComboboxOptions(accountId || accountsList.find(a => a.name === account)?.id, true), [buildAccountComboboxOptions, accountId, accountsList, account]);
+    const accountOptions = useMemo(() => buildAccountSelectOptions(accountsList), [accountsList]);
+    const toAccountOptions = useMemo(
+        () => buildAccountSelectOptions(accountsList, {
+            excludeAccountId: accountId || accountsList.find(a => a.name === account)?.id,
+            isTransferDestination: true
+        }),
+        [accountsList, accountId, account]
+    );
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -352,10 +268,10 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                         setAccount(found ? found.name : (opt?.label || ''));
                                         if (fieldErrors.account) setFieldErrors(prev => ({ ...prev, account: '' }));
                                     }}
-                                    options={fromAccountOptions}
+                                    options={accountOptions}
                                     placeholder="Select source account..."
                                     hasError={!!fieldErrors.account}
-                                    canCreate={false}
+                                    hasCreateAction={false}
                                 />
                                 {fieldErrors.account && <span className="field-error-text">{fieldErrors.account}</span>}
                             </div>
@@ -372,7 +288,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                     options={toAccountOptions}
                                     placeholder="Select destination account..."
                                     hasError={!!fieldErrors.toAccount}
-                                    canCreate={false}
+                                    hasCreateAction={false}
                                 />
                                 {fieldErrors.toAccount && <span className="field-error-text">{fieldErrors.toAccount}</span>}
                             </div>
@@ -390,7 +306,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                     options={categoryOptions}
                                     placeholder="Select or type category..."
                                     hasError={!!fieldErrors.category}
-                                    canCreate={true}
+                                    hasCreateAction={true}
                                     onCreate={handleCreateCategory}
                                     createPromptPrefix="Create category"
                                 />
@@ -410,7 +326,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                     options={accountOptions}
                                     placeholder="Select account..."
                                     hasError={!!fieldErrors.account}
-                                    canCreate={false}
+                                    hasCreateAction={false}
                                 />
                                 {fieldErrors.account && <span className="field-error-text">{fieldErrors.account}</span>}
                             </div>

@@ -67,12 +67,3 @@ export function isValidHexColor(color: string): boolean {
     return /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/.test(color);
 }
 
-/**
- * Returns the provided category color if valid, otherwise falls back to DEFAULT_CATEGORY_COLOR.
- */
-export function getCategoryColorOrDefault(color?: string | null): string {
-    if (color && isValidHexColor(color)) {
-        return color;
-    }
-    return DEFAULT_CATEGORY_COLOR;
-}

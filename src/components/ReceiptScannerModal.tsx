@@ -1,26 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { useAuth } from '../context/AuthContext';
-import {
-    addTransaction,
-    updateTransaction,
-    addCategory
-} from '../firebase/db';
-import { useFinancialData } from '../context/FinancialDataContext';
-import { CategoryPicker } from './CategoryPicker';
-import { Combobox, type ComboboxOption } from './Combobox';
-import { buildCategoryTree, flattenCategoryTree, type FlattenedCategoryItem } from '../utils/categoryTree';
-import { api, ApiError } from '../services/api';
-import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
-import { useBillSplitting } from '../hooks/useBillSplitting';
-import { optimizeReceiptImage } from '../utils/imageOptimizer';
-import {
-    checkReceiptStorageQuota,
-    purgeOldestReceiptPhotos,
-    uploadReceiptPhoto,
-    type QuotaStatus
-} from '../firebase/receiptStorage';
-import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
-import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
+
 import {
     X,
     UploadCloud,
@@ -36,6 +15,33 @@ import {
     Crown,
     FolderOpen
 } from 'lucide-react';
+
+import { useAuth } from '../context/AuthContext';
+import { useFinancialData } from '../context/FinancialDataContext';
+import { useBillSplitting } from '../hooks/useBillSplitting';
+
+import {
+    addTransaction,
+    updateTransaction,
+    addCategory
+} from '../firebase/db';
+import {
+    checkReceiptStorageQuota,
+    purgeOldestReceiptPhotos,
+    uploadReceiptPhoto,
+    type QuotaStatus
+} from '../firebase/receiptStorage';
+import { api, ApiError } from '../services/api';
+
+import { buildAccountSelectOptions, getLeafAccounts } from '../utils/accountHierarchy';
+import { buildCategoryTree, flattenCategoryTree, type FlattenedCategoryItem } from '../utils/categoryTree';
+import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
+import { optimizeReceiptImage } from '../utils/imageOptimizer';
+import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
+
+import { CategoryPicker } from './CategoryPicker';
+import { Combobox, type ComboboxOption } from './Combobox';
+
 import './ReceiptScannerModal.css';
 
 export type { ReceiptItem, ReceiptBreakdown };
@@ -138,7 +144,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     }, [isOpen, user]);
 
     const handleCreateCategory = async (newCategoryName: string): Promise<string | void> => {
-        if (!user) return;
+        if (!user) throw new Error('You must be signed in to create a category.');
         try {
             const id = await addCategory({
                 userId: user.uid,
@@ -148,10 +154,11 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
             if (refreshCategories) {
                 await refreshCategories();
             }
-            setSelectedCategoryName(newCategoryName);
             return id;
         } catch (err) {
             console.error('Error creating category permanently:', err);
+            setErrorMessage(`Could not create category "${newCategoryName}". Please try again.`);
+            throw err;
         }
     };
 
@@ -176,86 +183,10 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         }));
     }, [flattenedExpenseCategories, categories]);
 
-    const receiptAccountOptions = useMemo<ComboboxOption[]>(() => {
-        const assetHierarchy = buildAccountHierarchy(accounts.filter(a => a.type !== 'credit'), accounts);
-        const liabilityHierarchy = buildAccountHierarchy(accounts.filter(a => a.type === 'credit'), accounts);
-
-        const options: ComboboxOption[] = [];
-
-        // 1. Liquid Assets
-        options.push({
-            id: 'header-liquid',
-            label: '🏦 Liquid Assets (Banks, Wallets, Cash)',
-            isHeader: true,
-            group: 'liquid'
-        });
-
-        for (const group of assetHierarchy.parentGroups) {
-            options.push({
-                id: `group-${group.account.id || group.account.name}`,
-                label: `── ${group.account.name} ──`,
-                disabled: true,
-                group: 'liquid'
-            });
-            for (const child of group.children) {
-                options.push({
-                    id: child.id || child.name,
-                    label: child.name,
-                    depth: 1,
-                    sublabel: child.type?.toUpperCase(),
-                    group: 'liquid'
-                });
-            }
-        }
-
-        for (const a of assetHierarchy.standaloneAccounts) {
-            options.push({
-                id: a.id || a.name,
-                label: a.name,
-                depth: 0,
-                sublabel: a.type?.toUpperCase(),
-                group: 'liquid'
-            });
-        }
-
-        // 2. Liabilities (Credit cards)
-        options.push({
-            id: 'header-liabilities',
-            label: '💳 Liabilities (Credit Cards)',
-            isHeader: true,
-            group: 'liabilities'
-        });
-
-        for (const group of liabilityHierarchy.parentGroups) {
-            options.push({
-                id: `group-${group.account.id || group.account.name}`,
-                label: `── ${group.account.name} ──`,
-                disabled: true,
-                group: 'liabilities'
-            });
-            for (const child of group.children) {
-                options.push({
-                    id: child.id || child.name,
-                    label: child.name,
-                    depth: 1,
-                    sublabel: 'Credit Card',
-                    group: 'liabilities'
-                });
-            }
-        }
-
-        for (const a of liabilityHierarchy.standaloneAccounts) {
-            options.push({
-                id: a.id || a.name,
-                label: a.name,
-                depth: 0,
-                sublabel: 'Credit Card',
-                group: 'liabilities'
-            });
-        }
-
-        return options;
-    }, [accounts]);
+    const receiptAccountOptions = useMemo(
+        () => buildAccountSelectOptions(accounts, { hasTypeSublabels: true }),
+        [accounts]
+    );
 
     const handleItemCategoryChange = (itemId: string, itemName: string, newCategory: string) => {
         setItemCategory(itemId, newCategory);
@@ -930,7 +861,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                         onChange={(val, opt) => setSelectedCategoryName(opt?.label || val)}
                                         options={receiptCategoryOptions}
                                         placeholder="Select or type category..."
-                                        canCreate={true}
+                                        hasCreateAction={true}
                                         onCreate={handleCreateCategory}
                                         createPromptPrefix="Create category"
                                     />
@@ -942,7 +873,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                         onChange={(val) => setSelectedAccountId(val)}
                                         options={receiptAccountOptions}
                                         placeholder="Select payment account..."
-                                        canCreate={false}
+                                        hasCreateAction={false}
                                     />
                                 </div>
                             </div>

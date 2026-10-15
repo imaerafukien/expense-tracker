@@ -305,7 +305,7 @@
     color: var(--fg-muted, #8b949e);
 }
 
-.form-group input:not(.combobox-input),
+.form-group input,
 .form-group select {
     background: var(--canvas-inset, #010409);
     border: 1px solid var(--border-default, #30363d);
@@ -315,7 +315,7 @@
     font-size: 0.875rem;
 }
 
-.form-group input:not(.combobox-input):focus,
+.form-group input:focus,
 .form-group select:focus {
     border-color: var(--accent-fg, #58a6ff);
     outline: none;

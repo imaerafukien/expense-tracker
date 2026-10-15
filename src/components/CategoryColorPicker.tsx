@@ -6,7 +6,7 @@ export interface CategoryColorPickerProps {
     value: string;
     onChange: (colorHex: string) => void;
     size?: 'sm' | 'md';
-    showLabel?: boolean;
+    hasLabel?: boolean;
     label?: string;
     className?: string;
 }
@@ -28,7 +28,7 @@ export const CategoryColorPicker: React.FC<CategoryColorPickerProps> = ({
     value,
     onChange,
     size = 'md',
-    showLabel = true,
+    hasLabel = true,
     label = 'Color:',
     className = ''
 }) => {
@@ -47,7 +47,7 @@ export const CategoryColorPicker: React.FC<CategoryColorPickerProps> = ({
 
     return (
         <div className={`category-color-picker ${className}`}>
-            {showLabel && (
+            {hasLabel && (
                 <span className="category-color-picker-label">{label}</span>
             )}
 

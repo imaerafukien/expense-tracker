@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, useId } from 'react';
 import { ChevronDown, X, Plus, Check } from 'lucide-react';
 import './Combobox.css';
 
@@ -6,13 +6,11 @@ export interface ComboboxOption {
     id: string;
     label: string;
     sublabel?: string;          // Secondary path, account type, or subtitle
-    group?: string;             // Optional group name (e.g. '🏦 Liquid Assets')
     depth?: number;             // Hierarchical indentation level (0, 1, 2)
     color?: string;             // Optional color swatch dot hex code
     icon?: React.ReactNode;     // Optional custom icon
-    disabled?: boolean;         // If unselectable
+    isDisabled?: boolean;       // If unselectable
     isHeader?: boolean;         // Non-selectable group separator
-    data?: unknown;             // Original entity reference
 }
 
 export interface ComboboxProps {
@@ -20,16 +18,16 @@ export interface ComboboxProps {
     onChange: (value: string, selectedOption?: ComboboxOption) => void;
     options: ComboboxOption[];
     placeholder?: string;
-    disabled?: boolean;
+    isDisabled?: boolean;
     hasError?: boolean;
     className?: string;
     id?: string;
     name?: string;
     autoFocus?: boolean;
-    clearable?: boolean;
+    isClearable?: boolean;
 
     // Creation functionality:
-    canCreate?: boolean;
+    hasCreateAction?: boolean;
     onCreate?: (newLabel: string) => Promise<string | void> | string | void;
     createPromptPrefix?: string;
     emptyMessage?: string;
@@ -42,7 +40,7 @@ export interface ComboboxProps {
  * Designed to provide:
  * 1. Hybrid Type + Select: Users can either click to choose from a dropdown
  *    OR type directly to filter options in real time.
- * 2. Inline Creation: When `canCreate={true}` (e.g. for Categories), typing an
+ * 2. Inline Creation: When `hasCreateAction` (e.g. for Categories), typing an
  *    unrecognized value displays a prominent "+ Create [Name]" action.
  * 3. Accessibility & Keyboard Navigation: Full support for Arrow keys, Enter,
  *    and Escape with ARIA combobox semantics.
@@ -54,14 +52,14 @@ export const Combobox: React.FC<ComboboxProps> = ({
     onChange,
     options,
     placeholder = 'Select an option...',
-    disabled = false,
+    isDisabled = false,
     hasError = false,
     className = '',
     id,
     name,
     autoFocus = false,
-    clearable = false,
-    canCreate = false,
+    isClearable = false,
+    hasCreateAction = false,
     onCreate,
     createPromptPrefix = 'Create',
     emptyMessage = 'No options found.',
@@ -70,11 +68,15 @@ export const Combobox: React.FC<ComboboxProps> = ({
     const [isOpen, setIsOpen] = useState(false);
     const [inputValue, setInputValue] = useState('');
     const [isCreating, setIsCreating] = useState(false);
+    const [createError, setCreateError] = useState<string | null>(null);
     const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
+
+    const baseId = useId();
+    const listboxId = `${baseId}-listbox`;
+    const getItemDomId = useCallback((selectableIndex: number) => `${baseId}-item-${selectableIndex}`, [baseId]);
 
     const containerRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
-    const listRef = useRef<HTMLDivElement>(null);
 
     // Resolve currently selected option by ID or label
     const selectedOption = useMemo(() => {
@@ -102,7 +104,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
         });
     }, [options, inputValue]);
 
-    // Remove group headers if no children in that group match the query
+    // Keep headers only if at least one non-header option exists under that header's hierarchy scope
     const visibleOptions = useMemo(() => {
         const query = inputValue.trim().toLowerCase();
         if (!query) return filteredOptions;
@@ -111,11 +113,24 @@ export const Combobox: React.FC<ComboboxProps> = ({
         for (let i = 0; i < filteredOptions.length; i++) {
             const item = filteredOptions[i];
             if (item.isHeader) {
-                // Check if subsequent items before next header match
-                const hasMatchingChildren = filteredOptions.slice(i + 1).some(
-                    next => !next.isHeader && (next.group === item.group || !next.group)
-                );
-                if (hasMatchingChildren) {
+                const thisDepth = item.depth ?? 0;
+                let hasMatchingOption = false;
+                for (let j = i + 1; j < filteredOptions.length; j++) {
+                    const next = filteredOptions[j];
+                    if (next.isHeader && (next.depth ?? 0) <= thisDepth) {
+                        break;
+                    }
+                    // A shallower option (e.g. a depth-0 standalone account after a
+                    // depth-1 group heading) means we've left this header's scope.
+                    if (!next.isHeader && (next.depth ?? 0) < thisDepth) {
+                        break;
+                    }
+                    if (!next.isHeader) {
+                        hasMatchingOption = true;
+                        break;
+                    }
+                }
+                if (hasMatchingOption) {
                     results.push(item);
                 }
             } else {
@@ -134,8 +149,8 @@ export const Combobox: React.FC<ComboboxProps> = ({
 
     // Determine if the "+ Create" button should be shown
     const showCreateAction = useMemo(() => {
-        return canCreate && inputValue.trim().length > 0 && !exactMatch;
-    }, [canCreate, inputValue, exactMatch]);
+        return hasCreateAction && inputValue.trim().length > 0 && !exactMatch;
+    }, [hasCreateAction, inputValue, exactMatch]);
 
     // Selectable items list for arrow key navigation
     const selectableItems = useMemo(() => {
@@ -144,22 +159,25 @@ export const Combobox: React.FC<ComboboxProps> = ({
             items.push({ type: 'create' });
         }
         for (const opt of visibleOptions) {
-            if (!opt.isHeader && !opt.disabled) {
+            if (!opt.isHeader && !opt.isDisabled) {
                 items.push({ type: 'option', option: opt });
             }
         }
         return items;
     }, [showCreateAction, visibleOptions]);
 
+    const selectableIndexById = useMemo(() => {
+        const map = new Map<string, number>();
+        selectableItems.forEach((item, index) => {
+            if (item.option) map.set(item.option.id, index);
+        });
+        return map;
+    }, [selectableItems]);
+
     // Scroll highlighted item into view automatically
     const scrollHighlightedIntoView = useCallback((index: number) => {
-        if (!listRef.current) return;
-        const items = listRef.current.querySelectorAll<HTMLElement>('.combobox-option, .combobox-create-btn');
-        const target = items[index];
-        if (target) {
-            target.scrollIntoView({ block: 'nearest' });
-        }
-    }, []);
+        document.getElementById(getItemDomId(index))?.scrollIntoView({ block: 'nearest' });
+    }, [getItemDomId]);
 
     // Handle clicks outside the combobox to safely close and revert unselected text
     useEffect(() => {
@@ -168,6 +186,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
         const handleClickOutside = (event: MouseEvent) => {
             if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
                 setIsOpen(false);
+                setCreateError(null);
                 // Revert input text back to currently selected item
                 setInputValue(selectedOption ? selectedOption.label : value || '');
             }
@@ -177,9 +196,16 @@ export const Combobox: React.FC<ComboboxProps> = ({
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, [isOpen, selectedOption, value]);
 
+    // Clear create error whenever dropdown closes
+    useEffect(() => {
+        if (!isOpen) {
+            setCreateError(null);
+        }
+    }, [isOpen]);
+
     // Open dropdown and select all text so user can immediately type
     const handleInputFocus = () => {
-        if (disabled) return;
+        if (isDisabled) return;
         setIsOpen(true);
         setHighlightedIndex(-1);
         setTimeout(() => inputRef.current?.select(), 10);
@@ -190,10 +216,11 @@ export const Combobox: React.FC<ComboboxProps> = ({
         setInputValue(val);
         setIsOpen(true);
         setHighlightedIndex(-1);
+        setCreateError(null);
     };
 
     const handleSelectOption = (opt: ComboboxOption) => {
-        if (opt.disabled || opt.isHeader) return;
+        if (opt.isDisabled || opt.isHeader) return;
         onChange(opt.id, opt);
         setInputValue(opt.label);
         setIsOpen(false);
@@ -201,6 +228,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
     };
 
     const handleCreateNew = async () => {
+        setCreateError(null);
         const trimmed = inputValue.trim();
         if (!trimmed || isCreating) return;
 
@@ -223,14 +251,13 @@ export const Combobox: React.FC<ComboboxProps> = ({
                 const finalId = typeof resultId === 'string' && resultId ? resultId : formattedName;
                 onChange(finalId, { id: finalId, label: formattedName });
                 setInputValue(formattedName);
-            } catch (err) {
-                console.error('Combobox failed to create entry:', err);
-                onChange(formattedName, { id: formattedName, label: formattedName });
-                setInputValue(formattedName);
-            } finally {
-                setIsCreating(false);
                 setIsOpen(false);
                 setHighlightedIndex(-1);
+            } catch (err) {
+                console.error('Combobox failed to create entry:', err);
+                setCreateError(`Couldn't create "${formattedName}". Please try again.`);
+            } finally {
+                setIsCreating(false);
             }
         } else {
             onChange(formattedName, { id: formattedName, label: formattedName });
@@ -241,7 +268,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-        if (disabled) return;
+        if (isDisabled) return;
 
         if (e.key === 'ArrowDown') {
             e.preventDefault();
@@ -276,17 +303,32 @@ export const Combobox: React.FC<ComboboxProps> = ({
                 } else if (target.option) {
                     handleSelectOption(target.option);
                 }
-            } else if (showCreateAction) {
-                handleCreateNew();
-            } else if (selectableItems.length === 1 && selectableItems[0].option) {
-                handleSelectOption(selectableItems[0].option);
+            } else if (exactMatch && !exactMatch.isDisabled) {
+                handleSelectOption(exactMatch);
+            } else {
+                const optionItems = selectableItems.filter(i => i.type === 'option');
+                if (optionItems.length === 1) {
+                    if (optionItems[0].option) {
+                        handleSelectOption(optionItems[0].option);
+                    }
+                } else if (optionItems.length === 0 && showCreateAction) {
+                    handleCreateNew();
+                } else if (optionItems.length > 1) {
+                    const firstOptionIdx = selectableItems.findIndex(i => i.type === 'option');
+                    if (firstOptionIdx !== -1) {
+                        setHighlightedIndex(firstOptionIdx);
+                        scrollHighlightedIntoView(firstOptionIdx);
+                    }
+                }
             }
         } else if (e.key === 'Escape') {
             e.preventDefault();
             setIsOpen(false);
+            setCreateError(null);
             setInputValue(selectedOption ? selectedOption.label : value || '');
         } else if (e.key === 'Tab') {
             setIsOpen(false);
+            setCreateError(null);
         }
     };
 
@@ -300,17 +342,15 @@ export const Combobox: React.FC<ComboboxProps> = ({
 
     const handleToggleChevron = (e: React.MouseEvent) => {
         e.stopPropagation();
-        if (disabled) return;
+        if (isDisabled) return;
         if (isOpen) {
             setIsOpen(false);
+            setCreateError(null);
         } else {
             setIsOpen(true);
             inputRef.current?.focus();
         }
     };
-
-    // Track active item index for rendering is-highlighted class
-    let currentSelectableIdx = showCreateAction ? 1 : 0;
 
     return (
         <div
@@ -319,9 +359,9 @@ export const Combobox: React.FC<ComboboxProps> = ({
             style={{ position: 'relative' }}
         >
             <div
-                className={`combobox-control ${isOpen ? 'is-open' : ''} ${hasError ? 'has-error' : ''} ${disabled ? 'is-disabled' : ''}`}
+                className={`combobox-control ${isOpen ? 'is-open' : ''} ${hasError ? 'has-error' : ''} ${isDisabled ? 'is-disabled' : ''}`}
                 onClick={() => {
-                    if (!disabled) {
+                    if (!isDisabled) {
                         inputRef.current?.focus();
                     }
                 }}
@@ -351,7 +391,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
                     onFocus={handleInputFocus}
                     onKeyDown={handleKeyDown}
                     placeholder={placeholder}
-                    disabled={disabled}
+                    disabled={isDisabled}
                     autoFocus={autoFocus}
                     className="combobox-input"
                     role="combobox"
@@ -359,12 +399,14 @@ export const Combobox: React.FC<ComboboxProps> = ({
                     aria-expanded={isOpen}
                     aria-autocomplete="list"
                     aria-haspopup="listbox"
+                    aria-controls={listboxId}
+                    aria-activedescendant={isOpen && highlightedIndex >= 0 ? getItemDomId(highlightedIndex) : undefined}
                     autoComplete="off"
                 />
 
                 {/* Actions: Clear button and Chevron toggle */}
                 <div className="combobox-actions">
-                    {clearable && inputValue && !disabled && (
+                    {isClearable && inputValue && !isDisabled && (
                         <button
                             type="button"
                             className="combobox-clear-btn"
@@ -379,7 +421,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
                         type="button"
                         className="combobox-chevron-btn"
                         onClick={handleToggleChevron}
-                        disabled={disabled}
+                        disabled={isDisabled}
                         title={isOpen ? 'Close menu' : 'Open menu'}
                         aria-label="Toggle options menu"
                         tabIndex={-1}
@@ -392,7 +434,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
             {/* Dropdown Options List */}
             {isOpen && (
                 <div
-                    ref={listRef}
+                    id={listboxId}
                     className="combobox-dropdown"
                     role="listbox"
                     onClick={(e) => e.stopPropagation()}
@@ -401,6 +443,9 @@ export const Combobox: React.FC<ComboboxProps> = ({
                     {showCreateAction && (
                         <button
                             type="button"
+                            id={getItemDomId(0)}
+                            role="option"
+                            aria-selected={highlightedIndex === 0}
                             className={`combobox-create-btn ${highlightedIndex === 0 ? 'is-highlighted' : ''}`}
                             onClick={handleCreateNew}
                             disabled={isCreating}
@@ -412,30 +457,45 @@ export const Combobox: React.FC<ComboboxProps> = ({
                         </button>
                     )}
 
+                    {createError && (
+                        <div className="combobox-create-error" role="alert">
+                            {createError}
+                        </div>
+                    )}
+
                     {/* Options List */}
                     {visibleOptions.map((opt) => {
                         if (opt.isHeader) {
                             return (
-                                <div key={opt.id} className="combobox-group-header">
+                                <div
+                                    key={opt.id}
+                                    role="presentation"
+                                    className={`combobox-group-header ${(opt.depth ?? 0) > 0 ? 'is-subheader' : ''}`}
+                                    style={{
+                                        paddingLeft: (opt.depth ?? 0) > 0 ? `${10 + (opt.depth ?? 0) * 14}px` : '10px'
+                                    }}
+                                >
                                     {opt.label}
                                 </div>
                             );
                         }
 
                         const isSelected = selectedOption?.id === opt.id || opt.id === value;
-                        const thisIdx = currentSelectableIdx++;
-                        const isHighlighted = highlightedIndex === thisIdx;
+                        const selectableIndex = selectableIndexById.get(opt.id) ?? -1;
+                        const isHighlighted = selectableIndex !== -1 && highlightedIndex === selectableIndex;
 
                         return (
                             <div
                                 key={opt.id}
-                                className={`combobox-option ${isSelected ? 'is-selected' : ''} ${isHighlighted ? 'is-highlighted' : ''} ${opt.disabled ? 'disabled' : ''}`}
+                                id={selectableIndex !== -1 ? getItemDomId(selectableIndex) : undefined}
+                                className={`combobox-option ${isSelected ? 'is-selected' : ''} ${isHighlighted ? 'is-highlighted' : ''} ${opt.isDisabled ? 'disabled' : ''}`}
                                 style={{
                                     paddingLeft: opt.depth && opt.depth > 0 ? `${10 + opt.depth * 14}px` : '10px'
                                 }}
                                 onClick={() => handleSelectOption(opt)}
                                 role="option"
                                 aria-selected={isSelected}
+                                aria-disabled={opt.isDisabled || undefined}
                             >
                                 <div className="combobox-option-content">
                                     {opt.color && (

@@ -1,8 +1,24 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+    Wallet,
+    Tag,
+    Plus,
+    User,
+    Edit2,
+    Trash2,
+    Check,
+    X,
+    Sparkles,
+    RefreshCw,
+    Building2,
+    CornerDownRight,
+    CreditCard,
+    Banknote
+} from 'lucide-react';
+
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
-import Sidebar from '../components/Sidebar';
-import Topbar from '../components/Topbar';
+
 import {
     addAccount,
     updateAccount,
@@ -14,18 +30,56 @@ import {
     type Category
 } from '../firebase/db';
 import { api, type UsageSummary } from '../services/api';
-import { formatCurrency, formatNumber } from '../utils/formatters';
-import { validateRequiredText, validatePositiveAmount } from '../utils/validators';
-import { Wallet, Tag, Plus, User, Edit2, Trash2, Check, X, Sparkles, RefreshCw, Building2, CornerDownRight, CreditCard, Banknote } from 'lucide-react';
+
 import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
 import {
     buildCategoryTree,
     flattenCategoryTree,
-    wouldCreateCycle
+    wouldCreateCycle,
+    type FlattenedCategoryItem
 } from '../utils/categoryTree';
+import { formatCurrency, formatNumber } from '../utils/formatters';
+import { validateRequiredText, validatePositiveAmount } from '../utils/validators';
+
+import Sidebar from '../components/Sidebar';
+import Topbar from '../components/Topbar';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { CategoryColorPicker } from '../components/CategoryColorPicker';
+
 import './SettingsPage.css';
+
+function buildParentCategoryOptions(
+    parents: FlattenedCategoryItem[],
+    noneLabel: string = '── None (Make Top-Level Root) ──'
+): ComboboxOption[] {
+    return [
+        { id: '', label: noneLabel },
+        ...parents.map(p => ({
+            id: p.id,
+            label: p.name,
+            sublabel: p.depth > 0 ? p.fullPath : undefined,
+            depth: p.depth,
+            color: p.category.color
+        }))
+    ];
+}
+
+function buildParentAccountOptions(
+    parents: Account[],
+    noneLabel: string,
+    excludeId?: string
+): ComboboxOption[] {
+    return [
+        { id: '', label: noneLabel },
+        ...parents
+            .filter(p => Boolean(p.id) && p.id !== excludeId)
+            .map(p => ({
+                id: p.id!,
+                label: p.name,
+                sublabel: p.type
+            }))
+    ];
+}
 
 export default function SettingsPage() {
     const { user } = useAuth();
@@ -379,16 +433,7 @@ export default function SettingsPage() {
 
     const newCategoryParentOptions = useMemo<ComboboxOption[]>(() => {
         const list = newCategoryType === 'income' ? flattenedIncomeCategories : flattenedExpenseCategories;
-        return [
-            { id: '', label: '── Standalone / Top-Level Category ──' },
-            ...list.map(p => ({
-                id: p.id,
-                label: p.name,
-                sublabel: p.depth > 0 ? p.fullPath : undefined,
-                depth: p.depth,
-                color: p.category.color
-            }))
-        ];
+        return buildParentCategoryOptions(list, '── Standalone / Top-Level Category ──');
     }, [newCategoryType, flattenedIncomeCategories, flattenedExpenseCategories]);
 
     return (
@@ -657,16 +702,15 @@ export default function SettingsPage() {
                                                                     </div>
                                                                     <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                                                                         <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
-                                                                        <select
-                                                                            value={editParentAccountId}
-                                                                            onChange={(e) => setEditParentAccountId(e.target.value)}
-                                                                            style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
-                                                                        >
-                                                                            <option value="">── None (Make Standalone) ──</option>
-                                                                            {potentialAccountParents.filter(p => p.id !== child.id).map(p => (
-                                                                                <option key={p.id} value={p.id}>{p.name} ({p.type})</option>
-                                                                            ))}
-                                                                        </select>
+                                                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                                                            <Combobox
+                                                                                value={editParentAccountId}
+                                                                                onChange={(val) => setEditParentAccountId(val)}
+                                                                                options={buildParentAccountOptions(potentialAccountParents, 'None (Make Standalone)', child.id)}
+                                                                                placeholder="None (Make Standalone)"
+                                                                                hasCreateAction={false}
+                                                                            />
+                                                                        </div>
                                                                     </div>
                                                                 </div>
                                                             ) : (
@@ -735,16 +779,15 @@ export default function SettingsPage() {
                                                         </div>
                                                         <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                                                             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
-                                                            <select
-                                                                value={editParentAccountId}
-                                                                onChange={(e) => setEditParentAccountId(e.target.value)}
-                                                                style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
-                                                            >
-                                                                <option value="">── None (Standalone) ──</option>
-                                                                {potentialAccountParents.filter(p => p.id !== acc.id).map(p => (
-                                                                    <option key={p.id} value={p.id}>{p.name} ({p.type})</option>
-                                                                ))}
-                                                            </select>
+                                                            <div style={{ flex: 1, minWidth: 0 }}>
+                                                                <Combobox
+                                                                    value={editParentAccountId}
+                                                                    onChange={(val) => setEditParentAccountId(val)}
+                                                                    options={buildParentAccountOptions(potentialAccountParents, 'None (Standalone)', acc.id)}
+                                                                    placeholder="None (Standalone)"
+                                                                    hasCreateAction={false}
+                                                                />
+                                                            </div>
                                                         </div>
                                                     </div>
                                                 ) : (
@@ -910,16 +953,15 @@ export default function SettingsPage() {
                                                                     </div>
                                                                     <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                                                                         <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
-                                                                        <select
-                                                                            value={editParentAccountId}
-                                                                            onChange={(e) => setEditParentAccountId(e.target.value)}
-                                                                            style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
-                                                                        >
-                                                                            <option value="">── None (Make Standalone) ──</option>
-                                                                            {potentialAccountParents.filter(p => p.id !== child.id).map(p => (
-                                                                                <option key={p.id} value={p.id}>{p.name} ({p.type})</option>
-                                                                            ))}
-                                                                        </select>
+                                                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                                                            <Combobox
+                                                                                value={editParentAccountId}
+                                                                                onChange={(val) => setEditParentAccountId(val)}
+                                                                                options={buildParentAccountOptions(potentialAccountParents, 'None (Make Standalone)', child.id)}
+                                                                                placeholder="None (Make Standalone)"
+                                                                                hasCreateAction={false}
+                                                                            />
+                                                                        </div>
                                                                     </div>
                                                                 </div>
                                                             ) : (
@@ -989,16 +1031,15 @@ export default function SettingsPage() {
                                                         </div>
                                                         <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                                                             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
-                                                            <select
-                                                                value={editParentAccountId}
-                                                                onChange={(e) => setEditParentAccountId(e.target.value)}
-                                                                style={{ fontSize: '0.75rem', padding: '0.2rem', flex: 1 }}
-                                                            >
-                                                                <option value="">── None (Standalone) ──</option>
-                                                                {potentialAccountParents.filter(p => p.id !== acc.id).map(p => (
-                                                                    <option key={p.id} value={p.id}>{p.name} ({p.type})</option>
-                                                                ))}
-                                                            </select>
+                                                            <div style={{ flex: 1, minWidth: 0 }}>
+                                                                <Combobox
+                                                                    value={editParentAccountId}
+                                                                    onChange={(val) => setEditParentAccountId(val)}
+                                                                    options={buildParentAccountOptions(potentialAccountParents, 'None (Standalone)', acc.id)}
+                                                                    placeholder="None (Standalone)"
+                                                                    hasCreateAction={false}
+                                                                />
+                                                            </div>
                                                         </div>
                                                     </div>
                                                 ) : (
@@ -1091,7 +1132,7 @@ export default function SettingsPage() {
                                             onChange={(val) => setNewCategoryParentId(val)}
                                             options={newCategoryParentOptions}
                                             placeholder="Standalone / Top-Level Category"
-                                            canCreate={false}
+                                            hasCreateAction={false}
                                         />
                                     </div>
                                     <button type="submit" className="btn-primary" style={{ padding: '0.5rem 1rem', flexShrink: 0, height: '38px' }}>
@@ -1161,18 +1202,9 @@ export default function SettingsPage() {
                                                                         <Combobox
                                                                             value={editCategoryParentId}
                                                                             onChange={(val) => setEditCategoryParentId(val)}
-                                                                            options={[
-                                                                                { id: '', label: '── None (Make Top-Level Root) ──' },
-                                                                                ...validParents.map(p => ({
-                                                                                    id: p.id,
-                                                                                    label: p.name,
-                                                                                    sublabel: p.depth > 0 ? p.fullPath : undefined,
-                                                                                    depth: p.depth,
-                                                                                    color: p.category.color
-                                                                                }))
-                                                                            ]}
+                                                                            options={buildParentCategoryOptions(validParents)}
                                                                             placeholder="None (Make Top-Level Root)"
-                                                                            canCreate={false}
+                                                                            hasCreateAction={false}
                                                                         />
                                                                     </div>
                                                                 </div>
@@ -1292,18 +1324,9 @@ export default function SettingsPage() {
                                                                         <Combobox
                                                                             value={editCategoryParentId}
                                                                             onChange={(val) => setEditCategoryParentId(val)}
-                                                                            options={[
-                                                                                { id: '', label: '── None (Make Top-Level Root) ──' },
-                                                                                ...validParents.map(p => ({
-                                                                                    id: p.id,
-                                                                                    label: p.name,
-                                                                                    sublabel: p.depth > 0 ? p.fullPath : undefined,
-                                                                                    depth: p.depth,
-                                                                                    color: p.category.color
-                                                                                }))
-                                                                            ]}
+                                                                            options={buildParentCategoryOptions(validParents)}
                                                                             placeholder="None (Make Top-Level Root)"
-                                                                            canCreate={false}
+                                                                            hasCreateAction={false}
                                                                         />
                                                                     </div>
                                                                 </div>
