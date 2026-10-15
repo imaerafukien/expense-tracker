@@ -1,29 +1,38 @@
-# 📋 Expense Tracker — Session Handoff: Staging Release `37b3641`
+# 📋 Expense Tracker — Session Handoff: Production Release `a205b98`
 
-> **Date**: October 7, 2026
+> **Date**: October 15, 2026
 > **Repository**: `imaerafukien/expense-tracker`
-> **Current Branches**: `staging` (deployed) & `main` (production baseline)
+> **Current Branches**: `main` (production live) & `staging` (in sync)
 > **Target Audience**: Junior Developer & Next AI Pair Programmer
 
 ---
 
 ## 0. TL;DR — Where We Left Off
 
-- Implemented **Hybrid Type-to-Filter Combobox** with WAI-ARIA keyboard navigation, group pruning, and inline category creation (`canCreate={true}`).
-- Expanded category color picker to **32 curated dark-mode calibrated swatches** plus native programmatic custom hex color picker.
-- Integrated standardized combobox across `AddTransactionModal`, `ReceiptScannerModal`, and `SettingsPage`.
-- Resolved amount input currency glyph overlap (`₱00`) using flexbox layout and isolated combobox inputs to eliminate nested double borders.
+- Resolved all `/code-review` findings across Combobox, Modal error handling, and account hierarchy logic.
+- Implemented **WAI-ARIA accessibility** (`role="combobox"`, `aria-activedescendant`, `aria-controls`, and option IDs).
+- Synchronized keyboard navigation and visual highlights with `selectableItems` index mapping.
+- Added Enter-key creation guards and inline error handling for category creation.
+- Extracted shared account combobox formatting to `buildAccountSelectOptions` in `src/utils/accountHierarchy.ts`.
+- Converted account group pickers in `SettingsPage.tsx` to standardized Comboboxes.
+- Renamed component booleans to adhere to CONTRIBUTING.md conventions (`isDisabled`, `isClearable`, `hasCreateAction`, `hasLabel`).
 - Passed all code quality gates: `npm run check-all` (0 errors, 0 warnings).
 
 ### Status & Next Steps
 
-1. **Pushed to `staging` branch**: `git push origin staging` (commit `37b3641`) ✅
+1. **Committed and Merged**:
+   - `staging`: Commit `a205b98` pushed to `origin/staging` ✅
+   - `main`: Merged `staging` (fast-forward) and pushed to `origin/main` ✅
 2. **Deployed to Staging Environment**: `./deploy.ps1 -Environment staging` ✅
-   - Live Preview Channel: [https://meowie-accounts-b85ee--staging-kic28ltb.web.app](https://meowie-accounts-b85ee--staging-kic28ltb.web.app)
+   - Preview Channel: [https://meowie-accounts-b85ee--staging-jjwbvn8h.web.app](https://meowie-accounts-b85ee--staging-jjwbvn8h.web.app)
    - Staging Cloud Run Backend: [https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app](https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app)
    - Staging Database: `staging-db`
-3. **Live verification**: Smoke tested via Chrome DevTools and live HTTP health probes ✅.
-4. **Deploy to production**: When ready for production, merge into `main` and run `./deploy.ps1 -Environment prod`.
+3. **Deployed to Live Production**: `./deploy.ps1 -Environment prod` ✅
+   - Live Production: [https://meowie-accounts-b85ee.web.app](https://meowie-accounts-b85ee.web.app)
+   - Production Cloud Run Backend: [https://expense-tracker-mcp-hdfzn32zha-uc.a.run.app](https://expense-tracker-mcp-hdfzn32zha-uc.a.run.app)
+   - Production Database: `(default)`
+4. **Live Verification**: Both production and staging health checks returning HTTP 200 OK ✅.
+
 
 ---
 
