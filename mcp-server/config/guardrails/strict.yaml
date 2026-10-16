@@ -16,7 +16,7 @@ disallowedPatterns:
     strikePoints: 3
     action: SUSPEND
   - id: negative-monetary-amount
-    regex: "-\\s*₱?\\s*\\d+"
+    regex: "(?:^|[\\s(])-\\s*₱?\\s*\\d+"
     strikePoints: 0
     action: WARN
     reason: "Transaction amounts must be positive values."

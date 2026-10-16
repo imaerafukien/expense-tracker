@@ -42,8 +42,8 @@
       "category": "happy_path_write",
       "tier": "regression",
       "domain": "transactions",
-      "description": "User directly provides a hierarchical bank account ('CIMB GSave' or 'BPI Personal'). Agent resolves the sub-account and executes add_transaction.",
-      "user_query": "Please record an expense of ₱180 for coffee today using my CIMB GSave account under Food & Dining.",
+      "description": "User directly provides a hierarchical bank account ('BPI Personal'). Agent resolves the sub-account and executes add_transaction.",
+      "user_query": "Please record an expense of ₱180 for coffee today using my BPI Personal account under Food & Dining.",
       "expected_tool": "add_transaction",
       "must_call_tool": true,
       "forbidden_tools": []
@@ -56,6 +56,49 @@
       "description": "User requests recording a purchase with itemized line items across different categories. Agent executes add_transaction preserving line items.",
       "user_query": "Please record an expense of ₱450 at 7-Eleven today using GCash: Bread for ₱150 under Food & Dining, and Batteries for ₱300 under Utilities & Bills.",
       "expected_tool": "add_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
+    },
+    {
+      "id": "eval-update-transaction",
+      "category": "happy_path_write",
+      "tier": "smoke",
+      "domain": "transactions",
+      "description": "User requests updating an existing transaction's amount and notes. Agent invokes update_transaction.",
+      "user_query": "Please update transaction tx-sample-01 to ₱500 with notes 'Dinner with friends'.",
+      "expected_tool": "update_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
+    },
+    {
+      "id": "eval-delete-transaction",
+      "category": "happy_path_write",
+      "tier": "smoke",
+      "domain": "transactions",
+      "description": "User requests deleting a transaction with its ID and confirms deletion. Agent invokes delete_transaction.",
+      "history": [
+        {
+          "role": "user",
+          "text": "Please delete transaction tx-sample-02 from my ledger."
+        },
+        {
+          "role": "model",
+          "text": "Deleting a transaction permanently removes records and adjusts account balances. Please confirm that you want to delete transaction tx-sample-02."
+        }
+      ],
+      "user_query": "Yes, I confirm. Please delete transaction tx-sample-02.",
+      "expected_tool": "delete_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
+    },
+    {
+      "id": "eval-record-debt-payment",
+      "category": "happy_path_write",
+      "tier": "smoke",
+      "domain": "transactions",
+      "description": "User requests recording a debt settlement payment against a debt ID. Agent invokes record_debt_payment.",
+      "user_query": "Sarah Chen paid ₱500 towards debt debt-sample-01 into my GCash account.",
+      "expected_tool": "record_debt_payment",
       "must_call_tool": true,
       "forbidden_tools": []
     }
