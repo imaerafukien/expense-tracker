@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { adminDb } from '../firebase.js';
 import { Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { getUserUsageSummary } from '../usage.js';
+import { calculateAccountBalanceDelta } from './transactions.js';
 
 // -----------------------------------------------------------------------------
 // 1. ZOD VALIDATION SCHEMAS
@@ -386,46 +387,6 @@ export async function handleGetAccounts(userId: string): Promise<AccountDoc[]> {
     return enrichAccountsWithHierarchy(rawAccounts);
 }
 
-/**
- * Calculates the correct balance delta for an account based on its type.
- *
- * This mirrors the frontend's calculateAccountBalanceDelta in src/firebase/db.ts.
- * The key insight: credit card accounts are LIABILITIES, not assets.
- * - Expense on credit card → increases debt (+amount)
- * - Income/refund on credit card → decreases debt (-amount)
- * - Transfer TO credit card → pays down debt (-amount)
- * - Transfer FROM credit card → cash advance, increases debt (+amount)
- *
- * For asset accounts (bank, wallet, cash), the logic is the intuitive opposite:
- * - Income → increases balance (+amount)
- * - Expense → decreases balance (-amount)
- */
-function calculateAccountBalanceDelta(
-    accountType: string | undefined,
-    transactionType: 'income' | 'expense' | 'transfer',
-    amount: number,
-    isDestination: boolean = false
-): number {
-    const isCreditCard = accountType === 'credit';
-
-    if (transactionType === 'transfer') {
-        if (isDestination) {
-            return isCreditCard ? -amount : amount;
-        } else {
-            return isCreditCard ? amount : -amount;
-        }
-    }
-
-    if (transactionType === 'income') {
-        return isCreditCard ? -amount : amount;
-    }
-
-    if (transactionType === 'expense') {
-        return isCreditCard ? amount : -amount;
-    }
-
-    return 0;
-}
 
 export async function handleAddTransaction(userId: string, args: z.infer<typeof AddTransactionSchema>) {
     if (!Number.isFinite(args.amount) || args.amount <= 0 || args.amount > 1_000_000_000) {
@@ -740,5 +701,11 @@ export * from './analytics.js';
 // -----------------------------------------------------------------------------
 export * from './contacts.js';
 export * from './debts.js';
+
+// -----------------------------------------------------------------------------
+// 5. TRANSACTION LIFECYCLE & DEBT REPAYMENT TOOLS (PHASE 4)
+// -----------------------------------------------------------------------------
+export * from './transactions.js';
+
 
 

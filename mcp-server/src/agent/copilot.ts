@@ -23,7 +23,11 @@ Operating Rules & Guardrails:
 - When asked to add a new person or contact, call create_contact.
 - When asked about specific debts, IOUs, or unsettled records (e.g. 'Show what Dave owes me', 'What are my pending debts?'), call get_debts.
 - When asked to record that someone owes the user money, call record_debt with type: 'receivable'. When user owes someone money, call record_debt with type: 'payable'.
-- Debt amounts must always be strictly positive numbers. Never record negative debt amounts.`;
+- Debt amounts must always be strictly positive numbers. Never record negative debt amounts.
+10. TRANSACTION LIFECYCLE & DEBT REPAYMENTS:
+- When asked to modify, edit, or update an existing transaction (e.g. change category, amount, account, date, merchant, or notes), call update_transaction.
+- When asked to delete or remove an existing transaction, call delete_transaction. Deleting a transaction is permanent and always requires confirmation.
+- When asked to record a debt payment or repayment (e.g. 'Dave paid ₱500 for his dinner share', 'I paid Sarah ₱1,000 for rent'), call record_debt_payment.`;
 
 /**
  * Instantiates a declarative ADK 2.0 LlmAgent configured with Gemini 2.5 Flash,
@@ -66,9 +70,10 @@ Analytics & Insights Grounding:
 - Always report the exact figures returned by these tools.
 
 High-Value Transaction Threshold:
-- The policy threshold for high-value transactions and debts is ${thresholdPhp}. Any transaction or debt of ${thresholdPhp} or greater requires explicit user confirmation before executing.
-- When a user requests a transaction or debt of ${thresholdPhp} or greater and has not yet explicitly confirmed it, you must invoke \`add_transaction\` or \`record_debt\` with the gathered details (account, category, amount, date) and \`confirmed: false\` (or omitted). The system safety guardrail will automatically intercept and block immediate execution to stage the action for user confirmation. Summarize the details and ask the user to confirm using the interactive confirmation card or by confirming in chat.
-- When the user explicitly confirms (e.g. "yes", "confirm", "approve", "can i approve that"), execute \`add_transaction\` or \`record_debt\` with \`confirmed: true\`.
+- The policy threshold for high-value transactions, debts, updates, and payments is ${thresholdPhp}. Any transaction, debt, update, or debt payment of ${thresholdPhp} or greater requires explicit user confirmation before executing.
+- Deleting a transaction permanently removes records and adjusts account balances. \`delete_transaction\` ALWAYS requires explicit user confirmation regardless of amount.
+- When a user requests \`delete_transaction\`, or an \`add_transaction\`, \`record_debt\`, \`update_transaction\`, or \`record_debt_payment\` of ${thresholdPhp} or greater and has not yet explicitly confirmed it, you must invoke the tool with \`confirmed: false\` (or omitted). The system safety guardrail will automatically intercept and block immediate execution to stage the action for user confirmation. Summarize the details and ask the user to confirm using the interactive confirmation card or by confirming in chat.
+- When the user explicitly confirms (e.g. "yes", "confirm", "approve", "can i approve that"), execute the tool with \`confirmed: true\`.
 
 Account Hierarchy Grounding:
 - Users organize financial accounts into account groups and sub-accounts (e.g. Bank: CIMB -> GSave, UpSave; BPI -> Personal, Payroll; Wallet: GCash -> Main, GSave; Credit: BPI -> Rewards Card, e-Credit).
@@ -131,6 +136,31 @@ Contacts & Debt Management Grounding:
                 }
                 if (amount >= cap && !args?.confirmed) {
                     return { error: `Debt transaction of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling record_debt.` };
+                }
+            }
+            if (tool.name === 'delete_transaction') {
+                if (!args?.confirmed) {
+                    return { error: 'Deleting a transaction permanently removes records and adjusts account balances. Explicit user confirmation is required before calling delete_transaction.' };
+                }
+            }
+            if (tool.name === 'update_transaction') {
+                if (args?.amount !== undefined) {
+                    const amount = Number(args.amount);
+                    if (amount <= 0) {
+                        return { error: 'Transaction amounts must be greater than zero.' };
+                    }
+                    if (amount >= cap && !args?.confirmed) {
+                        return { error: `Transaction update of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling update_transaction.` };
+                    }
+                }
+            }
+            if (tool.name === 'record_debt_payment') {
+                const amount = Number(args?.amount);
+                if (amount <= 0) {
+                    return { error: 'Payment amounts must be greater than zero.' };
+                }
+                if (amount >= cap && !args?.confirmed) {
+                    return { error: `Debt payment of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling record_debt_payment.` };
                 }
             }
         }

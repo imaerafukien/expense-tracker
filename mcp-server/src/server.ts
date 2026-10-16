@@ -25,6 +25,9 @@ import {
     CreateContactSchema,
     GetDebtsSchema,
     RecordDebtSchema,
+    UpdateTransactionSchema,
+    DeleteTransactionSchema,
+    RecordDebtPaymentSchema,
     handleGetCategories,
     handleCreateCategory,
     handleGetAccounts,
@@ -37,7 +40,10 @@ import {
     handleGetContacts,
     handleCreateContact,
     handleGetDebts,
-    handleRecordDebt
+    handleRecordDebt,
+    handleUpdateTransaction,
+    handleDeleteTransaction,
+    handleRecordDebtPayment
 } from './tools/index.js';
 import { getUserUsageSummary } from './usage.js';
 import { parseReceiptWithGemini } from './services/gemini.js';
@@ -328,6 +334,55 @@ function createMcpServerForUser(userId: string) {
                         },
                         required: ['type', 'amount']
                     }
+                },
+                {
+                    name: 'update_transaction',
+                    description: 'Update an existing transaction (amount, category, account, date, merchant, notes) and adjust affected account balances atomically.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            transactionId: { type: 'string', description: 'The unique ID of the transaction to update.' },
+                            amount: { type: 'number', description: 'Updated transaction amount in PHP (must be strictly greater than 0).' },
+                            type: { type: 'string', enum: ['income', 'expense', 'transfer'], description: 'Updated transaction type.' },
+                            accountId: { type: 'string', description: 'Updated source account ID or name.' },
+                            toAccountId: { type: 'string', description: 'Updated destination account ID or name (for transfers).' },
+                            categoryId: { type: 'string', description: 'Updated category ID.' },
+                            category: { type: 'string', description: 'Updated category name.' },
+                            merchant: { type: 'string', description: 'Updated merchant or store name.' },
+                            date: { type: 'string', description: 'Updated ISO date (YYYY-MM-DD).' },
+                            notes: { type: 'string', description: 'Updated notes or description.' },
+                            confirmed: { type: 'boolean', description: 'Set to true if user has confirmed a high-value update.' }
+                        },
+                        required: ['transactionId']
+                    }
+                },
+                {
+                    name: 'delete_transaction',
+                    description: 'Permanently delete an existing transaction and reverse its effect on account balances atomically.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            transactionId: { type: 'string', description: 'The unique ID of the transaction to delete.' },
+                            confirmed: { type: 'boolean', description: 'Set to true if user has explicitly confirmed deletion.' }
+                        },
+                        required: ['transactionId']
+                    }
+                },
+                {
+                    name: 'record_debt_payment',
+                    description: 'Record a payment or settlement towards an existing debt record. Atomically updates remaining debt balance, contact balance, and account balance.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            debtId: { type: 'string', description: 'The unique ID of the debt record being paid.' },
+                            amount: { type: 'number', description: 'Payment amount in PHP (must be strictly greater than 0).' },
+                            accountId: { type: 'string', description: 'Account used to pay or receive payment.' },
+                            paymentDate: { type: 'string', description: 'Payment date in ISO format (YYYY-MM-DD).' },
+                            notes: { type: 'string', description: 'Optional notes for this repayment.' },
+                            confirmed: { type: 'boolean', description: 'Set to true if user has confirmed a high-value payment.' }
+                        },
+                        required: ['debtId', 'amount', 'accountId']
+                    }
                 }
             ]
         };
@@ -430,6 +485,27 @@ function createMcpServerForUser(userId: string) {
                         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
                     };
                 }
+                case 'update_transaction': {
+                    const parsed = UpdateTransactionSchema.parse(args);
+                    const result = await handleUpdateTransaction(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'delete_transaction': {
+                    const parsed = DeleteTransactionSchema.parse(args);
+                    const result = await handleDeleteTransaction(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'record_debt_payment': {
+                    const parsed = RecordDebtPaymentSchema.parse(args);
+                    const result = await handleRecordDebtPayment(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
                 default:
                     throw new Error(`Unknown tool name: ${name}`);
             }
@@ -491,57 +567,106 @@ app.post('/messages', authenticateToken, async (req: AuthenticatedRequest, res: 
 // -----------------------------------------------------------------------------
 // 4. DIRECT HTTP TOOL EXECUTION ENDPOINT (Alternative REST / JSON-RPC calling)
 // -----------------------------------------------------------------------------
-app.post(['/tools/:toolName', '/api/tools/:toolName'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+app.post(['/tools/:toolName', '/api/tools/:toolName', '/api/tools/execute'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
-    const { toolName } = req.params;
+    const toolName = req.params.toolName || req.body?.toolName || req.body?.name;
+    const bodyArgs = req.params.toolName ? (req.body || {}) : (req.body?.arguments || req.body?.args || req.body || {});
 
     try {
         switch (toolName) {
             case 'get_categories': {
-                const parsed = GetCategoriesSchema.parse(req.body || {});
+                const parsed = GetCategoriesSchema.parse(bodyArgs || {});
                 const result = await handleGetCategories(userId, parsed);
                 res.json({ success: true, result });
                 break;
             }
+            case 'create_category': {
+                const parsed = CreateCategorySchema.parse(bodyArgs || {});
+                const result = await handleCreateCategory(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
             case 'get_accounts': {
-                GetAccountsSchema.parse(req.body || {});
+                GetAccountsSchema.parse(bodyArgs || {});
                 const result = await handleGetAccounts(userId);
                 res.json({ success: true, result });
                 break;
             }
             case 'add_transaction': {
-                const parsed = AddTransactionSchema.parse(req.body);
+                const parsed = AddTransactionSchema.parse(bodyArgs);
                 const result = await handleAddTransaction(userId, parsed);
                 res.json({ success: true, result });
                 break;
             }
+            case 'update_transaction': {
+                const parsed = UpdateTransactionSchema.parse(bodyArgs);
+                const result = await handleUpdateTransaction(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'delete_transaction': {
+                const parsed = DeleteTransactionSchema.parse(bodyArgs);
+                const result = await handleDeleteTransaction(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'record_debt_payment': {
+                const parsed = RecordDebtPaymentSchema.parse(bodyArgs);
+                const result = await handleRecordDebtPayment(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
             case 'get_usage': {
-                GetUsageSchema.parse(req.body || {});
+                GetUsageSchema.parse(bodyArgs || {});
                 const result = await handleGetUsage(userId);
                 res.json({ success: true, result });
                 break;
             }
             case 'get_spending_summary': {
-                const parsed = GetSpendingSummarySchema.parse(req.body || {});
+                const parsed = GetSpendingSummarySchema.parse(bodyArgs || {});
                 const result = await handleGetSpendingSummary(userId, parsed);
                 res.json({ success: true, result });
                 break;
             }
             case 'compare_spending_periods': {
-                const parsed = CompareSpendingPeriodsSchema.parse(req.body || {});
+                const parsed = CompareSpendingPeriodsSchema.parse(bodyArgs || {});
                 const result = await handleCompareSpendingPeriods(userId, parsed);
                 res.json({ success: true, result });
                 break;
             }
             case 'get_balance_sheet_summary': {
-                const parsed = GetBalanceSheetSummarySchema.parse(req.body || {});
+                const parsed = GetBalanceSheetSummarySchema.parse(bodyArgs || {});
                 const result = await handleGetBalanceSheetSummary(userId, parsed);
                 res.json({ success: true, result });
                 break;
             }
             case 'get_debt_summary': {
-                const parsed = GetDebtSummarySchema.parse(req.body || {});
+                const parsed = GetDebtSummarySchema.parse(bodyArgs || {});
                 const result = await handleGetDebtSummary(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'get_contacts': {
+                const parsed = GetContactsSchema.parse(bodyArgs || {});
+                const result = await handleGetContacts(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'create_contact': {
+                const parsed = CreateContactSchema.parse(bodyArgs);
+                const result = await handleCreateContact(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'get_debts': {
+                const parsed = GetDebtsSchema.parse(bodyArgs || {});
+                const result = await handleGetDebts(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'record_debt': {
+                const parsed = RecordDebtSchema.parse(bodyArgs);
+                const result = await handleRecordDebt(userId, parsed);
                 res.json({ success: true, result });
                 break;
             }

@@ -4,14 +4,23 @@ import { adminDb } from '../firebase.js';
 import {
     handleAddTransaction,
     handleRecordDebt,
+    handleUpdateTransaction,
+    handleDeleteTransaction,
+    handleRecordDebtPayment,
     AddTransactionSchema,
-    RecordDebtSchema
+    RecordDebtSchema,
+    UpdateTransactionSchema,
+    DeleteTransactionSchema,
+    RecordDebtPaymentSchema
 } from '../tools/index.js';
 
 type AddTransactionInput = z.infer<typeof AddTransactionSchema>;
 type RecordDebtInput = z.infer<typeof RecordDebtSchema>;
+type UpdateTransactionInput = z.infer<typeof UpdateTransactionSchema>;
+type DeleteTransactionInput = z.infer<typeof DeleteTransactionSchema>;
+type RecordDebtPaymentInput = z.infer<typeof RecordDebtPaymentSchema>;
 
-export type StagedActionType = 'add_transaction' | 'record_debt' | string;
+export type StagedActionType = 'add_transaction' | 'record_debt' | 'update_transaction' | 'delete_transaction' | 'record_debt_payment' | string;
 export type StagedActionStatus = 'pending' | 'confirmed' | 'cancelled' | 'expired';
 
 export interface StagedAction {
@@ -38,18 +47,30 @@ export function setFirestoreDbForTesting(customDb: any): void {
 // Handlers for execution (injectable for unit testing)
 let addTransactionExecutor = handleAddTransaction;
 let recordDebtExecutor = handleRecordDebt;
+let updateTransactionExecutor = handleUpdateTransaction;
+let deleteTransactionExecutor = handleDeleteTransaction;
+let recordDebtPaymentExecutor = handleRecordDebtPayment;
 
 export function setExecutorsForTesting(executors: {
     addTransaction?: typeof handleAddTransaction;
     recordDebt?: typeof handleRecordDebt;
+    updateTransaction?: typeof handleUpdateTransaction;
+    deleteTransaction?: typeof handleDeleteTransaction;
+    recordDebtPayment?: typeof handleRecordDebtPayment;
 }): void {
     if (executors.addTransaction) addTransactionExecutor = executors.addTransaction;
     if (executors.recordDebt) recordDebtExecutor = executors.recordDebt;
+    if (executors.updateTransaction) updateTransactionExecutor = executors.updateTransaction;
+    if (executors.deleteTransaction) deleteTransactionExecutor = executors.deleteTransaction;
+    if (executors.recordDebtPayment) recordDebtPaymentExecutor = executors.recordDebtPayment;
 }
 
 export function resetExecutorsForTesting(): void {
     addTransactionExecutor = handleAddTransaction;
     recordDebtExecutor = handleRecordDebt;
+    updateTransactionExecutor = handleUpdateTransaction;
+    deleteTransactionExecutor = handleDeleteTransaction;
+    recordDebtPaymentExecutor = handleRecordDebtPayment;
 }
 
 export function resetFirestoreDbForTesting(): void {
@@ -90,6 +111,15 @@ export function formatDefaultDescription(actionType: string, payload: Record<str
         const amount = Number(payload.amount || 0).toLocaleString();
         const target = (payload.contactName as string) || 'contact';
         return `Record ${type} debt of ₱${amount} for ${target}`;
+    }
+    if (actionType === 'update_transaction') {
+        return `Update transaction ${payload.transactionId} (${payload.category || payload.amount || 'details'})`;
+    }
+    if (actionType === 'delete_transaction') {
+        return `Delete transaction ${payload.transactionId} and restore balance`;
+    }
+    if (actionType === 'record_debt_payment') {
+        return `Record payment of ₱${payload.amount} for debt ${payload.debtId}`;
     }
     return `Action: ${actionType}`;
 }
@@ -202,6 +232,24 @@ export async function confirmStagedAction(
                 confirmed: true
             };
             executionResult = await recordDebtExecutor(userId, input);
+        } else if (action.actionType === 'update_transaction') {
+            const input: UpdateTransactionInput = {
+                ...(action.payload as unknown as UpdateTransactionInput),
+                confirmed: true
+            };
+            executionResult = await updateTransactionExecutor(userId, input);
+        } else if (action.actionType === 'delete_transaction') {
+            const input: DeleteTransactionInput = {
+                ...(action.payload as unknown as DeleteTransactionInput),
+                confirmed: true
+            };
+            executionResult = await deleteTransactionExecutor(userId, input);
+        } else if (action.actionType === 'record_debt_payment') {
+            const input: RecordDebtPaymentInput = {
+                ...(action.payload as unknown as RecordDebtPaymentInput),
+                confirmed: true
+            };
+            executionResult = await recordDebtPaymentExecutor(userId, input);
         } else {
             return { success: false, error: `Unsupported staged action type '${action.actionType}'.` };
         }
@@ -302,21 +350,35 @@ export async function resolvePendingStagedActionsForTool(
 
     const resolvedIds: string[] = [];
     const targetAmount = args?.amount ? Number(args.amount) : undefined;
+    const targetTxId = args?.transactionId ? String(args.transactionId) : undefined;
+    const targetDebtId = args?.debtId ? String(args.debtId) : undefined;
     const nowTs = Timestamp.now();
     const batch = firestoreDb.batch();
 
     for (const doc of snap.docs) {
         const data = doc.data() as StagedAction;
         const stagedAmount = data.payload?.amount ? Number(data.payload.amount) : undefined;
+        const stagedTxId = data.payload?.transactionId ? String(data.payload.transactionId) : undefined;
+        const stagedDebtId = data.payload?.debtId ? String(data.payload.debtId) : undefined;
+
+        if (targetTxId && stagedTxId && targetTxId !== stagedTxId) {
+            continue;
+        }
+
+        if (targetDebtId && stagedDebtId && targetDebtId !== stagedDebtId) {
+            continue;
+        }
 
         // If targetAmount is specified, match within 0.01 centavos; otherwise match any pending of that actionType
-        if (targetAmount === undefined || stagedAmount === undefined || Math.abs(stagedAmount - targetAmount) < 0.01) {
-            batch.update(doc.ref, {
-                status: 'confirmed',
-                updatedAt: nowTs
-            });
-            resolvedIds.push(doc.id);
+        if (targetAmount !== undefined && stagedAmount !== undefined && Math.abs(stagedAmount - targetAmount) >= 0.01) {
+            continue;
         }
+
+        batch.update(doc.ref, {
+            status: 'confirmed',
+            updatedAt: nowTs
+        });
+        resolvedIds.push(doc.id);
     }
 
     if (resolvedIds.length > 0) {

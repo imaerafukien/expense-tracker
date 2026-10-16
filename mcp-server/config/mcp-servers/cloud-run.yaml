@@ -18,5 +18,8 @@ tools:
     - create_contact
     - get_debts
     - record_debt
+    - update_transaction
+    - delete_transaction
+    - record_debt_payment
   disabled: []
 

@@ -65,27 +65,53 @@ class FinancialPolicyEngine implements BasePolicyEngine {
     async evaluate(context: ToolCallPolicyContext): Promise<PolicyCheckResult> {
         const { tool, toolArgs } = context;
         const config = this.getConfig();
+        const cap = config.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
 
-        if (tool.name === 'add_transaction' || tool.name === 'record_debt') {
-            const amount = Number(toolArgs.amount);
+        // Policy: Deleting a transaction permanently removes records and adjusts account balances.
+        // delete_transaction ALWAYS requires explicit user confirmation.
+        if (tool.name === 'delete_transaction') {
+            if (toolArgs.confirmed === true) {
+                return { outcome: PolicyOutcome.ALLOW };
+            }
+            return {
+                outcome: PolicyOutcome.DENY,
+                reason: 'Deleting a transaction permanently removes records and adjusts account balances. Confirmation required before calling delete_transaction.'
+            };
+        }
+
+        if (
+            tool.name === 'add_transaction' ||
+            tool.name === 'record_debt' ||
+            tool.name === 'update_transaction' ||
+            tool.name === 'record_debt_payment'
+        ) {
+            const hasAmount = toolArgs.amount !== undefined;
+            const amount = hasAmount ? Number(toolArgs.amount) : undefined;
 
             // Policy: Enforce strictly positive amounts
-            if (config.policy.enforcePositiveAmounts && (!amount || amount <= 0)) {
+            if (config.policy.enforcePositiveAmounts && amount !== undefined && (!amount || amount <= 0)) {
+                const label = tool.name === 'record_debt' ? 'Debt'
+                    : tool.name === 'record_debt_payment' ? 'Debt payment'
+                    : tool.name === 'update_transaction' ? 'Transaction update'
+                    : 'Transaction';
                 return {
                     outcome: PolicyOutcome.DENY,
-                    reason: `${tool.name === 'record_debt' ? 'Debt' : 'Transaction'} amount must be strictly greater than zero.`
+                    reason: `${label} amount must be strictly greater than zero.`
                 };
             }
 
-            // Policy: Require confirmation for high-value transactions/debts
-            const cap = config.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
-            if (amount >= cap) {
+            // Policy: Require confirmation for high-value transactions/debts/updates/payments
+            if (amount !== undefined && amount >= cap) {
                 if (toolArgs.confirmed === true) {
                     return { outcome: PolicyOutcome.ALLOW };
                 }
+                const label = tool.name === 'record_debt' ? 'Debt'
+                    : tool.name === 'record_debt_payment' ? 'Debt payment'
+                    : tool.name === 'update_transaction' ? 'Transaction update'
+                    : 'Transaction';
                 return {
                     outcome: PolicyOutcome.DENY,
-                    reason: `${tool.name === 'record_debt' ? 'Debt' : 'Transaction'} of ₱${amount.toLocaleString()} exceeds unconfirmed threshold of ₱${cap.toLocaleString()}. Confirmation required before calling ${tool.name}.`
+                    reason: `${label} of ₱${amount.toLocaleString()} exceeds unconfirmed threshold of ₱${cap.toLocaleString()}. Confirmation required before calling ${tool.name}.`
                 };
             }
         }
@@ -256,7 +282,14 @@ export class ExpenseTrackerAgentApp {
                                     errStr.includes('exceeds unconfirmed threshold') ||
                                     errStr.includes('Confirmation required before calling');
 
-                                if ((fr.name === 'add_transaction' || fr.name === 'record_debt') && isSafetyPolicyBlock) {
+                                const isLifecycleTool =
+                                    fr.name === 'add_transaction' ||
+                                    fr.name === 'record_debt' ||
+                                    fr.name === 'update_transaction' ||
+                                    fr.name === 'delete_transaction' ||
+                                    fr.name === 'record_debt_payment';
+
+                                if (isLifecycleTool && isSafetyPolicyBlock) {
                                     pendingConfirmation = true;
                                 }
                             } else {
@@ -318,8 +351,15 @@ export class ExpenseTrackerAgentApp {
         // Auto-resolve pending staged actions in Firestore if confirmed: true was executed directly via chat
         const allResolvedActionIds: string[] = [];
         for (const call of capturedToolCalls) {
+            const isLifecycleTool =
+                call.name === 'add_transaction' ||
+                call.name === 'record_debt' ||
+                call.name === 'update_transaction' ||
+                call.name === 'delete_transaction' ||
+                call.name === 'record_debt_payment';
+
             if (
-                (call.name === 'add_transaction' || call.name === 'record_debt') &&
+                isLifecycleTool &&
                 successfulTools.includes(call.name) &&
                 call.args?.confirmed === true
             ) {
@@ -336,7 +376,13 @@ export class ExpenseTrackerAgentApp {
         if (pendingConfirmation) {
             // Strictly stage ONLY tool calls that failed or were blocked by policy; never stage already-successful calls
             const callToStage = capturedToolCalls.find(c =>
-                (c.name === 'add_transaction' || c.name === 'record_debt') &&
+                (
+                    c.name === 'add_transaction' ||
+                    c.name === 'record_debt' ||
+                    c.name === 'update_transaction' ||
+                    c.name === 'delete_transaction' ||
+                    c.name === 'record_debt_payment'
+                ) &&
                 (failedTools.has(c.name) || !successfulTools.includes(c.name))
             );
 

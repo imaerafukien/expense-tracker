@@ -14,6 +14,9 @@ import {
     CreateContactSchema,
     GetDebtsSchema,
     RecordDebtSchema,
+    UpdateTransactionSchema,
+    DeleteTransactionSchema,
+    RecordDebtPaymentSchema,
     handleGetCategories,
     handleCreateCategory,
     handleGetAccounts,
@@ -26,7 +29,10 @@ import {
     handleGetContacts,
     handleCreateContact,
     handleGetDebts,
-    handleRecordDebt
+    handleRecordDebt,
+    handleUpdateTransaction,
+    handleDeleteTransaction,
+    handleRecordDebtPayment
 } from '../tools/index.js';
 
 /**
@@ -204,6 +210,36 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
         }
     });
 
+    const updateTransactionTool = new FunctionTool({
+        name: 'update_transaction',
+        description: 'Update an existing financial transaction (e.g. change amount, category, account, date, merchant, or notes). For unconfirmed high-value requests (>= ₱25,000), invoke with confirmed: false (or omit confirmed) so the safety policy can intercept and stage an interactive confirmation card for the user. When explicitly confirmed, invoke with confirmed: true.',
+        parameters: UpdateTransactionSchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleUpdateTransaction(effectiveUserId, args as z.infer<typeof UpdateTransactionSchema>);
+        }
+    });
+
+    const deleteTransactionTool = new FunctionTool({
+        name: 'delete_transaction',
+        description: 'Permanently delete an existing transaction and reverse its effect on account balances. This is a high-risk destructive action and ALWAYS requires explicit user confirmation before executing. For unconfirmed requests, invoke with confirmed: false (or omit confirmed) so the safety policy can intercept and stage an interactive confirmation card. When confirmed, invoke with confirmed: true.',
+        parameters: DeleteTransactionSchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleDeleteTransaction(effectiveUserId, args as z.infer<typeof DeleteTransactionSchema>);
+        }
+    });
+
+    const recordDebtPaymentTool = new FunctionTool({
+        name: 'record_debt_payment',
+        description: 'Record a payment or settlement towards an existing debt record. Atomically updates the remaining debt balance, adjusts the contact\'s running balance, applies the payment to the user\'s account, and creates a balancing transaction. For unconfirmed high-value requests (>= ₱25,000), invoke with confirmed: false (or omit confirmed) so the safety policy can intercept and stage an interactive confirmation card. When confirmed, invoke with confirmed: true.',
+        parameters: RecordDebtPaymentSchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleRecordDebtPayment(effectiveUserId, args as z.infer<typeof RecordDebtPaymentSchema>);
+        }
+    });
+
     return [
         getCategoriesTool,
         createCategoryTool,
@@ -217,6 +253,9 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
         getContactsTool,
         createContactTool,
         getDebtsTool,
-        recordDebtTool
+        recordDebtTool,
+        updateTransactionTool,
+        deleteTransactionTool,
+        recordDebtPaymentTool
     ];
 }
