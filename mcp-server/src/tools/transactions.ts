@@ -9,7 +9,7 @@ import { roundCentavos } from './contacts.js';
 
 export const UpdateTransactionSchema = z.object({
     transactionId: z.string().min(1).describe("The unique ID of the transaction to update."),
-    amount: z.number().positive().optional().describe("Updated transaction amount in PHP (must be strictly greater than 0)."),
+    amount: z.number().refine(val => val > 0, { message: "Updated transaction amount must be strictly greater than 0." }).optional().describe("Updated transaction amount in PHP (must be strictly greater than 0)."),
     type: z.enum(['income', 'expense', 'transfer']).optional().describe("Updated transaction type ('income', 'expense', or 'transfer')."),
     accountId: z.string().optional().describe("Updated source account ID or name."),
     toAccountId: z.string().optional().describe("Updated destination account ID or name (for transfers)."),
@@ -32,7 +32,7 @@ export type DeleteTransactionInput = z.infer<typeof DeleteTransactionSchema>;
 
 export const RecordDebtPaymentSchema = z.object({
     debtId: z.string().min(1).describe("The unique ID of the debt record being paid."),
-    amount: z.number().positive().describe("Payment amount in PHP"),
+    amount: z.number().refine(val => val > 0, { message: "Payment amount in PHP must be strictly greater than 0." }).describe("Payment amount in PHP"),
     accountId: z.string().min(1).describe("Account used to pay or receive payment"),
     paymentDate: z.string().optional().describe("Payment date in ISO format (YYYY-MM-DD). Defaults to today."),
     notes: z.string().optional().describe("Optional notes for this repayment."),
