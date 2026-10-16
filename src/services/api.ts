@@ -125,6 +125,7 @@ export interface ChatResponse {
     toolCallsExecuted?: string[];
     pendingConfirmation?: boolean;
     stagedAction?: StagedActionDto;
+    resolvedActionIds?: string[];
 }
 
 export interface UsageSummary {

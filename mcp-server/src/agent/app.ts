@@ -21,7 +21,7 @@ import { createAgentSkillToolset } from './skills.js';
 import { createExpenseCopilotWorkflow } from './workflow.js';
 import { checkUsageLimits, recordUsage } from '../usage.js';
 import { logStructured, estimateGeminiCost } from '../services/telemetry.js';
-import { stageAction } from '../services/staging.js';
+import { stageAction, resolvePendingStagedActionsForTool } from '../services/staging.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,6 +53,7 @@ export interface AgentTurnResponse {
         expiresAt: string;
         status: string;
     };
+    resolvedActionIds?: string[];
 }
 
 /**
@@ -241,10 +242,26 @@ export class ExpenseTrackerAgentApp {
                 if (event.content?.parts) {
                     for (const part of event.content.parts as unknown[]) {
                         const fr = (part as { functionResponse?: { response?: { error?: unknown }; name?: string } })?.functionResponse;
-                        if (fr && fr.response?.error && fr.name) {
-                            failedTools.add(fr.name);
-                            if (fr.name === 'add_transaction' || fr.name === 'record_debt') {
-                                pendingConfirmation = true;
+                        if (fr && fr.name) {
+                            if (fr.response?.error) {
+                                failedTools.add(fr.name);
+                                const errStr = typeof fr.response.error === 'string'
+                                    ? fr.response.error
+                                    : JSON.stringify(fr.response.error);
+
+                                const isSafetyPolicyBlock =
+                                    errStr.includes('Action Denied by Safety Policy') ||
+                                    errStr.includes('requires explicit user confirmation') ||
+                                    errStr.includes('exceeds the policy confirmation threshold') ||
+                                    errStr.includes('exceeds unconfirmed threshold') ||
+                                    errStr.includes('Confirmation required before calling');
+
+                                if ((fr.name === 'add_transaction' || fr.name === 'record_debt') && isSafetyPolicyBlock) {
+                                    pendingConfirmation = true;
+                                }
+                            } else {
+                                // If the tool succeeds (e.g. retry within the same turn), clear prior failure
+                                failedTools.delete(fr.name);
                             }
                         }
                     }
@@ -298,12 +315,30 @@ export class ExpenseTrackerAgentApp {
 
         const successfulTools = executedTools.filter(t => !failedTools.has(t));
 
+        // Auto-resolve pending staged actions in Firestore if confirmed: true was executed directly via chat
+        const allResolvedActionIds: string[] = [];
+        for (const call of capturedToolCalls) {
+            if (
+                (call.name === 'add_transaction' || call.name === 'record_debt') &&
+                successfulTools.includes(call.name) &&
+                call.args?.confirmed === true
+            ) {
+                try {
+                    const resolved = await resolvePendingStagedActionsForTool(userId, call.name, call.args);
+                    allResolvedActionIds.push(...resolved);
+                } catch (resolveErr) {
+                    console.error('[ExpenseTrackerAgentApp] Error resolving matching staged actions:', resolveErr);
+                }
+            }
+        }
+
         let stagedActionResponse: AgentTurnResponse['stagedAction'];
         if (pendingConfirmation) {
+            // Strictly stage ONLY tool calls that failed or were blocked by policy; never stage already-successful calls
             const callToStage = capturedToolCalls.find(c =>
                 (c.name === 'add_transaction' || c.name === 'record_debt') &&
                 (failedTools.has(c.name) || !successfulTools.includes(c.name))
-            ) || capturedToolCalls.find(c => c.name === 'add_transaction' || c.name === 'record_debt');
+            );
 
             if (callToStage) {
                 try {
@@ -329,7 +364,8 @@ export class ExpenseTrackerAgentApp {
             variantName: config.variantName,
             auditStatus,
             pendingConfirmation,
-            stagedAction: stagedActionResponse
+            stagedAction: stagedActionResponse,
+            resolvedActionIds: allResolvedActionIds.length > 0 ? allResolvedActionIds : undefined
         };
     }
 }

@@ -279,3 +279,49 @@ export async function getPendingStagedActions(userId: string): Promise<StagedAct
 
     return pendingActions;
 }
+
+/**
+ * Automatically marks pending staged actions as confirmed when the action is executed
+ * directly via chat confirmation (e.g. user replies "yes, approve it" instead of clicking UI card),
+ * preventing dual-confirmation race conditions.
+ */
+export async function resolvePendingStagedActionsForTool(
+    userId: string,
+    actionType: string,
+    args?: Record<string, unknown>
+): Promise<string[]> {
+    const colRef = firestoreDb.collection('users').doc(userId).collection('staged_actions');
+    const snap = await colRef
+        .where('status', '==', 'pending')
+        .where('actionType', '==', actionType)
+        .get();
+
+    if (snap.empty) {
+        return [];
+    }
+
+    const resolvedIds: string[] = [];
+    const targetAmount = args?.amount ? Number(args.amount) : undefined;
+    const nowTs = Timestamp.now();
+    const batch = firestoreDb.batch();
+
+    for (const doc of snap.docs) {
+        const data = doc.data() as StagedAction;
+        const stagedAmount = data.payload?.amount ? Number(data.payload.amount) : undefined;
+
+        // If targetAmount is specified, match within 0.01 centavos; otherwise match any pending of that actionType
+        if (targetAmount === undefined || stagedAmount === undefined || Math.abs(stagedAmount - targetAmount) < 0.01) {
+            batch.update(doc.ref, {
+                status: 'confirmed',
+                updatedAt: nowTs
+            });
+            resolvedIds.push(doc.id);
+        }
+    }
+
+    if (resolvedIds.length > 0) {
+        await batch.commit();
+    }
+
+    return resolvedIds;
+}

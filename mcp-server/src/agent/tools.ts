@@ -92,7 +92,7 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
 
     const addTransactionTool = new FunctionTool({
         name: 'add_transaction',
-        description: 'Persist a verified financial transaction to the user\'s database. Supports both existing categories and new custom categories (which will be automatically registered for the user). Only execute after confirming amount, category, account, and date.',
+        description: 'Persist a verified financial transaction to the user\'s database. Supports both existing categories and new custom categories (which will be automatically registered for the user). For unconfirmed high-value requests (>= ₱25,000), invoke with confirmed: false (or omit confirmed) so the safety policy can intercept and stage an interactive confirmation card for the user. When explicitly confirmed by the user, invoke with confirmed: true.',
         parameters: AddTransactionSchema as unknown as ToolParams,
         execute: async (args, toolContext?: Context) => {
             const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
@@ -196,7 +196,7 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
 
     const recordDebtTool = new FunctionTool({
         name: 'record_debt',
-        description: 'Record a new debt record or IOU. Sets the debt principal, creates the contact if needed, and atomically updates the contact\'s current balance.',
+        description: 'Record a new debt record or IOU. Sets the debt principal, creates the contact if needed, and atomically updates the contact\'s current balance. For unconfirmed high-value requests (>= ₱25,000), invoke with confirmed: false (or omit confirmed) so the safety policy can intercept and stage an interactive confirmation card for the user. When explicitly confirmed, invoke with confirmed: true.',
         parameters: RecordDebtSchema as unknown as ToolParams,
         execute: async (args, toolContext?: Context) => {
             const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;

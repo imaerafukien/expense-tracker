@@ -6,6 +6,7 @@ import {
     confirmStagedAction,
     cancelStagedAction,
     getPendingStagedActions,
+    resolvePendingStagedActionsForTool,
     setFirestoreDbForTesting,
     setExecutorsForTesting,
     resetFirestoreDbForTesting
@@ -56,12 +57,26 @@ class MockCollectionRef {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     where(field: string, op: string, value: any) {
-        return {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const filters: Array<{ field: string; op: string; value: any }> = [{ field, op, value }];
+        const query = {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            where: (f2: string, op2: string, val2: any) => {
+                filters.push({ field: f2, op: op2, value: val2 });
+                return query;
+            },
             get: async () => {
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
                 const docs: any[] = [];
                 for (const [id, data] of this.store.entries()) {
-                    if (op === '==' && data[field] === value) {
+                    let match = true;
+                    for (const filter of filters) {
+                        if (filter.op === '==' && data[filter.field] !== filter.value) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match) {
                         docs.push({
                             id,
                             data: () => JSON.parse(JSON.stringify(data)),
@@ -69,9 +84,10 @@ class MockCollectionRef {
                         });
                     }
                 }
-                return { docs };
+                return { docs, empty: docs.length === 0 };
             }
         };
+        return query;
     }
 
     clear() {
@@ -96,6 +112,22 @@ function createMockFirestore() {
                 };
             }
             throw new Error(`Unexpected collection: ${col}`);
+        },
+        batch: () => {
+            const ops: Array<() => Promise<void>> = [];
+            return {
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                update: (docRef: any, partial: any) => {
+                    ops.push(async () => {
+                        await docRef.update(partial);
+                    });
+                },
+                commit: async () => {
+                    for (const op of ops) {
+                        await op();
+                    }
+                }
+            };
         },
         _stagedActions: stagedActionsCollection
     };
@@ -333,6 +365,35 @@ async function runStagingUnitTests() {
     } catch (err: unknown) {
         results.push({
             name: 'getPendingStagedActions: filter expired/resolved and order by createdAt desc',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // Test 7: resolvePendingStagedActionsForTool: auto-resolves pending actions when executed via chat
+    try {
+        const stagedPending1 = await stageAction(testUserId, 'add_transaction', { type: 'expense', amount: 35000, category: 'Electronics' });
+        const stagedPending2 = await stageAction(testUserId, 'add_transaction', { type: 'expense', amount: 500, category: 'Coffee' });
+
+        const resolvedIds = await resolvePendingStagedActionsForTool(testUserId, 'add_transaction', { amount: 35000 });
+        const checkAction1 = await getStagedAction(testUserId, stagedPending1.id);
+        const checkAction2 = await getStagedAction(testUserId, stagedPending2.id);
+
+        const resolvedMatches = resolvedIds.includes(stagedPending1.id) && !resolvedIds.includes(stagedPending2.id);
+        const action1Confirmed = checkAction1?.status === 'confirmed';
+        const action2StillPending = checkAction2?.status === 'pending';
+
+        const passed = resolvedMatches && action1Confirmed && action2StillPending;
+        results.push({
+            name: 'resolvePendingStagedActionsForTool: auto-resolve on chat write',
+            passed,
+            details: passed
+                ? `Successfully resolved action ${stagedPending1.id} while leaving unrelated action untouched`
+                : `Failed: resolvedMatches=${resolvedMatches}, action1Confirmed=${action1Confirmed}, action2StillPending=${action2StillPending}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'resolvePendingStagedActionsForTool: auto-resolve on chat write',
             passed: false,
             details: `Exception: ${err instanceof Error ? err.message : String(err)}`
         });

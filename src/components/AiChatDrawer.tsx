@@ -52,6 +52,48 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
         }
     }, [messages, storageKey]);
 
+    // Reconcile pending staged actions against server TTL when drawer opens or mounts
+    useEffect(() => {
+        if (!isOpen || !user) return;
+
+        let isMounted = true;
+        api.getStagedActions(user)
+            .then(res => {
+                if (!isMounted || !res.success) return;
+                const activeIds = new Set(res.stagedActions.map(a => a.id));
+                const now = Date.now();
+
+                setMessages(prev => {
+                    let changed = false;
+                    const updated = prev.map(m => {
+                        if (m.stagedAction && m.stagedAction.status === 'pending') {
+                            const isStillActive = activeIds.has(m.stagedAction.id);
+                            const isPastTtl = m.stagedAction.expiresAt && new Date(m.stagedAction.expiresAt).getTime() <= now;
+                            if (!isStillActive || isPastTtl) {
+                                changed = true;
+                                return {
+                                    ...m,
+                                    stagedAction: {
+                                        ...m.stagedAction,
+                                        status: 'expired' as const
+                                    }
+                                };
+                            }
+                        }
+                        return m;
+                    });
+                    return changed ? updated : prev;
+                });
+            })
+            .catch(err => {
+                console.warn('[AiChatDrawer] Failed to reconcile staged actions:', err);
+            });
+
+        return () => {
+            isMounted = false;
+        };
+    }, [isOpen, user]);
+
     useEffect(() => {
         if (isOpen) {
             messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -177,7 +219,23 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
             const replyText = data.reply || 'Action processed.';
             const tools = data.toolCallsExecuted || [];
 
-            setMessages([...updatedMessages, {
+            // If any staged actions were auto-resolved in Firestore (e.g. user confirmed via chat text),
+            // update prior messages containing those staged actions so their buttons are disabled and marked confirmed.
+            const resolvedIds = new Set(data.resolvedActionIds || []);
+            const finalUpdatedMessages = updatedMessages.map(m => {
+                if (m.stagedAction && (resolvedIds.has(m.stagedAction.id) || (data.resolvedActionIds && data.resolvedActionIds.length > 0 && m.stagedAction.status === 'pending'))) {
+                    return {
+                        ...m,
+                        stagedAction: {
+                            ...m.stagedAction,
+                            status: 'confirmed' as const
+                        }
+                    };
+                }
+                return m;
+            });
+
+            setMessages([...finalUpdatedMessages, {
                 role: 'model',
                 text: replyText,
                 toolsExecuted: tools,
@@ -264,7 +322,11 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
                                         </div>
                                     ) : (
                                         <div className="ai-staged-badge">
-                                            {msg.stagedAction.status === 'confirmed' ? '✓ Confirmed & Executed' : '✗ Cancelled'}
+                                            {msg.stagedAction.status === 'confirmed'
+                                                ? '✓ Confirmed & Executed'
+                                                : msg.stagedAction.status === 'expired'
+                                                    ? '⌛ Expired'
+                                                    : '✗ Cancelled'}
                                         </div>
                                     )}
                                 </div>

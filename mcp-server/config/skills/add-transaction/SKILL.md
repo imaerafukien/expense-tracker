@@ -40,14 +40,15 @@ Transactions equal to or exceeding the policy threshold (default ₱25,000) requ
 
 ### Workflow:
 1. **Unconfirmed Request**: When a user asks to record a transaction that meets or exceeds the threshold (e.g., ₱30,000):
-   - Do **NOT** invoke `add_transaction` immediately.
+   - Invoke `add_transaction` with all verified parameters and set `confirmed: false` (or omit `confirmed`).
+   - The system safety guardrail will automatically intercept and block immediate database persistence, staging the transaction in Firestore for human confirmation.
    - Summarize the transaction parameters clearly for the user:
      - Type (Income / Expense / Transfer)
      - Amount (with ₱ symbol)
      - Account
      - Category
      - Date
-   - Ask the user to explicitly confirm before proceeding.
+   - Ask the user to confirm via the interactive UI confirmation card or chat response.
 2. **User Confirmation**: When the user explicitly confirms (e.g., "yes", "confirm", "approve", "can i approve that", "please proceed"):
    - Invoke `add_transaction` with all verified parameters and set `confirmed: true`.
    - Inform the user that the transaction has been successfully approved and recorded.
