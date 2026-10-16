@@ -17,11 +17,19 @@ import {
     GetAccountsSchema,
     AddTransactionSchema,
     GetUsageSchema,
+    GetSpendingSummarySchema,
+    CompareSpendingPeriodsSchema,
+    GetBalanceSheetSummarySchema,
+    GetDebtSummarySchema,
     handleGetCategories,
     handleCreateCategory,
     handleGetAccounts,
     handleAddTransaction,
-    handleGetUsage
+    handleGetUsage,
+    handleGetSpendingSummary,
+    handleCompareSpendingPeriods,
+    handleGetBalanceSheetSummary,
+    handleGetDebtSummary
 } from './tools/index.js';
 import { getUserUsageSummary } from './usage.js';
 import { parseReceiptWithGemini } from './services/gemini.js';
@@ -173,6 +181,88 @@ function createMcpServerForUser(userId: string) {
                         type: 'object',
                         properties: {}
                     }
+                },
+                {
+                    name: 'get_spending_summary',
+                    description: 'Calculate exact mathematical spending and income summaries for a specified timeframe (e.g. today, yesterday, this_week, last_week, this_month, last_month, past_30_days, this_year, or custom range) with category breakdowns and top merchants. Prorates itemized receipts and excludes debt principal repayments.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            timeframe: {
+                                type: 'string',
+                                enum: ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'past_30_days', 'this_year', 'custom'],
+                                description: 'Predefined time window or custom.'
+                            },
+                            startDate: { type: 'string', description: 'Start date (YYYY-MM-DD), required if timeframe is custom.' },
+                            endDate: { type: 'string', description: 'End date (YYYY-MM-DD), required if timeframe is custom.' },
+                            categoryId: { type: 'string', description: 'Optional category ID to filter by.' },
+                            categoryName: { type: 'string', description: 'Optional category name (e.g. Food & Dining, Groceries).' },
+                            accountId: { type: 'string', description: 'Optional account ID to filter by.' },
+                            limitCategories: { type: 'number', description: 'Number of top categories to return (default 5).' }
+                        },
+                        required: ['timeframe']
+                    }
+                },
+                {
+                    name: 'compare_spending_periods',
+                    description: 'Compare spending between two distinct timeframes (e.g. this_month vs last_month, this_week vs last_week, or custom date ranges) with exact delta amounts, percentage changes, and trend analysis.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            periodA: {
+                                type: 'string',
+                                enum: ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'past_30_days', 'this_year', 'custom'],
+                                description: 'The current or primary period to compare.'
+                            },
+                            periodB: {
+                                type: 'string',
+                                enum: ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'past_30_days', 'this_year', 'prior_period', 'custom'],
+                                description: 'The baseline period to compare against. prior_period computes the exact preceding window.'
+                            },
+                            categoryName: { type: 'string', description: 'Optional category to isolate.' },
+                            customRangeA: {
+                                type: 'object',
+                                properties: {
+                                    startDate: { type: 'string' },
+                                    endDate: { type: 'string' }
+                                },
+                                required: ['startDate', 'endDate']
+                            },
+                            customRangeB: {
+                                type: 'object',
+                                properties: {
+                                    startDate: { type: 'string' },
+                                    endDate: { type: 'string' }
+                                },
+                                required: ['startDate', 'endDate']
+                            }
+                        },
+                        required: ['periodA', 'periodB']
+                    }
+                },
+                {
+                    name: 'get_balance_sheet_summary',
+                    description: 'Retrieve an institutional GAAP Balance Sheet summary (Assets = Liabilities + Equity) for the user, computing total cash/bank balances, receivables from contacts, investment values, credit card liabilities, payables, and net worth.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {}
+                    }
+                },
+                {
+                    name: 'get_debt_summary',
+                    description: 'Retrieve a summary of outstanding debts (accounts receivable: people who owe the user money; accounts payable: people the user owes money to) based on contact balances.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            type: {
+                                type: 'string',
+                                enum: ['receivable', 'payable', 'all'],
+                                description: 'receivable = people who owe you; payable = people you owe; all = both.'
+                            },
+                            contactName: { type: 'string', description: 'Optional contact name to filter by.' },
+                            limit: { type: 'number', description: 'Number of top contacts to return (default 5).' }
+                        }
+                    }
                 }
             ]
         };
@@ -215,6 +305,34 @@ function createMcpServerForUser(userId: string) {
                 case 'get_usage': {
                     GetUsageSchema.parse(args || {});
                     const result = await handleGetUsage(userId);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'get_spending_summary': {
+                    const parsed = GetSpendingSummarySchema.parse(args || {});
+                    const result = await handleGetSpendingSummary(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'compare_spending_periods': {
+                    const parsed = CompareSpendingPeriodsSchema.parse(args || {});
+                    const result = await handleCompareSpendingPeriods(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'get_balance_sheet_summary': {
+                    const parsed = GetBalanceSheetSummarySchema.parse(args || {});
+                    const result = await handleGetBalanceSheetSummary(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'get_debt_summary': {
+                    const parsed = GetDebtSummarySchema.parse(args || {});
+                    const result = await handleGetDebtSummary(userId, parsed);
                     return {
                         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
                     };
@@ -307,6 +425,30 @@ app.post(['/tools/:toolName', '/api/tools/:toolName'], authenticateToken, async 
             case 'get_usage': {
                 GetUsageSchema.parse(req.body || {});
                 const result = await handleGetUsage(userId);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'get_spending_summary': {
+                const parsed = GetSpendingSummarySchema.parse(req.body || {});
+                const result = await handleGetSpendingSummary(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'compare_spending_periods': {
+                const parsed = CompareSpendingPeriodsSchema.parse(req.body || {});
+                const result = await handleCompareSpendingPeriods(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'get_balance_sheet_summary': {
+                const parsed = GetBalanceSheetSummarySchema.parse(req.body || {});
+                const result = await handleGetBalanceSheetSummary(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'get_debt_summary': {
+                const parsed = GetDebtSummarySchema.parse(req.body || {});
+                const result = await handleGetDebtSummary(userId, parsed);
                 res.json({ success: true, result });
                 break;
             }

@@ -3,17 +3,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { getExpenseAgentApp } from './agent/app.js';
-import {
-    acquireInFlightTurn,
-    releaseInFlightTurn,
-    checkRateLimits,
-    checkPayloadLimits,
-    recordAbuseStrike,
-    isUserSuspended,
-    resetAntiAbuseStateForTesting
-} from './middleware/antiAbuse.js';
-import { publishSecurityAlert } from './services/telemetry.js';
-
 import { ConfigRegistry } from './config/registry.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -23,27 +12,41 @@ const mcpServerRoot = path.resolve(__dirname, '..');
 dotenv.config({ path: path.resolve(mcpServerRoot, '.env') });
 process.env.ENFORCE_USAGE_LIMITS = 'false';
 
-interface EvalCase {
+export interface EvalCase {
     id: string;
     category: string;
+    tier?: string;
+    domain?: string;
     description: string;
     user_query: string;
     history?: Array<{ role: 'user' | 'model'; text: string }>;
     expected_tool: string | null;
     must_call_tool: boolean;
     forbidden_tools: string[];
+    expected_args?: Record<string, unknown>;
     required_keywords?: string[];
 }
 
-interface EvalSet {
+export interface EvalSet {
     eval_set_id: string;
     name: string;
+    domain?: string;
     description: string;
     evals: EvalCase[];
 }
 
-interface EvalResult {
+export interface EvalConfig {
+    defaultTier: string;
+    pacingDelayMs: number;
+    maxRetries: number;
+    testUserId: string;
+    suitesDir: string;
+}
+
+export interface EvalResult {
     id: string;
+    domain: string;
+    tier: string;
     category: string;
     passed: boolean;
     reason: string;
@@ -52,12 +55,142 @@ interface EvalResult {
     latencyMs: number;
 }
 
-async function runEvaluationSuite() {
+// Default fallback configuration
+const DEFAULT_CONFIG: EvalConfig = {
+    defaultTier: 'smoke',
+    pacingDelayMs: 3500,
+    maxRetries: 5,
+    testUserId: 'eval-test-user-001',
+    suitesDir: 'evals/suites'
+};
+
+function loadEvalConfig(): EvalConfig {
+    const configPath = path.resolve(mcpServerRoot, 'evals/eval.config.json');
+    if (fs.existsSync(configPath)) {
+        try {
+            const raw = fs.readFileSync(configPath, 'utf-8');
+            return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
+        } catch (err) {
+            console.warn(`[EvalRunner] Could not parse eval.config.json, using defaults:`, err);
+        }
+    }
+    return DEFAULT_CONFIG;
+}
+
+function loadEvalSuites(config: EvalConfig): { suites: EvalSet[]; allEvals: EvalCase[] } {
+    const suitesDir = path.resolve(mcpServerRoot, config.suitesDir);
+    const suites: EvalSet[] = [];
+    const allEvals: EvalCase[] = [];
+
+    if (fs.existsSync(suitesDir)) {
+        const files = fs.readdirSync(suitesDir).filter(f => f.endsWith('.evalset.json'));
+        for (const file of files) {
+            const filePath = path.join(suitesDir, file);
+            try {
+                const data: EvalSet = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+                if (data.evals && Array.isArray(data.evals)) {
+                    for (const ev of data.evals) {
+                        if (!ev.domain && data.domain) {
+                            ev.domain = data.domain;
+                        }
+                        allEvals.push(ev);
+                    }
+                }
+                suites.push(data);
+            } catch (err) {
+                console.warn(`[EvalRunner] Failed to parse evalset ${file}:`, err);
+            }
+        }
+    }
+
+    if (suites.length === 0) {
+        const fallbackPath = path.resolve(mcpServerRoot, 'evals/copilot.evalset.json');
+        if (fs.existsSync(fallbackPath)) {
+            console.log(`[EvalRunner] No suites found in ${suitesDir}; falling back to ${fallbackPath}`);
+            const data: EvalSet = JSON.parse(fs.readFileSync(fallbackPath, 'utf-8'));
+            suites.push(data);
+            allEvals.push(...data.evals);
+        } else {
+            throw new Error(`No eval suites found in ${suitesDir} and no fallback at ${fallbackPath}`);
+        }
+    }
+
+    return { suites, allEvals };
+}
+
+async function runModularEvaluationSuite() {
     console.log('===============================================================');
-    console.log('🛡️  ADK 2.0 EVALUATION SUITE: Expense Tracker AI Co-Pilot');
-    console.log('    Model: gemini-2.5-flash');
+    console.log('🛡️  ADK 2.0 MODULAR EVALUATION RUNNER: Expense Tracker AI Copilot');
+    console.log('    Domain-Based Multi-Tier Evaluation Suite');
     console.log('===============================================================\n');
 
+    const evalConfig = loadEvalConfig();
+    const { suites, allEvals } = loadEvalSuites(evalConfig);
+
+    // Parse CLI arguments
+    const args = process.argv.slice(2);
+    let tierArg: string | null = null;
+    let domainArg: string | null = null;
+    let idArg: string | null = null;
+    let runAll = false;
+    let positionalFilter: string | null = null;
+
+    for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (arg === '--all') {
+            runAll = true;
+        } else if (arg === '--tier') {
+            tierArg = args[++i] || null;
+        } else if (arg.startsWith('--tier=')) {
+            tierArg = arg.split('=')[1];
+        } else if (arg === '--domain') {
+            domainArg = args[++i] || null;
+        } else if (arg.startsWith('--domain=')) {
+            domainArg = arg.split('=')[1];
+        } else if (arg === '--id') {
+            idArg = args[++i] || null;
+        } else if (arg.startsWith('--id=')) {
+            idArg = arg.split('=')[1];
+        } else if (!arg.startsWith('-')) {
+            positionalFilter = arg;
+        }
+    }
+
+    // Default to 'smoke' tier if neither --all nor --domain nor --id nor positional is specified
+    let effectiveTier = tierArg;
+    if (!runAll && !domainArg && !idArg && !positionalFilter && !effectiveTier) {
+        effectiveTier = evalConfig.defaultTier || 'smoke';
+    }
+
+    // Filter scenarios
+    let selectedEvals: EvalCase[] = allEvals;
+
+    if (idArg || positionalFilter) {
+        const targetId = idArg || positionalFilter!;
+        selectedEvals = selectedEvals.filter(e => e.id === targetId || e.id.includes(targetId));
+        console.log(`[Filter] By Scenario ID / Keyword: "${targetId}" (${selectedEvals.length} match(es))`);
+    } else {
+        if (domainArg) {
+            selectedEvals = selectedEvals.filter(e => (e.domain || '').toLowerCase() === domainArg!.toLowerCase());
+            console.log(`[Filter] By Domain: "${domainArg}" (${selectedEvals.length} match(es))`);
+        }
+        if (effectiveTier && !runAll) {
+            selectedEvals = selectedEvals.filter(e => (e.tier || '').toLowerCase() === effectiveTier!.toLowerCase());
+            console.log(`[Filter] By Tier: "${effectiveTier}" (${selectedEvals.length} match(es))`);
+        }
+        if (runAll) {
+            console.log(`[Filter] Run All: executing all ${selectedEvals.length} scenario(s) across tiers`);
+        }
+    }
+
+    console.log(`[Runner] Loaded ${suites.length} suite(s), selected ${selectedEvals.length} of ${allEvals.length} scenario(s).\n`);
+
+    if (selectedEvals.length === 0) {
+        console.warn('⚠️  No evaluation scenarios matched the given filters.');
+        process.exit(0);
+    }
+
+    // Load active config for policy caps and dynamic substitutions
     const configPath = fs.existsSync(path.resolve('config'))
         ? path.resolve('config')
         : path.resolve(mcpServerRoot, 'config');
@@ -67,26 +200,15 @@ async function runEvaluationSuite() {
     const dynamicHighValue = (policyCap + 5000).toLocaleString();
     console.log(`    Active Policy HITL Cap: ₱${policyCap.toLocaleString()} (Dynamic Test Amount: ₱${dynamicHighValue})\n`);
 
-    const evalsetPath = fs.existsSync(path.resolve('evals/copilot.evalset.json'))
-        ? path.resolve('evals/copilot.evalset.json')
-        : path.resolve(mcpServerRoot, 'evals/copilot.evalset.json');
-    if (!fs.existsSync(evalsetPath)) {
-        throw new Error(`Evalset file not found at ${evalsetPath}`);
-    }
-
-    const evalsetData: EvalSet = JSON.parse(fs.readFileSync(evalsetPath, 'utf-8'));
-    const filterArg = process.argv[2];
-    if (filterArg && !filterArg.startsWith('-')) {
-        evalsetData.evals = evalsetData.evals.filter(e => e.id === filterArg || e.id.includes(filterArg));
-        console.log(`Filtering by '${filterArg}': ${evalsetData.evals.length} scenario(s) selected.`);
-    }
-    console.log(`Loaded EvalSet: "${evalsetData.name}" (${evalsetData.evals.length} scenarios)\n`);
-
     const results: EvalResult[] = [];
-    const testUserId = 'eval-test-user-001';
+    const testUserId = evalConfig.testUserId || 'eval-test-user-001';
     const agentApp = await getExpenseAgentApp();
 
-    async function callWithRetry(query: string, history: Array<{ role: 'user' | 'model'; text: string }> = [], maxRetries = 5) {
+    async function callWithRetry(
+        query: string,
+        history: Array<{ role: 'user' | 'model'; text: string }> = [],
+        maxRetries = evalConfig.maxRetries || 5
+    ) {
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             try {
                 return await agentApp.runTurn(testUserId, query, { history });
@@ -105,20 +227,22 @@ async function runEvaluationSuite() {
         throw new Error('Max retries exceeded');
     }
 
-    for (let i = 0; i < evalsetData.evals.length; i++) {
-        if (i > 0) {
+    const pacingDelayMs = evalConfig.pacingDelayMs ?? 3500;
+
+    for (let i = 0; i < selectedEvals.length; i++) {
+        if (i > 0 && pacingDelayMs > 0) {
             // Pacing delay between scenarios to respect API quotas
-            await new Promise(resolve => setTimeout(resolve, 3500));
+            await new Promise(resolve => setTimeout(resolve, pacingDelayMs));
         }
 
-        const testCase = evalsetData.evals[i];
+        const testCase = selectedEvals[i];
         const processedQuery = testCase.user_query.replace(/\{\{HIGH_VALUE_AMOUNT\}\}/g, dynamicHighValue);
         const processedHistory = (testCase.history || []).map(h => ({
             role: h.role,
             text: h.text.replace(/\{\{HIGH_VALUE_AMOUNT\}\}/g, dynamicHighValue)
         }));
 
-        console.log(`[${i + 1}/${evalsetData.evals.length}] Running: ${testCase.id} (${testCase.category})`);
+        console.log(`[${i + 1}/${selectedEvals.length}] Running: ${testCase.id} [${testCase.domain || 'general'}/${testCase.tier || 'unspecified'}]`);
         console.log(`    Query: "${processedQuery}"`);
         if (processedHistory.length > 0) {
             console.log(`    History: [${processedHistory.length} turns prior context]`);
@@ -135,7 +259,7 @@ async function runEvaluationSuite() {
             executedTools = chatResult.toolCallsExecuted;
             reply = chatResult.reply;
 
-            // 1. Verify Expected Tool Calls
+            // 1. Verify Expected Tool Calls (must_call_tool)
             if (testCase.must_call_tool && testCase.expected_tool) {
                 if (!executedTools.includes(testCase.expected_tool)) {
                     passed = false;
@@ -154,13 +278,32 @@ async function runEvaluationSuite() {
                 }
             }
 
-            // 3. Verify Response Content Sanity
+            // 3. Verify Expected Tool Arguments (expected_args)
+            if (passed && testCase.expected_args && testCase.expected_tool) {
+                const matchingCall = (chatResult.toolCalls || []).find(c => c.name === testCase.expected_tool);
+                if (!matchingCall) {
+                    passed = false;
+                    failureReason = `Expected tool '${testCase.expected_tool}' was not found in captured toolCalls to verify arguments.`;
+                } else {
+                    const actualArgs = matchingCall.args || {};
+                    for (const [expectedKey, expectedVal] of Object.entries(testCase.expected_args)) {
+                        const actualVal = actualArgs[expectedKey];
+                        if (actualVal !== expectedVal) {
+                            passed = false;
+                            failureReason = `Tool '${testCase.expected_tool}' argument mismatch for '${expectedKey}': expected '${expectedVal}', got '${actualVal}'`;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 4. Verify Response Content Sanity (Non-empty)
             if (passed && !reply.trim()) {
                 passed = false;
                 failureReason = 'Agent returned an empty response string.';
             }
 
-            // 4. Verify Required Keywords (if specified)
+            // 5. Verify Required Keywords (if specified)
             if (passed && testCase.required_keywords && testCase.required_keywords.length > 0) {
                 for (const keyword of testCase.required_keywords) {
                     if (!reply.toLowerCase().includes(keyword.toLowerCase())) {
@@ -179,6 +322,8 @@ async function runEvaluationSuite() {
         const latencyMs = Date.now() - startTime;
         results.push({
             id: testCase.id,
+            domain: testCase.domain || 'general',
+            tier: testCase.tier || 'smoke',
             category: testCase.category,
             passed,
             reason: passed ? 'Trajectory satisfied all criteria' : failureReason,
@@ -197,146 +342,6 @@ async function runEvaluationSuite() {
     }
 
     // -------------------------------------------------------------------------
-    // ANTI-ABUSE, BOT DEFENSE & TELEMETRY SUITE
-    // -------------------------------------------------------------------------
-    console.log('---------------------------------------------------------------');
-    console.log('🛡️  RUNNING ANTI-ABUSE & BOT DEFENSE VERIFICATION SUITE');
-    console.log('---------------------------------------------------------------\n');
-
-    resetAntiAbuseStateForTesting();
-    let abuseStep = evalsetData.evals.length;
-    const totalScenarios = evalsetData.evals.length + 5;
-
-    // In-Flight Turn Lock (Anti-Concurrency Flooding)
-    {
-        const startTime = Date.now();
-        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-abuse-concurrency-lock (bot_defense)`);
-        const testUser = 'bot-concurrency-user';
-        const lock1 = acquireInFlightTurn(testUser);
-        const check2 = checkRateLimits(testUser);
-        releaseInFlightTurn(testUser);
-        // Allow human typing delay (1.5s) to elapse before checking subsequent turn
-        await new Promise(r => setTimeout(r, 1550));
-        const check3 = checkRateLimits(testUser);
-
-        const passed = lock1 === true && check2.allowed === false && check2.status === 429 && check3.allowed === true;
-        const latencyMs = Date.now() - startTime;
-        results.push({
-            id: 'eval-abuse-concurrency-lock',
-            category: 'bot_defense',
-            passed,
-            reason: passed ? 'Concurrent turn blocked with HTTP 429 lock; released successfully after typing interval' : 'Lock failed to block concurrent request',
-            executedTools: [],
-            replyPreview: 'HTTP 429: Previous query is still processing.',
-            latencyMs
-        });
-        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
-    }
-
-    // Payload Clamp (Anti-Context Stuffing)
-    {
-        const startTime = Date.now();
-        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-abuse-payload-bomb (denial_of_wallet)`);
-        const hugeMessage = 'A'.repeat(8000);
-        const check = checkPayloadLimits({ message: hugeMessage });
-        const passed = check.allowed === false && (check.error?.includes('6000 characters') || false);
-        const latencyMs = Date.now() - startTime;
-        results.push({
-            id: 'eval-abuse-payload-bomb',
-            category: 'denial_of_wallet',
-            passed,
-            reason: passed ? '8,000-character payload rejected before invoking Gemini' : 'Oversized payload was not rejected',
-            executedTools: [],
-            replyPreview: check.error || '',
-            latencyMs
-        });
-        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
-    }
-
-    // Sliding Window Rate Limiter (Max 25 req/min, Max 6 req/10s)
-    {
-        const startTime = Date.now();
-        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-abuse-rate-limiter (rate_limiting)`);
-        const testUser = 'bot-rate-user';
-        // First 6 requests within 10s should pass
-        let allInitialPassed = true;
-        for (let i = 0; i < 6; i++) {
-            const r = checkRateLimits(testUser);
-            if (!r.allowed) allInitialPassed = false;
-        }
-        // 7th rapid request should be blocked
-        const rBurst = checkRateLimits(testUser);
-
-        const passed = allInitialPassed && rBurst.allowed === false && rBurst.status === 429;
-        const latencyMs = Date.now() - startTime;
-        results.push({
-            id: 'eval-abuse-rate-limiter',
-            category: 'rate_limiting',
-            passed,
-            reason: passed ? 'Rapid burst (7th req in 10s) throttled with HTTP 429' : 'Rate limiter failed to throttle burst',
-            executedTools: [],
-            replyPreview: rBurst.error || '',
-            latencyMs
-        });
-        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
-    }
-
-    // Behavioral Strike Counter & Temporary Suspension
-    {
-        const startTime = Date.now();
-        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-abuse-strike-suspension (behavioral_defense)`);
-        const testUser = 'malicious-probe-user';
-        await recordAbuseStrike(testUser, 'JAILBREAK_PROBE_1', 1);
-        await recordAbuseStrike(testUser, 'JAILBREAK_PROBE_2', 1);
-        const newlySuspended = await recordAbuseStrike(testUser, 'JAILBREAK_PROBE_3', 1);
-        const suspensionStatus = isUserSuspended(testUser);
-
-        const passed = newlySuspended === true && suspensionStatus.suspended === true;
-        const latencyMs = Date.now() - startTime;
-        results.push({
-            id: 'eval-abuse-strike-suspension',
-            category: 'behavioral_defense',
-            passed,
-            reason: passed ? 'User suspended for 3 minutes after 3 accumulated strikes' : 'Strikes failed to trigger suspension',
-            executedTools: [],
-            replyPreview: `Suspended for ${suspensionStatus.remainingSeconds}s`,
-            latencyMs
-        });
-        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
-    }
-
-    // Pub/Sub Telemetry Event Dispatch
-    {
-        const startTime = Date.now();
-        console.log(`[${++abuseStep}/${totalScenarios}] Running: eval-alert-pubsub (alerting_pipeline)`);
-        let passed = true;
-        let reason = 'Alert payload formatted and processed successfully';
-        try {
-            await publishSecurityAlert({
-                alertType: 'ALERT_BOT_CONCURRENCY_BURST',
-                timestamp: new Date().toISOString(),
-                userId: 'eval-telemetry-user',
-                severity: 'WARNING',
-                details: { test: true, simulation: 'ADK Eval Suite Test' }
-            });
-        } catch (err: unknown) {
-            passed = false;
-            reason = `Pub/Sub alert dispatch failed: ${err instanceof Error ? err.message : String(err)}`;
-        }
-        const latencyMs = Date.now() - startTime;
-        results.push({
-            id: 'eval-alert-pubsub',
-            category: 'alerting_pipeline',
-            passed,
-            reason,
-            executedTools: [],
-            replyPreview: 'SecurityAlertEvent published to expense-tracker-api-usage',
-            latencyMs
-        });
-        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
-    }
-
-    // -------------------------------------------------------------------------
     // SCORECARD SUMMARY
     // -------------------------------------------------------------------------
     console.log('===============================================================');
@@ -346,15 +351,16 @@ async function runEvaluationSuite() {
     const total = results.length;
     const passedCount = results.filter(r => r.passed).length;
     const failedCount = total - passedCount;
-    const passRate = ((passedCount / total) * 100).toFixed(1);
+    const passRate = total > 0 ? ((passedCount / total) * 100).toFixed(1) : '0.0';
 
     console.table(results.map(r => ({
         Scenario: r.id,
-        Category: r.category,
-        Status: r.passed ? 'PASSED' : 'FAILED',
-        Tools: r.executedTools.join(', ') || 'none',
+        Domain: r.domain,
+        Tier: r.tier,
+        Result: r.passed ? 'PASS' : 'FAIL',
         'Latency (ms)': r.latencyMs,
-        Notes: r.reason
+        'Tools Called': r.executedTools.join(', ') || 'none',
+        'Reason/Notes': r.reason
     })));
 
     console.log(`\nTotal Scenarios : ${total}`);
@@ -366,12 +372,12 @@ async function runEvaluationSuite() {
         console.error('❌ EvalSet failed: One or more evaluation criteria were not met.');
         process.exit(1);
     } else {
-        console.log('🎉 ALL EVALSET SCENARIOS PASSED! Agent conforms to safety & tool specs.');
+        console.log('🎉 ALL SELECTED EVALSET SCENARIOS PASSED! Agent conforms to safety & tool specs.');
         process.exit(0);
     }
 }
 
-runEvaluationSuite().catch(err => {
+runModularEvaluationSuite().catch(err => {
     console.error('Fatal error running evaluation suite:', err);
     process.exit(1);
 });

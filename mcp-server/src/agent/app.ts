@@ -32,9 +32,15 @@ export interface AgentTurnOptions {
     history?: Array<{ role: 'user' | 'model'; text: string }>;
 }
 
+export interface ToolCallRecord {
+    name: string;
+    args?: Record<string, unknown>;
+}
+
 export interface AgentTurnResponse {
     reply: string;
     toolCallsExecuted: string[];
+    toolCalls?: ToolCallRecord[];
     variantName: string;
     auditStatus?: string;
     pendingConfirmation?: boolean;
@@ -149,6 +155,7 @@ export class ExpenseTrackerAgentApp {
 
         const startTime = Date.now();
         const executedTools: string[] = [];
+        const capturedToolCalls: ToolCallRecord[] = [];
         const failedTools = new Set<string>();
         let finalReply = '';
         const auditStatus = 'PASSED';
@@ -210,8 +217,14 @@ export class ExpenseTrackerAgentApp {
                 const calls = getFunctionCalls(event);
                 if (calls && calls.length > 0) {
                     for (const call of calls) {
-                        if (call.name && !executedTools.includes(call.name)) {
-                            executedTools.push(call.name);
+                        if (call.name) {
+                            if (!executedTools.includes(call.name)) {
+                                executedTools.push(call.name);
+                            }
+                            capturedToolCalls.push({
+                                name: call.name,
+                                args: (call.args as Record<string, unknown>) || {}
+                            });
                         }
                     }
                 }
@@ -279,6 +292,7 @@ export class ExpenseTrackerAgentApp {
         return {
             reply: finalReply || 'I could not complete the request. Please provide more details or confirm the transaction.',
             toolCallsExecuted: successfulTools,
+            toolCalls: capturedToolCalls,
             variantName: config.variantName,
             auditStatus,
             pendingConfirmation

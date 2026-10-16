@@ -6,11 +6,19 @@ import {
     GetAccountsSchema,
     AddTransactionSchema,
     GetUsageSchema,
+    GetSpendingSummarySchema,
+    CompareSpendingPeriodsSchema,
+    GetBalanceSheetSummarySchema,
+    GetDebtSummarySchema,
     handleGetCategories,
     handleCreateCategory,
     handleGetAccounts,
     handleAddTransaction,
-    handleGetUsage
+    handleGetUsage,
+    handleGetSpendingSummary,
+    handleCompareSpendingPeriods,
+    handleGetBalanceSheetSummary,
+    handleGetDebtSummary
 } from '../tools/index.js';
 
 /**
@@ -108,5 +116,55 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
         }
     });
 
-    return [getCategoriesTool, createCategoryTool, getAccountsTool, getUsageTool, addTransactionTool];
+    const getSpendingSummaryTool = new FunctionTool({
+        name: 'get_spending_summary',
+        description: 'Calculate exact mathematical spending and income summaries for a specified timeframe (e.g. today, yesterday, this_week, last_week, this_month, last_month, past_30_days, this_year, or custom range) with category breakdowns and top merchants. Prorates itemized receipts and excludes debt principal repayments.',
+        parameters: GetSpendingSummarySchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleGetSpendingSummary(effectiveUserId, args as z.infer<typeof GetSpendingSummarySchema>);
+        }
+    });
+
+    const compareSpendingPeriodsTool = new FunctionTool({
+        name: 'compare_spending_periods',
+        description: 'Compare spending between two distinct timeframes (e.g. this_month vs last_month, this_week vs last_week, or custom date ranges) with exact delta amounts, percentage changes, and trend analysis. Supports isolating a specific category.',
+        parameters: CompareSpendingPeriodsSchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleCompareSpendingPeriods(effectiveUserId, args as z.infer<typeof CompareSpendingPeriodsSchema>);
+        }
+    });
+
+    const getBalanceSheetSummaryTool = new FunctionTool({
+        name: 'get_balance_sheet_summary',
+        description: 'Retrieve an institutional GAAP Balance Sheet summary (Assets = Liabilities + Equity) for the user, computing total cash/bank balances, receivables from contacts, investment values, credit card liabilities, payables, and net worth.',
+        parameters: GetBalanceSheetSummarySchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleGetBalanceSheetSummary(effectiveUserId, args as z.infer<typeof GetBalanceSheetSummarySchema>);
+        }
+    });
+
+    const getDebtSummaryTool = new FunctionTool({
+        name: 'get_debt_summary',
+        description: 'Retrieve a summary of outstanding debts (accounts receivable: people who owe the user money; accounts payable: people the user owes money to) based on contact balances.',
+        parameters: GetDebtSummarySchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleGetDebtSummary(effectiveUserId, args as z.infer<typeof GetDebtSummarySchema>);
+        }
+    });
+
+    return [
+        getCategoriesTool,
+        createCategoryTool,
+        getAccountsTool,
+        getUsageTool,
+        addTransactionTool,
+        getSpendingSummaryTool,
+        compareSpendingPeriodsTool,
+        getBalanceSheetSummaryTool,
+        getDebtSummaryTool
+    ];
 }

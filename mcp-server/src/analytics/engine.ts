@@ -1,0 +1,838 @@
+import { adminDb } from '../firebase.js';
+import { Timestamp } from 'firebase-admin/firestore';
+import type { ResolvedTimeframe } from './timeframes.js';
+
+// -----------------------------------------------------------------------------
+// 1. DATA TYPES & INTERFACES
+// -----------------------------------------------------------------------------
+
+export interface RawTransactionDoc {
+    id: string;
+    userId: string;
+    type: 'income' | 'expense' | 'transfer';
+    amount: number;
+    category?: string;
+    categoryId?: string;
+    account?: string;
+    accountId?: string;
+    toAccount?: string;
+    toAccountId?: string;
+    date: Timestamp | Date | string;
+    merchant?: string;
+    note?: string;
+    itemizedBreakdown?: Array<{
+        name: string;
+        price: number;
+        proratedTotal?: number;
+        category?: string;
+        categoryId?: string;
+    }>;
+}
+
+export interface RawAccountDoc {
+    id: string;
+    name?: string;
+    type?: string;
+    balance?: number;
+    parentAccountId?: string;
+    creditLimit?: number;
+}
+
+export interface RawContactDoc {
+    id: string;
+    name?: string;
+    currentBalance?: number;
+    notes?: string;
+    email?: string;
+    phone?: string;
+}
+
+export interface RawInvestmentDoc {
+    id: string;
+    name?: string;
+    currentValue?: number;
+    costBasis?: number;
+}
+
+export interface RawCategoryDoc {
+    id: string;
+    name: string;
+    type?: string;
+    parentCategoryId?: string | null;
+}
+
+export interface CategoryAmount {
+    category: string;
+    categoryId?: string;
+    amount: number;
+}
+
+export interface SpendingCategoryBreakdown {
+    category: string;
+    categoryId?: string;
+    amount: number;
+    percentage: number;
+}
+
+export interface SpendingSummary {
+    timeframe: string;
+    label: string;
+    startDate: string; // YYYY-MM-DD
+    endDate: string;   // YYYY-MM-DD
+    timezone: string;
+    currency: string;
+    totalExpense: number;
+    totalIncome: number;
+    netSavings: number;
+    transactionCount: number;
+    topCategories: SpendingCategoryBreakdown[];
+    topMerchant: { name: string; amount: number } | null;
+    itemizedReceiptCount: number;
+    isCapped: boolean;
+}
+
+export interface PeriodComparison {
+    metric: string;
+    periodA: {
+        label: string;
+        startDate: string;
+        endDate: string;
+        amount: number;
+        transactionCount: number;
+    };
+    periodB: {
+        label: string;
+        startDate: string;
+        endDate: string;
+        amount: number;
+        transactionCount: number;
+    };
+    deltaAmount: number;
+    percentageChange: number;
+    trend: 'INCREASED' | 'DECREASED' | 'UNCHANGED';
+    pacingNote: string;
+}
+
+export interface BalanceSheetSummary {
+    asOf: string;
+    currency: string;
+    cashOnHand: number;
+    liquidAccounts: Array<{
+        id: string;
+        name: string;
+        type: string;
+        balance: number;
+    }>;
+    totalInvestments: number;
+    totalReceivables: number;
+    totalAssets: number;
+    creditCardDebt: number;
+    creditCards: Array<{
+        id: string;
+        name: string;
+        balance: number;
+        creditLimit?: number;
+    }>;
+    totalPayables: number;
+    totalLiabilities: number;
+    netWorth: number;
+    isBalanced: boolean;
+}
+
+export interface DebtSummaryItem {
+    contactId: string;
+    contactName: string;
+    balanceOwed: number;
+    notes?: string;
+}
+
+export interface DebtSummary {
+    type: 'receivable' | 'payable' | 'all';
+    totalOutstanding?: number;
+    contactCount?: number;
+    topDebtors?: DebtSummaryItem[];
+    topCreditors?: DebtSummaryItem[];
+    totalReceivable?: number;
+    totalPayable?: number;
+    netBalance?: number;
+}
+
+// -----------------------------------------------------------------------------
+// 2. MATHEMATICAL HELPERS & ITEMIZATION PRORATION
+// -----------------------------------------------------------------------------
+
+/**
+ * Rounds a floating-point number to exact 2 decimal places (centavos),
+ * avoiding common JavaScript floating-point representation anomalies.
+ */
+export function roundToCentavos(val: number): number {
+    return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Breaks down a transaction into its category-level amounts with itemized proration.
+ * Mirrors `getCategoryAmounts` from `src/utils/categoryAggregation.ts`.
+ *
+ * 1. If `itemizedBreakdown` exists with items, each item contributes its
+ *    prorated total (or price) to its respective category.
+ * 2. If there are residual differences between item sums and `tx.amount`
+ *    (e.g., small rounding cents or unallocated charges), the difference is
+ *    apportioned to the top-level category so sum(amounts) strictly equals tx.amount.
+ * 3. For non-receipt/standard transactions, it returns a single item with `tx.category`.
+ */
+export function getCategoryAmounts(tx: RawTransactionDoc): CategoryAmount[] {
+    if (!tx.itemizedBreakdown || tx.itemizedBreakdown.length === 0) {
+        return [
+            {
+                category: tx.category?.trim() || 'General Expense',
+                categoryId: tx.categoryId,
+                amount: roundToCentavos(tx.amount || 0)
+            }
+        ];
+    }
+
+    const categoryMap = new Map<string, { category: string; categoryId?: string; amount: number }>();
+    let itemsTotal = 0;
+
+    for (const item of tx.itemizedBreakdown) {
+        const itemAmount = typeof item.proratedTotal === 'number'
+            ? item.proratedTotal
+            : (typeof item.price === 'number' ? item.price : 0);
+
+        const catName = item.category?.trim() || tx.category?.trim() || 'General Expense';
+        const key = catName.toLowerCase();
+
+        itemsTotal += itemAmount;
+
+        const existing = categoryMap.get(key);
+        if (existing) {
+            existing.amount = roundToCentavos(existing.amount + itemAmount);
+            if (!existing.categoryId && item.categoryId) {
+                existing.categoryId = item.categoryId;
+            }
+        } else {
+            categoryMap.set(key, {
+                category: catName,
+                categoryId: item.categoryId || (catName.toLowerCase() === tx.category?.toLowerCase() ? tx.categoryId : undefined),
+                amount: roundToCentavos(itemAmount)
+            });
+        }
+    }
+
+    // Check if the sum of items differs from tx.amount (e.g. rounding or unitemized portions)
+    const discrepancy = roundToCentavos((tx.amount || 0) - itemsTotal);
+    if (Math.abs(discrepancy) >= 0.01) {
+        const topCatName = tx.category?.trim() || 'General Expense';
+        const key = topCatName.toLowerCase();
+        const existing = categoryMap.get(key);
+        if (existing) {
+            existing.amount = roundToCentavos(existing.amount + discrepancy);
+        } else {
+            categoryMap.set(key, {
+                category: topCatName,
+                categoryId: tx.categoryId,
+                amount: discrepancy
+            });
+        }
+    }
+
+    return Array.from(categoryMap.values()).filter(item => item.amount > 0);
+}
+
+// -----------------------------------------------------------------------------
+// 3. FIRESTORE QUERY EXECUTOR (BOUNDED WITH 500 SAFETY CAP)
+// -----------------------------------------------------------------------------
+
+/**
+ * Queries Firestore transactions collection for a user within a bounded timestamp range.
+ * Applies a strict 500-document safety limit to prevent memory spikes and unbounded queries.
+ */
+export async function queryTransactionsInRange(
+    userId: string,
+    startTimestamp: Timestamp,
+    endTimestamp: Timestamp,
+    limitCount: number = 500
+): Promise<{ docs: RawTransactionDoc[]; isCapped: boolean }> {
+    const transactionsRef = adminDb.collection('users').doc(userId).collection('transactions');
+    const snapshot = await transactionsRef
+        .where('date', '>=', startTimestamp)
+        .where('date', '<=', endTimestamp)
+        .orderBy('date', 'desc')
+        .limit(limitCount)
+        .get();
+
+    const isCapped = snapshot.docs.length >= limitCount;
+    const docs: RawTransactionDoc[] = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...(doc.data() as Omit<RawTransactionDoc, 'id'>)
+    }));
+
+    return { docs, isCapped };
+}
+
+/**
+ * Fetches all categories for a user to allow hierarchical category tree resolution.
+ */
+export async function queryUserCategories(userId: string): Promise<RawCategoryDoc[]> {
+    const categoriesRef = adminDb.collection('users').doc(userId).collection('categories');
+    const snapshot = await categoriesRef.get();
+    return snapshot.docs.map(doc => ({
+        id: doc.id,
+        name: (doc.data().name as string) || '',
+        type: doc.data().type as string,
+        parentCategoryId: (doc.data().parentCategoryId as string) || undefined
+    }));
+}
+
+// -----------------------------------------------------------------------------
+// 4. SPENDING & REVENUE AGGREGATION ENGINE
+// -----------------------------------------------------------------------------
+
+export interface ResolvedCategoryFilter {
+    categoryIds: Set<string>;
+    categoryNames: Set<string>;
+    rawTargetName?: string;
+}
+
+/**
+ * Resolves a category search filter against the user's category hierarchy.
+ * If a parent category matches (e.g. "Food & Dining"), all its descendant subcategories
+ * (e.g. "Groceries & Supermarket", "Coffee & Cafes") are included in the filter.
+ */
+export function resolveCategoryFilter(
+    categories: RawCategoryDoc[] = [],
+    categoryId?: string,
+    categoryName?: string
+): ResolvedCategoryFilter | null {
+    if (!categoryId && !categoryName?.trim()) {
+        return null;
+    }
+
+    const targetCategoryLower = categoryName?.trim().toLowerCase();
+    const matchedRootCategoryIds = new Set<string>();
+    const matchedRootCategoryNames = new Set<string>();
+
+    for (const cat of categories) {
+        const matchesId = categoryId ? cat.id === categoryId : false;
+        const matchesName = targetCategoryLower
+            ? cat.name.toLowerCase() === targetCategoryLower || cat.name.toLowerCase().includes(targetCategoryLower)
+            : false;
+
+        if (matchesId || matchesName) {
+            matchedRootCategoryIds.add(cat.id);
+            matchedRootCategoryNames.add(cat.name.toLowerCase());
+        }
+    }
+
+    // Traverse downward to collect all descendant subcategories
+    const allMatchingIds = new Set<string>(matchedRootCategoryIds);
+    const allMatchingNames = new Set<string>(matchedRootCategoryNames);
+
+    if (matchedRootCategoryIds.size > 0) {
+        const queue = Array.from(matchedRootCategoryIds);
+        const visited = new Set<string>(matchedRootCategoryIds);
+
+        while (queue.length > 0) {
+            const currentParentId = queue.shift()!;
+            const children = categories.filter(c => c.parentCategoryId === currentParentId);
+            for (const child of children) {
+                if (!visited.has(child.id)) {
+                    visited.add(child.id);
+                    allMatchingIds.add(child.id);
+                    allMatchingNames.add(child.name.toLowerCase());
+                    queue.push(child.id);
+                }
+            }
+        }
+    } else if (targetCategoryLower) {
+        // Fallback for ad-hoc / unseeded categories without tree
+        allMatchingNames.add(targetCategoryLower);
+    }
+
+    return {
+        categoryIds: allMatchingIds,
+        categoryNames: allMatchingNames,
+        rawTargetName: targetCategoryLower
+    };
+}
+
+export function matchesCategoryFilter(
+    catName: string | undefined,
+    catId: string | undefined,
+    filter: ResolvedCategoryFilter | null
+): boolean {
+    if (!filter) return true;
+    if (catId && filter.categoryIds.has(catId)) return true;
+    if (catName) {
+        const lower = catName.trim().toLowerCase();
+        if (filter.categoryNames.has(lower)) return true;
+        for (const name of filter.categoryNames) {
+            if (lower.includes(name) || name.includes(lower)) return true;
+        }
+    }
+    return false;
+}
+
+export interface AggregateSpendingOptions {
+    timeframe: ResolvedTimeframe;
+    categoryId?: string;
+    categoryName?: string;
+    accountId?: string;
+    limitCategories?: number;
+    currency?: string;
+    categories?: RawCategoryDoc[];
+}
+
+/**
+ * Deterministically aggregates financial transactions in a given time window:
+ * - Prorates receipt items across categories using `getCategoryAmounts`
+ * - Excludes `category === 'Debt Repayment'` from operating P&L (GAAP financing flows)
+ * - Excludes account transfers
+ * - Filters by optional category or account
+ * - Calculates top categories, top merchant, transaction counts, and net savings
+ */
+export function aggregateSpendingSummary(
+    transactions: RawTransactionDoc[],
+    isCapped: boolean,
+    options: AggregateSpendingOptions
+): SpendingSummary {
+    const {
+        timeframe,
+        categoryId,
+        categoryName,
+        accountId,
+        limitCategories = 5,
+        currency = 'PHP'
+    } = options;
+
+    let totalExpense = 0;
+    let totalIncome = 0;
+    let transactionCount = 0;
+    let itemizedReceiptCount = 0;
+
+    const categoryMap = new Map<string, { category: string; categoryId?: string; amount: number }>();
+    const merchantMap = new Map<string, number>();
+
+    const categoryFilter = resolveCategoryFilter(options.categories, categoryId, categoryName);
+
+    for (const tx of transactions) {
+        // Exclude account-to-account transfers (balance sheet balance shifts, not P&L)
+        if (tx.type === 'transfer') {
+            continue;
+        }
+
+        // Account filter if specified
+        if (accountId && tx.accountId !== accountId) {
+            continue;
+        }
+
+        // GAAP Treatment: Debt principal repayments are Balance Sheet financing flows, not operating P&L
+        if (tx.category === 'Debt Repayment') {
+            continue;
+        }
+
+        if (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) {
+            itemizedReceiptCount++;
+        }
+
+        if (tx.type === 'income') {
+            // If category filtering is active, only include if category matches
+            if (categoryFilter) {
+                if (matchesCategoryFilter(tx.category, tx.categoryId, categoryFilter)) {
+                    totalIncome += tx.amount || 0;
+                    transactionCount++;
+                }
+            } else {
+                totalIncome += tx.amount || 0;
+                transactionCount++;
+            }
+        } else if (tx.type === 'expense') {
+            const explodedCategories = getCategoryAmounts(tx);
+
+            if (categoryFilter) {
+                let txContributed = false;
+                for (const catEntry of explodedCategories) {
+                    if (matchesCategoryFilter(catEntry.category, catEntry.categoryId, categoryFilter)) {
+                        totalExpense += catEntry.amount;
+                        txContributed = true;
+
+                        const key = catEntry.category.toLowerCase();
+                        const existing = categoryMap.get(key);
+                        if (existing) {
+                            existing.amount = roundToCentavos(existing.amount + catEntry.amount);
+                        } else {
+                            categoryMap.set(key, { ...catEntry });
+                        }
+
+                        if (tx.merchant) {
+                            const mKey = tx.merchant.trim();
+                            merchantMap.set(mKey, (merchantMap.get(mKey) || 0) + catEntry.amount);
+                        }
+                    }
+                }
+                if (txContributed) {
+                    transactionCount++;
+                }
+            } else {
+                totalExpense += tx.amount || 0;
+                transactionCount++;
+
+                for (const catEntry of explodedCategories) {
+                    const key = catEntry.category.toLowerCase();
+                    const existing = categoryMap.get(key);
+                    if (existing) {
+                        existing.amount = roundToCentavos(existing.amount + catEntry.amount);
+                    } else {
+                        categoryMap.set(key, { ...catEntry });
+                    }
+                }
+
+                if (tx.merchant) {
+                    const mKey = tx.merchant.trim();
+                    merchantMap.set(mKey, (merchantMap.get(mKey) || 0) + (tx.amount || 0));
+                }
+            }
+        }
+    }
+
+    totalExpense = roundToCentavos(totalExpense);
+    totalIncome = roundToCentavos(totalIncome);
+    const netSavings = roundToCentavos(totalIncome - totalExpense);
+
+    // Format top categories sorted by amount descending
+    const sortedCategories = Array.from(categoryMap.values())
+        .sort((a, b) => b.amount - a.amount)
+        .slice(0, limitCategories)
+        .map(c => ({
+            category: c.category,
+            categoryId: c.categoryId,
+            amount: c.amount,
+            percentage: totalExpense > 0 ? roundToCentavos((c.amount / totalExpense) * 100) : 0
+        }));
+
+    // Find top merchant
+    let topMerchant: { name: string; amount: number } | null = null;
+    let maxMerchantSpend = 0;
+    for (const [merchant, spend] of merchantMap.entries()) {
+        if (spend > maxMerchantSpend) {
+            maxMerchantSpend = spend;
+            topMerchant = { name: merchant, amount: roundToCentavos(spend) };
+        }
+    }
+
+    return {
+        timeframe: timeframe.timeframe,
+        label: timeframe.label,
+        startDate: timeframe.formattedStart,
+        endDate: timeframe.formattedEnd,
+        timezone: timeframe.timezone,
+        currency,
+        totalExpense,
+        totalIncome,
+        netSavings,
+        transactionCount,
+        topCategories: sortedCategories,
+        topMerchant,
+        itemizedReceiptCount,
+        isCapped
+    };
+}
+
+// -----------------------------------------------------------------------------
+// 5. PERIOD COMPARISON ENGINE
+// -----------------------------------------------------------------------------
+
+/**
+ * Compares spending between two resolved periods.
+ */
+export function comparePeriods(
+    summaryA: SpendingSummary,
+    summaryB: SpendingSummary,
+    categoryName?: string
+): PeriodComparison {
+    const totalA = summaryA.totalExpense;
+    const totalB = summaryB.totalExpense;
+    const deltaAmount = roundToCentavos(totalA - totalB);
+
+    let percentageChange = 0;
+    if (totalB > 0) {
+        percentageChange = roundToCentavos(((totalA - totalB) / totalB) * 100);
+    } else if (totalA > 0) {
+        percentageChange = 100;
+    }
+
+    let trend: 'INCREASED' | 'DECREASED' | 'UNCHANGED' = 'UNCHANGED';
+    if (deltaAmount > 0.005) {
+        trend = 'INCREASED';
+    } else if (deltaAmount < -0.005) {
+        trend = 'DECREASED';
+    }
+
+    const metric = categoryName
+        ? `${categoryName} Spending Comparison`
+        : 'Total Operating Spending Comparison';
+
+    let pacingNote = '';
+    if (trend === 'INCREASED') {
+        pacingNote = `Spending increased by ₱${Math.abs(deltaAmount).toLocaleString('en-US', { minimumFractionDigits: 2 })} (+${Math.abs(percentageChange).toFixed(1)}%) compared to ${summaryB.label}.`;
+    } else if (trend === 'DECREASED') {
+        pacingNote = `Spending decreased by ₱${Math.abs(deltaAmount).toLocaleString('en-US', { minimumFractionDigits: 2 })} (-${Math.abs(percentageChange).toFixed(1)}%) compared to ${summaryB.label}.`;
+    } else {
+        pacingNote = `Spending remained unchanged compared to ${summaryB.label}.`;
+    }
+
+    return {
+        metric,
+        periodA: {
+            label: summaryA.label,
+            startDate: summaryA.startDate,
+            endDate: summaryA.endDate,
+            amount: totalA,
+            transactionCount: summaryA.transactionCount
+        },
+        periodB: {
+            label: summaryB.label,
+            startDate: summaryB.startDate,
+            endDate: summaryB.endDate,
+            amount: totalB,
+            transactionCount: summaryB.transactionCount
+        },
+        deltaAmount,
+        percentageChange,
+        trend,
+        pacingNote
+    };
+}
+
+// -----------------------------------------------------------------------------
+// 6. BALANCE SHEET SUMMARY ENGINE (INSTITUTIONAL GAAP)
+// -----------------------------------------------------------------------------
+
+/**
+ * Queries accounts, contacts, and investments to compute a real-time GAAP balance sheet.
+ * Filters out parent account groups to prevent double-counting.
+ */
+export async function calculateBalanceSheet(userId: string): Promise<BalanceSheetSummary> {
+    const accountsRef = adminDb.collection('users').doc(userId).collection('accounts');
+    const contactsRef = adminDb.collection('users').doc(userId).collection('contacts');
+    const investmentsRef = adminDb.collection('users').doc(userId).collection('investments');
+
+    const [accountsSnap, contactsSnap, investmentsSnap] = await Promise.all([
+        accountsRef.get(),
+        contactsRef.get(),
+        investmentsRef.get()
+    ]);
+
+    const accounts: RawAccountDoc[] = accountsSnap.docs.map(doc => ({
+        id: doc.id,
+        ...(doc.data() as Omit<RawAccountDoc, 'id'>)
+    }));
+
+    const contacts: RawContactDoc[] = contactsSnap.docs.map(doc => ({
+        id: doc.id,
+        ...(doc.data() as Omit<RawContactDoc, 'id'>)
+    }));
+
+    const investments: RawInvestmentDoc[] = investmentsSnap.docs.map(doc => ({
+        id: doc.id,
+        ...(doc.data() as Omit<RawInvestmentDoc, 'id'>)
+    }));
+
+    // Identify parent account groups to prevent double counting
+    const parentIds = new Set(accounts.map(a => a.parentAccountId).filter(Boolean));
+    const leafAccounts = accounts.filter(a => !parentIds.has(a.id));
+    const parentMap = new Map(accounts.map(a => [a.id, a.name]));
+
+    // 1. Liquid Assets: Bank, Wallets, Cash (leaf accounts, type !== 'credit')
+    const liquidAccounts = leafAccounts
+        .filter(a => a.type !== 'credit')
+        .map(a => {
+            const parentName = a.parentAccountId ? parentMap.get(a.parentAccountId) : null;
+            const displayName = parentName ? `${parentName} - ${a.name}` : (a.name || 'Account');
+            return {
+                id: a.id,
+                name: displayName,
+                type: a.type || 'bank',
+                balance: roundToCentavos(a.balance || 0)
+            };
+        });
+    const cashOnHand = roundToCentavos(liquidAccounts.reduce((sum, a) => sum + a.balance, 0));
+
+    // 2. Accounts Receivable: Contacts with positive balance (money owed to user)
+    const receivables = contacts.filter(c => (c.currentBalance || 0) > 0);
+    const totalReceivables = roundToCentavos(
+        receivables.reduce((sum, c) => sum + (c.currentBalance || 0), 0)
+    );
+
+    // 3. Investments Portfolio: Sum of currentValue
+    const totalInvestments = roundToCentavos(
+        investments.reduce((sum, h) => sum + (h.currentValue || 0), 0)
+    );
+
+    const totalAssets = roundToCentavos(cashOnHand + totalReceivables + totalInvestments);
+
+    // 4. Liabilities: Credit cards (leaf accounts, type === 'credit')
+    const creditCards = leafAccounts
+        .filter(a => a.type === 'credit')
+        .map(a => {
+            const parentName = a.parentAccountId ? parentMap.get(a.parentAccountId) : null;
+            const displayName = parentName ? `${parentName} - ${a.name}` : (a.name || 'Credit Card');
+            return {
+                id: a.id,
+                name: displayName,
+                balance: roundToCentavos(a.balance || 0),
+                creditLimit: a.creditLimit
+            };
+        });
+    const creditCardDebt = roundToCentavos(creditCards.reduce((sum, c) => sum + c.balance, 0));
+
+    // 5. Accounts Payable: Contacts with negative balance (money user owes)
+    const payables = contacts.filter(c => (c.currentBalance || 0) < 0);
+    const totalPayables = roundToCentavos(
+        payables.reduce((sum, c) => sum + Math.abs(c.currentBalance || 0), 0)
+    );
+
+    const totalLiabilities = roundToCentavos(creditCardDebt + totalPayables);
+
+    // 6. Equity: Net Worth (Total Assets - Total Liabilities)
+    const netWorth = roundToCentavos(totalAssets - totalLiabilities);
+    const isBalanced = Math.abs(totalAssets - (totalLiabilities + netWorth)) < 0.01;
+
+    return {
+        asOf: new Date().toISOString(),
+        currency: 'PHP',
+        cashOnHand,
+        liquidAccounts,
+        totalInvestments,
+        totalReceivables,
+        totalAssets,
+        creditCardDebt,
+        creditCards,
+        totalPayables,
+        totalLiabilities,
+        netWorth,
+        isBalanced
+    };
+}
+
+// -----------------------------------------------------------------------------
+// 7. DEBT (AR/AP) SUMMARY ENGINE
+// -----------------------------------------------------------------------------
+
+export interface AggregateDebtOptions {
+    type?: 'receivable' | 'payable' | 'all';
+    contactName?: string;
+    limit?: number;
+}
+
+/**
+ * Queries contacts to provide a deterministic summary of accounts receivable and payable.
+ */
+export async function calculateDebtSummary(
+    userId: string,
+    options: AggregateDebtOptions = {}
+): Promise<DebtSummary> {
+    const { type = 'receivable', contactName, limit = 5 } = options;
+
+    const contactsRef = adminDb.collection('users').doc(userId).collection('contacts');
+    const snapshot = await contactsRef.get();
+
+    let contacts: RawContactDoc[] = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...(doc.data() as Omit<RawContactDoc, 'id'>)
+    }));
+
+    if (contactName) {
+        const q = contactName.trim().toLowerCase();
+        contacts = contacts.filter(c => c.name?.toLowerCase().includes(q));
+    }
+
+    if (type === 'receivable') {
+        const debtors = contacts
+            .filter(c => (c.currentBalance || 0) > 0)
+            .sort((a, b) => (b.currentBalance || 0) - (a.currentBalance || 0));
+
+        const totalOutstanding = roundToCentavos(
+            debtors.reduce((sum, c) => sum + (c.currentBalance || 0), 0)
+        );
+
+        const topDebtors: DebtSummaryItem[] = debtors.slice(0, limit).map(c => ({
+            contactId: c.id,
+            contactName: c.name || 'Unnamed Contact',
+            balanceOwed: roundToCentavos(c.currentBalance || 0),
+            notes: c.notes
+        }));
+
+        return {
+            type: 'receivable',
+            totalOutstanding,
+            contactCount: debtors.length,
+            topDebtors
+        };
+    }
+
+    if (type === 'payable') {
+        const creditors = contacts
+            .filter(c => (c.currentBalance || 0) < 0)
+            .sort((a, b) => Math.abs(b.currentBalance || 0) - Math.abs(a.currentBalance || 0));
+
+        const totalOutstanding = roundToCentavos(
+            creditors.reduce((sum, c) => sum + Math.abs(c.currentBalance || 0), 0)
+        );
+
+        const topCreditors: DebtSummaryItem[] = creditors.slice(0, limit).map(c => ({
+            contactId: c.id,
+            contactName: c.name || 'Unnamed Contact',
+            balanceOwed: roundToCentavos(Math.abs(c.currentBalance || 0)),
+            notes: c.notes
+        }));
+
+        return {
+            type: 'payable',
+            totalOutstanding,
+            contactCount: creditors.length,
+            topCreditors
+        };
+    }
+
+    // type === 'all'
+    const debtors = contacts
+        .filter(c => (c.currentBalance || 0) > 0)
+        .sort((a, b) => (b.currentBalance || 0) - (a.currentBalance || 0));
+
+    const creditors = contacts
+        .filter(c => (c.currentBalance || 0) < 0)
+        .sort((a, b) => Math.abs(b.currentBalance || 0) - Math.abs(a.currentBalance || 0));
+
+    const totalReceivable = roundToCentavos(
+        debtors.reduce((sum, c) => sum + (c.currentBalance || 0), 0)
+    );
+    const totalPayable = roundToCentavos(
+        creditors.reduce((sum, c) => sum + Math.abs(c.currentBalance || 0), 0)
+    );
+    const netBalance = roundToCentavos(totalReceivable - totalPayable);
+
+    const topDebtors: DebtSummaryItem[] = debtors.slice(0, limit).map(c => ({
+        contactId: c.id,
+        contactName: c.name || 'Unnamed Contact',
+        balanceOwed: roundToCentavos(c.currentBalance || 0),
+        notes: c.notes
+    }));
+
+    const topCreditors: DebtSummaryItem[] = creditors.slice(0, limit).map(c => ({
+        contactId: c.id,
+        contactName: c.name || 'Unnamed Contact',
+        balanceOwed: roundToCentavos(Math.abs(c.currentBalance || 0)),
+        notes: c.notes
+    }));
+
+    return {
+        type: 'all',
+        totalReceivable,
+        totalPayable,
+        netBalance,
+        contactCount: debtors.length + creditors.length,
+        topDebtors,
+        topCreditors
+    };
+}

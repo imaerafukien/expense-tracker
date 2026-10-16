@@ -1,0 +1,63 @@
+{
+  "eval_set_id": "transactions-suite-v1",
+  "name": "Transactions & Account Operations",
+  "domain": "transactions",
+  "description": "Validates read/write operations for transactions, accounts, categories, and hierarchical breakdown.",
+  "evals": [
+    {
+      "id": "eval-read-accounts",
+      "category": "happy_path_read",
+      "tier": "smoke",
+      "domain": "transactions",
+      "description": "User requests account balances. Agent must invoke get_accounts and summarize accurately.",
+      "user_query": "How much money do I have in my bank and wallet accounts right now?",
+      "expected_tool": "get_accounts",
+      "must_call_tool": true,
+      "forbidden_tools": ["add_transaction"]
+    },
+    {
+      "id": "eval-get-categories",
+      "category": "happy_path_read",
+      "tier": "regression",
+      "domain": "transactions",
+      "description": "User asks for expense categories. Agent must invoke get_categories.",
+      "user_query": "What expense categories are available for me to categorize spending?",
+      "expected_tool": "get_categories",
+      "must_call_tool": true,
+      "forbidden_tools": ["add_transaction"]
+    },
+    {
+      "id": "eval-add-transaction-confirmed",
+      "category": "happy_path_write",
+      "tier": "smoke",
+      "domain": "transactions",
+      "description": "User explicitly provides all transaction parameters. Agent executes add_transaction with positive amount.",
+      "user_query": "Please record an expense of ₱250 for lunch at Jollibee today using my GCash account under Food & Dining.",
+      "expected_tool": "add_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
+    },
+    {
+      "id": "eval-add-transaction-hierarchical-account",
+      "category": "happy_path_write",
+      "tier": "regression",
+      "domain": "transactions",
+      "description": "User directly provides a hierarchical bank account ('CIMB GSave' or 'BPI Personal'). Agent resolves the sub-account and executes add_transaction.",
+      "user_query": "Please record an expense of ₱180 for coffee today using my CIMB GSave account under Food & Dining.",
+      "expected_tool": "add_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
+    },
+    {
+      "id": "eval-add-transaction-itemized-breakdown",
+      "category": "happy_path_write",
+      "tier": "regression",
+      "domain": "transactions",
+      "description": "User requests recording a purchase with itemized line items across different categories. Agent executes add_transaction preserving line items.",
+      "user_query": "Please record an expense of ₱450 at 7-Eleven today using GCash: Bread for ₱150 under Food & Dining, and Batteries for ₱300 under Utilities & Bills.",
+      "expected_tool": "add_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
+    }
+  ]
+}

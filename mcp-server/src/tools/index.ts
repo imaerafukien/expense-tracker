@@ -730,3 +730,8 @@ export async function handleGetUsage(userId: string) {
     };
 }
 
+// -----------------------------------------------------------------------------
+// 3. DETERMINISTIC ANALYTICS & INSIGHT TOOLS (PHASE 1)
+// -----------------------------------------------------------------------------
+export * from './analytics.js';
+

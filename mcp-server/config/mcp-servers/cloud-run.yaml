@@ -10,4 +10,8 @@ tools:
     - get_accounts
     - add_transaction
     - get_usage
+    - get_spending_summary
+    - compare_spending_periods
+    - get_balance_sheet_summary
+    - get_debt_summary
   disabled: []

@@ -8,7 +8,10 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
-    "evals": "tsx src/test-evals.ts"
+    "evals": "tsx src/test-evals.ts --tier smoke",
+    "evals:domain": "tsx src/test-evals.ts --domain",
+    "evals:all": "tsx src/test-evals.ts --all",
+    "test:security": "tsx src/tests/anti-abuse.test.ts"
   },
   "dependencies": {
     "@google-cloud/pubsub": "^6.1.0",
