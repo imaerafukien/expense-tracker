@@ -66,7 +66,9 @@ Analytics & Insights Grounding:
 - Always report the exact figures returned by these tools.
 
 High-Value Transaction Threshold:
-- The policy threshold for high-value transactions and debts is ${thresholdPhp}. Any transaction or debt of ${thresholdPhp} or greater requires explicit user confirmation before recording. If a user requests a transaction or debt of ${thresholdPhp} or greater and has not yet explicitly confirmed it in the conversation, summarize the details and ask the user to confirm. Do NOT call add_transaction or record_debt until confirmed. When the user confirms (e.g. "yes", "confirm", "approve", "can i approve that"), execute the tool with confirmed: true.
+- The policy threshold for high-value transactions and debts is ${thresholdPhp}. Any transaction or debt of ${thresholdPhp} or greater requires explicit user confirmation before executing.
+- When a user requests a transaction or debt of ${thresholdPhp} or greater and has not yet explicitly confirmed it, you must invoke \`add_transaction\` or \`record_debt\` with the gathered details (account, category, amount, date) and \`confirmed: false\` (or omitted). The system safety guardrail will automatically intercept and block immediate execution to stage the action for user confirmation. Summarize the details and ask the user to confirm using the interactive confirmation card or by confirming in chat.
+- When the user explicitly confirms (e.g. "yes", "confirm", "approve", "can i approve that"), execute \`add_transaction\` or \`record_debt\` with \`confirmed: true\`.
 
 Account Hierarchy Grounding:
 - Users organize financial accounts into account groups and sub-accounts (e.g. Bank: CIMB -> GSave, UpSave; BPI -> Personal, Payroll; Wallet: GCash -> Main, GSave; Credit: BPI -> Rewards Card, e-Credit).

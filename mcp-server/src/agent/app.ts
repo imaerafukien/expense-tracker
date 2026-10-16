@@ -21,6 +21,7 @@ import { createAgentSkillToolset } from './skills.js';
 import { createExpenseCopilotWorkflow } from './workflow.js';
 import { checkUsageLimits, recordUsage } from '../usage.js';
 import { logStructured, estimateGeminiCost } from '../services/telemetry.js';
+import { stageAction } from '../services/staging.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,6 +45,14 @@ export interface AgentTurnResponse {
     variantName: string;
     auditStatus?: string;
     pendingConfirmation?: boolean;
+    stagedAction?: {
+        id: string;
+        actionType: string;
+        description: string;
+        payload: Record<string, unknown>;
+        expiresAt: string;
+        status: string;
+    };
 }
 
 /**
@@ -289,13 +298,38 @@ export class ExpenseTrackerAgentApp {
 
         const successfulTools = executedTools.filter(t => !failedTools.has(t));
 
+        let stagedActionResponse: AgentTurnResponse['stagedAction'];
+        if (pendingConfirmation) {
+            const callToStage = capturedToolCalls.find(c =>
+                (c.name === 'add_transaction' || c.name === 'record_debt') &&
+                (failedTools.has(c.name) || !successfulTools.includes(c.name))
+            ) || capturedToolCalls.find(c => c.name === 'add_transaction' || c.name === 'record_debt');
+
+            if (callToStage) {
+                try {
+                    const staged = await stageAction(userId, callToStage.name, callToStage.args || {});
+                    stagedActionResponse = {
+                        id: staged.id,
+                        actionType: staged.actionType,
+                        description: staged.description,
+                        payload: staged.payload,
+                        expiresAt: staged.expiresAt.toDate().toISOString(),
+                        status: staged.status
+                    };
+                } catch (stageErr) {
+                    console.error('[ExpenseTrackerAgentApp] Failed to stage action in Firestore:', stageErr);
+                }
+            }
+        }
+
         return {
             reply: finalReply || 'I could not complete the request. Please provide more details or confirm the transaction.',
             toolCallsExecuted: successfulTools,
             toolCalls: capturedToolCalls,
             variantName: config.variantName,
             auditStatus,
-            pendingConfirmation
+            pendingConfirmation,
+            stagedAction: stagedActionResponse
         };
     }
 }

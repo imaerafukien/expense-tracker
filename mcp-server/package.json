@@ -11,7 +11,7 @@
     "evals": "tsx src/test-evals.ts --tier smoke",
     "evals:domain": "tsx src/test-evals.ts --domain",
     "evals:all": "tsx src/test-evals.ts --all",
-    "test:unit": "tsx src/analytics/test-analytics.ts && tsx src/tests/test-contacts-debts.ts && tsx src/tests/anti-abuse.test.ts",
+    "test:unit": "tsx src/analytics/test-analytics.ts && tsx src/tests/test-contacts-debts.ts && tsx src/tests/anti-abuse.test.ts && tsx src/tests/test-staging.ts",
     "test:security": "tsx src/tests/anti-abuse.test.ts"
   },
   "dependencies": {

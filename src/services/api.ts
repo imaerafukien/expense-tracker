@@ -110,10 +110,21 @@ export interface ChatPayload {
     message: string;
 }
 
+export interface StagedActionDto {
+    id: string;
+    actionType: string;
+    description: string;
+    payload: Record<string, unknown>;
+    expiresAt: string;
+    status: 'pending' | 'confirmed' | 'cancelled' | 'expired';
+}
+
 export interface ChatResponse {
     success: boolean;
     reply: string;
     toolCallsExecuted?: string[];
+    pendingConfirmation?: boolean;
+    stagedAction?: StagedActionDto;
 }
 
 export interface UsageSummary {
@@ -343,6 +354,49 @@ export const api = {
     ): Promise<UsageResponse> {
         const options = normalizeOptions(optionsOrUser);
         return request<UsageResponse>('/api/usage', {
+            method: 'GET',
+            ...options,
+        });
+    },
+
+    /**
+     * Confirms and triggers execution of a staged action on the serverless backend.
+     */
+    async confirmAction(
+        actionId: string,
+        optionsOrUser?: RequestOptions | User | null
+    ): Promise<{ success: boolean; result?: unknown; message: string }> {
+        const options = normalizeOptions(optionsOrUser);
+        return request<{ success: boolean; result?: unknown; message: string }>('/api/chat/confirm-action', {
+            method: 'POST',
+            body: { actionId },
+            ...options,
+        });
+    },
+
+    /**
+     * Cancels a pending staged action on the serverless backend.
+     */
+    async cancelAction(
+        actionId: string,
+        optionsOrUser?: RequestOptions | User | null
+    ): Promise<{ success: boolean; message: string }> {
+        const options = normalizeOptions(optionsOrUser);
+        return request<{ success: boolean; message: string }>('/api/chat/cancel-action', {
+            method: 'POST',
+            body: { actionId },
+            ...options,
+        });
+    },
+
+    /**
+     * Retrieves currently pending staged actions for the authenticated user.
+     */
+    async getStagedActions(
+        optionsOrUser?: RequestOptions | User | null
+    ): Promise<{ success: boolean; stagedActions: StagedActionDto[] }> {
+        const options = normalizeOptions(optionsOrUser);
+        return request<{ success: boolean; stagedActions: StagedActionDto[] }>('/api/chat/staged-actions', {
             method: 'GET',
             ...options,
         });

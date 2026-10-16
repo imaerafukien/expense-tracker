@@ -42,6 +42,7 @@ import {
 import { getUserUsageSummary } from './usage.js';
 import { parseReceiptWithGemini } from './services/gemini.js';
 import { getExpenseAgentApp } from './agent/app.js';
+import { confirmStagedAction, cancelStagedAction, getPendingStagedActions } from './services/staging.js';
 
 dotenv.config();
 
@@ -640,6 +641,84 @@ app.post('/api/chat', authenticateToken, antiAbuseMiddleware, async (req: Authen
     } catch (error: unknown) {
         console.error('Error in agent chat:', error);
         const msg = error instanceof Error ? error.message : 'Failed to run chat co-pilot.';
+        res.status(500).json({ error: msg });
+    }
+});
+
+// -----------------------------------------------------------------------------
+// 7b. HUMAN-IN-THE-LOOP STATELESS STAGING ENDPOINTS (Cloud Run Resilient)
+// -----------------------------------------------------------------------------
+app.post(['/chat/confirm-action', '/api/chat/confirm-action'], authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    const { actionId } = req.body;
+
+    if (!actionId || typeof actionId !== 'string') {
+        res.status(400).json({ error: 'Missing required string field: actionId' });
+        return;
+    }
+
+    try {
+        const result = await confirmStagedAction(userId, actionId);
+        if (!result.success) {
+            res.status(400).json({ error: result.error || 'Failed to confirm staged action' });
+            return;
+        }
+
+        res.json({
+            success: true,
+            result: result.result,
+            message: 'Action confirmed and executed successfully.'
+        });
+    } catch (error: unknown) {
+        console.error('[STAGING] Error confirming action:', error);
+        const msg = error instanceof Error ? error.message : 'Internal error confirming action.';
+        res.status(500).json({ error: msg });
+    }
+});
+
+app.post(['/chat/cancel-action', '/api/chat/cancel-action'], authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    const { actionId } = req.body;
+
+    if (!actionId || typeof actionId !== 'string') {
+        res.status(400).json({ error: 'Missing required string field: actionId' });
+        return;
+    }
+
+    try {
+        const result = await cancelStagedAction(userId, actionId);
+        if (!result.success) {
+            res.status(400).json({ error: result.message || 'Failed to cancel staged action' });
+            return;
+        }
+
+        res.json({
+            success: true,
+            message: result.message || 'Action cancelled.'
+        });
+    } catch (error: unknown) {
+        console.error('[STAGING] Error cancelling action:', error);
+        const msg = error instanceof Error ? error.message : 'Internal error cancelling action.';
+        res.status(500).json({ error: msg });
+    }
+});
+
+app.get(['/chat/staged-actions', '/api/chat/staged-actions'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    try {
+        const stagedActions = await getPendingStagedActions(userId);
+        const formatted = stagedActions.map(a => ({
+            id: a.id,
+            actionType: a.actionType,
+            description: a.description,
+            payload: a.payload,
+            expiresAt: a.expiresAt?.toDate ? a.expiresAt.toDate().toISOString() : new Date(a.expiresAt as unknown as string).toISOString(),
+            status: a.status
+        }));
+        res.json({ success: true, stagedActions: formatted });
+    } catch (error: unknown) {
+        console.error('[STAGING] Error fetching staged actions:', error);
+        const msg = error instanceof Error ? error.message : 'Failed to fetch staged actions.';
         res.status(500).json({ error: msg });
     }
 });

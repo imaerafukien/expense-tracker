@@ -1,13 +1,14 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { api, ApiError } from '../services/api';
-import { Sparkles, X, Send, Bot, Database, RotateCcw } from 'lucide-react';
+import { api, ApiError, type StagedActionDto } from '../services/api';
+import { Sparkles, X, Send, Bot, Database, RotateCcw, ShieldAlert, CheckCircle2, XCircle } from 'lucide-react';
 import './AiChatDrawer.css';
 
 interface Message {
     role: 'user' | 'model';
     text: string;
     toolsExecuted?: string[];
+    stagedAction?: StagedActionDto;
 }
 
 interface AiChatDrawerProps {
@@ -39,6 +40,7 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
 
     const [input, setInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
+    const [actionInProgress, setActionInProgress] = useState<string | null>(null);
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
     // Persist chat history to sessionStorage whenever messages update
@@ -64,6 +66,85 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
             sessionStorage.removeItem(storageKey);
         } catch {
             // ignore
+        }
+    };
+
+    const handleConfirmStagedAction = async (actionId: string) => {
+        const targetMsg = messages.find(m => m.stagedAction?.id === actionId);
+        const description = targetMsg?.stagedAction?.description || 'Action';
+        setActionInProgress(actionId);
+
+        try {
+            await api.confirmAction(actionId, user);
+            setMessages(prev => prev.map(m => {
+                if (m.stagedAction?.id === actionId) {
+                    return {
+                        ...m,
+                        stagedAction: {
+                            ...m.stagedAction,
+                            status: 'confirmed'
+                        }
+                    };
+                }
+                return m;
+            }));
+            setMessages(prev => [
+                ...prev,
+                {
+                    role: 'model',
+                    text: `✅ Confirmed and executed: ${description}`
+                }
+            ]);
+        } catch (error: unknown) {
+            console.error('Error confirming staged action:', error);
+            const errText = error instanceof Error ? error.message : 'Failed to confirm action.';
+            setMessages(prev => [
+                ...prev,
+                {
+                    role: 'model',
+                    text: `⚠️ Error confirming action: ${errText}`
+                }
+            ]);
+        } finally {
+            setActionInProgress(null);
+        }
+    };
+
+    const handleCancelStagedAction = async (actionId: string) => {
+        setActionInProgress(actionId);
+        try {
+            await api.cancelAction(actionId, user);
+            setMessages(prev => prev.map(m => {
+                if (m.stagedAction?.id === actionId) {
+                    return {
+                        ...m,
+                        stagedAction: {
+                            ...m.stagedAction,
+                            status: 'cancelled'
+                        }
+                    };
+                }
+                return m;
+            }));
+            setMessages(prev => [
+                ...prev,
+                {
+                    role: 'model',
+                    text: 'Action cancelled.'
+                }
+            ]);
+        } catch (error: unknown) {
+            console.error('Error cancelling staged action:', error);
+            const errText = error instanceof Error ? error.message : 'Failed to cancel action.';
+            setMessages(prev => [
+                ...prev,
+                {
+                    role: 'model',
+                    text: `⚠️ Error cancelling action: ${errText}`
+                }
+            ]);
+        } finally {
+            setActionInProgress(null);
         }
     };
 
@@ -96,7 +177,12 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
             const replyText = data.reply || 'Action processed.';
             const tools = data.toolCallsExecuted || [];
 
-            setMessages([...updatedMessages, { role: 'model', text: replyText, toolsExecuted: tools }]);
+            setMessages([...updatedMessages, {
+                role: 'model',
+                text: replyText,
+                toolsExecuted: tools,
+                stagedAction: data.stagedAction
+            }]);
         } catch (error: unknown) {
             console.error('Chat error:', error);
             let errText = 'Sorry, I encountered an issue connecting to the AI co-pilot service.';
@@ -148,6 +234,41 @@ export default function AiChatDrawer({ isOpen, onClose }: AiChatDrawerProps) {
                             <div className="ai-message-bubble">
                                 {msg.text}
                             </div>
+                            {msg.stagedAction && (
+                                <div className={`ai-staged-action-card ${msg.stagedAction.status}`}>
+                                    <div className="ai-staged-header">
+                                        <ShieldAlert size={16} />
+                                        <span>Confirmation Required</span>
+                                    </div>
+                                    <p className="ai-staged-description">{msg.stagedAction.description}</p>
+                                    {msg.stagedAction.status === 'pending' ? (
+                                        <div className="ai-staged-actions">
+                                            <button
+                                                type="button"
+                                                className="ai-btn-confirm"
+                                                disabled={actionInProgress === msg.stagedAction.id}
+                                                onClick={() => handleConfirmStagedAction(msg.stagedAction!.id)}
+                                            >
+                                                <CheckCircle2 size={14} />
+                                                <span>Confirm</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="ai-btn-cancel"
+                                                disabled={actionInProgress === msg.stagedAction.id}
+                                                onClick={() => handleCancelStagedAction(msg.stagedAction!.id)}
+                                            >
+                                                <XCircle size={14} />
+                                                <span>Cancel</span>
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <div className="ai-staged-badge">
+                                            {msg.stagedAction.status === 'confirmed' ? '✓ Confirmed & Executed' : '✗ Cancelled'}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                             {msg.toolsExecuted && msg.toolsExecuted.length > 0 && (
                                 <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                                     {msg.toolsExecuted.map(t => (
