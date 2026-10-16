@@ -1,28 +1,27 @@
-# 📋 Expense Tracker — Session Handoff: Production Release `a205b98`
+# 📋 Expense Tracker — Session Handoff: Production Release `1c03d10`
 
-> **Date**: October 15, 2026
+> **Date**: October 17, 2026
 > **Repository**: `imaerafukien/expense-tracker`
-> **Current Branches**: `main` (production live) & `staging` (in sync)
+> **Current Branches**: `main` (production live) & `staging` (in sync at `1c03d10`)
 > **Target Audience**: Junior Developer & Next AI Pair Programmer
 
 ---
 
 ## 0. TL;DR — Where We Left Off
 
-- Resolved all `/code-review` findings across Combobox, Modal error handling, and account hierarchy logic.
-- Implemented **WAI-ARIA accessibility** (`role="combobox"`, `aria-activedescendant`, `aria-controls`, and option IDs).
-- Synchronized keyboard navigation and visual highlights with `selectableItems` index mapping.
-- Added Enter-key creation guards and inline error handling for category creation.
-- Extracted shared account combobox formatting to `buildAccountSelectOptions` in `src/utils/accountHierarchy.ts`.
-- Converted account group pickers in `SettingsPage.tsx` to standardized Comboboxes.
-- Renamed component booleans to adhere to CONTRIBUTING.md conventions (`isDisabled`, `isClearable`, `hasCreateAction`, `hasLabel`).
-- Passed all code quality gates: `npm run check-all` (0 errors, 0 warnings).
+- Completed and released all 4 phases of the **AI Financial Co-Pilot Expansion** powered by **Google ADK 2.0** and **Gemini 2.5/3.8 Flash**.
+- **Phase 1 (Deterministic Analytics)**: Added `get_spending_summary`, `compare_spending_periods`, `get_balance_sheet_summary`, and `get_debt_summary` with zero LLM mental math, receipt proration, and Manila timezone grounding.
+- **Phase 2 (Contacts & Debts Parity)**: Added `get_contacts`, `create_contact`, `get_debts`, and `record_debt` with atomic Firestore ledger adjustments and real-time frontend listener sync.
+- **Phase 3 (Stateless Cloud Run HITL Infrastructure)**: Built Firestore-backed `staged_actions` pipeline with 5-minute TTL, dedicated confirm/cancel REST endpoints, and interactive UI confirmation cards with auto-resolution.
+- **Phase 4 (Transactions Lifecycle CRUD & Natural-Language Discovery)**: Implemented atomic `update_transaction` (with dual-account balance reversal and asset/liability sign rules), `delete_transaction` (with balance restoration), `record_debt_payment` (with balancing transactions), and `get_transactions` discovery tooling to eliminate raw ID input hurdles.
+- Decoupled account hierarchy utilities into `accounts.ts` and enforced leaf-account validation and parent group protection (`isParent: true`).
+- Passed all code quality gates: 52/52 unit tests passed (`npm run test:unit`), 14/14 smoke eval scenarios passed (`npm run evals`), 0 TypeScript errors, 0 ESLint errors.
 
 ### Status & Next Steps
 
 1. **Committed and Merged**:
-   - `staging`: Commit `a205b98` pushed to `origin/staging` ✅
-   - `main`: Merged `staging` (fast-forward) and pushed to `origin/main` ✅
+   - `staging`: Commit `1c03d10` pushed to `origin/staging` ✅
+   - `main`: Merged `staging` (fast-forward) and pushed to `origin/main` at `1c03d10` ✅
 2. **Deployed to Staging Environment**: `./deploy.ps1 -Environment staging` ✅
    - Preview Channel: [https://meowie-accounts-b85ee--staging-jjwbvn8h.web.app](https://meowie-accounts-b85ee--staging-jjwbvn8h.web.app)
    - Staging Cloud Run Backend: [https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app](https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app)
