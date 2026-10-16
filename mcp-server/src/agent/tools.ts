@@ -14,6 +14,7 @@ import {
     CreateContactSchema,
     GetDebtsSchema,
     RecordDebtSchema,
+    GetTransactionsSchema,
     UpdateTransactionSchema,
     DeleteTransactionSchema,
     RecordDebtPaymentSchema,
@@ -30,6 +31,7 @@ import {
     handleCreateContact,
     handleGetDebts,
     handleRecordDebt,
+    handleGetTransactions,
     handleUpdateTransaction,
     handleDeleteTransaction,
     handleRecordDebtPayment
@@ -210,6 +212,16 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
         }
     });
 
+    const getTransactionsTool = new FunctionTool({
+        name: 'get_transactions',
+        description: 'Query and discover past transactions with optional filters (search query, category, account, type, date range, limit). Use when the user asks to find, list, update, or delete a transaction but has not provided its exact transactionId.',
+        parameters: GetTransactionsSchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleGetTransactions(effectiveUserId, args as z.infer<typeof GetTransactionsSchema>);
+        }
+    });
+
     const updateTransactionTool = new FunctionTool({
         name: 'update_transaction',
         description: 'Update an existing financial transaction (e.g. change amount, category, account, date, merchant, or notes). For unconfirmed high-value requests (>= ₱25,000), invoke with confirmed: false (or omit confirmed) so the safety policy can intercept and stage an interactive confirmation card for the user. When explicitly confirmed, invoke with confirmed: true.',
@@ -254,6 +266,7 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
         createContactTool,
         getDebtsTool,
         recordDebtTool,
+        getTransactionsTool,
         updateTransactionTool,
         deleteTransactionTool,
         recordDebtPaymentTool

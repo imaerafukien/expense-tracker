@@ -3,6 +3,21 @@ import { adminDb } from '../firebase.js';
 import { Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { getUserUsageSummary } from '../usage.js';
 import { calculateAccountBalanceDelta } from './transactions.js';
+import type { AccountDoc } from './accounts.js';
+import {
+    GetAccountsSchema,
+    enrichAccountsWithHierarchy,
+    resolveAccountFromList,
+    handleGetAccounts
+} from './accounts.js';
+
+export type { AccountDoc };
+export {
+    GetAccountsSchema,
+    enrichAccountsWithHierarchy,
+    resolveAccountFromList,
+    handleGetAccounts
+};
 
 // -----------------------------------------------------------------------------
 // 1. ZOD VALIDATION SCHEMAS
@@ -21,8 +36,6 @@ export const CreateCategorySchema = z.object({
     parentCategoryId: z.string().optional()
         .describe("Optional parent category ID to nest this category under.")
 });
-
-export const GetAccountsSchema = z.object({});
 
 export const GetUsageSchema = z.object({});
 
@@ -81,17 +94,6 @@ interface CategoryDoc {
     hasChildren?: boolean;
 }
 
-export interface AccountDoc {
-    id: string;
-    name?: string;
-    type?: string;
-    balance?: number;
-    color?: string;
-    parentAccountId?: string;
-    parentAccountName?: string;
-    fullName?: string;
-    isParent?: boolean;
-}
 
 /**
  * Enriches a flat list of category documents with parent names, breadcrumb paths,
@@ -224,167 +226,6 @@ export async function handleCreateCategory(userId: string, args: z.infer<typeof 
         created: true,
         message: `Successfully created ${args.type} category '${formattedName}'.`
     };
-}
-
-/**
- * Enriches a flat list of account documents with parent bank group names,
- * composite display names (e.g. "BPI - Personal"), and parent flags.
- */
-export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountDoc[] {
-    const accountMap = new Map<string, AccountDoc>();
-    const parentIdSet = new Set<string>();
-
-    for (const acc of rawAccounts) {
-        accountMap.set(acc.id, acc);
-        if (acc.parentAccountId) {
-            parentIdSet.add(acc.parentAccountId);
-        }
-    }
-
-    return rawAccounts.map(acc => {
-        const isParent = parentIdSet.has(acc.id);
-        let parentAccountName: string | undefined;
-        let fullName = acc.name || 'Unnamed Account';
-
-        if (acc.parentAccountId) {
-            const parent = accountMap.get(acc.parentAccountId);
-            if (parent?.name) {
-                parentAccountName = parent.name;
-                fullName = `${parent.name} - ${acc.name}`;
-            }
-        }
-
-        return {
-            ...acc,
-            parentAccountName,
-            fullName,
-            isParent: isParent || undefined
-        };
-    });
-}
-
-/**
- * Resolves an account identifier or user-provided name string against
- * the user's enriched account list with hierarchical tolerance.
- */
-export function resolveAccountFromList(
-    enrichedAccounts: AccountDoc[],
-    query: string
-): { account?: AccountDoc; error?: string } {
-    const q = query.trim().toLowerCase();
-    if (!q) {
-        return { error: 'No account specified.' };
-    }
-
-    // 1. Direct ID match
-    const byId = enrichedAccounts.find(a => a.id === query);
-    if (byId) {
-        if (byId.isParent) {
-            const children = enrichedAccounts
-                .filter(a => a.parentAccountId === byId.id)
-                .map(a => a.name)
-                .filter(Boolean);
-            return {
-                error: `Account '${byId.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byId.name} - ${children[0]}').`
-            };
-        }
-        return { account: byId };
-    }
-
-    // 2. Exact fullName match (e.g. "BPI - Personal")
-    const byFullName = enrichedAccounts.find(a => a.fullName?.toLowerCase() === q);
-    if (byFullName) {
-        if (byFullName.isParent) {
-            const children = enrichedAccounts
-                .filter(a => a.parentAccountId === byFullName.id)
-                .map(a => a.name)
-                .filter(Boolean);
-            return {
-                error: `Account '${byFullName.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byFullName.name} - ${children[0]}').`
-            };
-        }
-        return { account: byFullName };
-    }
-
-    // 3. Normalized string match without dashes or punctuation (e.g. "BPI Personal" matching "BPI - Personal")
-    const normalize = (s: string) => s.replace(/[^a-z0-9]/gi, '').toLowerCase();
-    const qNormalized = normalize(q);
-    const byNormalizedFullName = enrichedAccounts.find(a => a.fullName && normalize(a.fullName) === qNormalized);
-    if (byNormalizedFullName) {
-        if (byNormalizedFullName.isParent) {
-            const children = enrichedAccounts
-                .filter(a => a.parentAccountId === byNormalizedFullName.id)
-                .map(a => a.name)
-                .filter(Boolean);
-            return {
-                error: `Account '${byNormalizedFullName.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use.`
-            };
-        }
-        return { account: byNormalizedFullName };
-    }
-
-    // 4. Exact name match (e.g. "Personal" or "GCash")
-    const byName = enrichedAccounts.filter(a => a.name?.toLowerCase() === q);
-    if (byName.length === 1) {
-        const candidate = byName[0];
-        if (candidate.isParent) {
-            const children = enrichedAccounts
-                .filter(a => a.parentAccountId === candidate.id)
-                .map(a => a.name)
-                .filter(Boolean);
-            return {
-                error: `Account '${candidate.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${candidate.name} - ${children[0]}').`
-            };
-        }
-        return { account: candidate };
-    } else if (byName.length > 1) {
-        const candidates = byName.map(a => a.fullName || a.name).join(', ');
-        return {
-            error: `Multiple accounts matched '${query}': ${candidates}. Please specify the full name (e.g. '${byName[0].fullName}').`
-        };
-    }
-
-    // 5. Parent + child token match on leaf accounts (e.g. "bpi personal account")
-    const leafAccounts = enrichedAccounts.filter(a => !a.isParent);
-    const tokenMatch = leafAccounts.filter(a => {
-        if (!a.fullName) return false;
-        const tokens = a.fullName.toLowerCase().split(/[\s-]+/).filter(Boolean);
-        return tokens.every(tok => q.includes(tok));
-    });
-    if (tokenMatch.length === 1) {
-        return { account: tokenMatch[0] };
-    }
-
-    // Not found - return list of available leaf accounts
-    const available = leafAccounts
-        .map(a => a.fullName || a.name)
-        .filter(Boolean);
-
-    return {
-        error: `Account '${query}' does not exist. Available accounts: ${available.join(', ') || 'none'}. Please ask the user which account to use.`
-    };
-}
-
-export async function handleGetAccounts(userId: string): Promise<AccountDoc[]> {
-    const accountsRef = adminDb.collection('users').doc(userId).collection('accounts');
-    const snapshot = await accountsRef.orderBy('name', 'asc').get();
-
-    if (snapshot.empty) {
-        // Return standard defaults if none exist in user document
-        return [
-            { id: 'default_cash', name: 'Cash on Hand', fullName: 'Cash on Hand', type: 'cash', balance: 0 },
-            { id: 'default_bpi', name: 'BPI Personal', fullName: 'BPI Personal', type: 'bank', balance: 0 },
-            { id: 'default_gcash', name: 'GCash', fullName: 'GCash', type: 'wallet', balance: 0 },
-            { id: 'default_maya', name: 'Maya', fullName: 'Maya', type: 'wallet', balance: 0 },
-        ];
-    }
-
-    const rawAccounts: AccountDoc[] = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...(doc.data() as Omit<AccountDoc, 'id'>)
-    }));
-
-    return enrichAccountsWithHierarchy(rawAccounts);
 }
 
 

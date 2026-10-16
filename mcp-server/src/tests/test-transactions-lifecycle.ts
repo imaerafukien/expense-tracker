@@ -1,9 +1,11 @@
 import { Timestamp } from 'firebase-admin/firestore';
 import {
+    GetTransactionsSchema,
     UpdateTransactionSchema,
     DeleteTransactionSchema,
     RecordDebtPaymentSchema,
     calculateAccountBalanceDelta,
+    handleGetTransactions,
     handleUpdateTransaction,
     handleDeleteTransaction,
     handleRecordDebtPayment,
@@ -92,6 +94,28 @@ class MockCollectionRef {
             });
         }
         return { docs, empty: docs.length === 0 };
+    }
+
+    orderBy(_field?: string, _dir?: string) {
+        return {
+            orderBy: (f?: string, d?: string) => this.orderBy(f, d),
+            limit: (n?: number) => ({
+                get: async () => {
+                    const snap = await this.get();
+                    return { ...snap, docs: typeof n === 'number' ? snap.docs.slice(0, n) : snap.docs };
+                }
+            }),
+            get: () => this.get()
+        };
+    }
+
+    limit(n?: number) {
+        return {
+            get: async () => {
+                const snap = await this.get();
+                return { ...snap, docs: typeof n === 'number' ? snap.docs.slice(0, n) : snap.docs };
+            }
+        };
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -230,10 +254,18 @@ async function runTransactionsLifecycleTests() {
             amount: 0,
             accountId: 'acc_bpi'
         });
+        const validGetTransactions = GetTransactionsSchema.safeParse({
+            searchQuery: 'Groceries',
+            limit: 10
+        });
+        const invalidGetTransactionsType = GetTransactionsSchema.safeParse({
+            type: 'invalid_type'
+        });
 
         const passed = validUpdate.success && !invalidUpdateAmount.success &&
                        validDelete.success && !invalidDelete.success &&
-                       validDebtPayment.success && !invalidDebtPayment.success;
+                       validDebtPayment.success && !invalidDebtPayment.success &&
+                       validGetTransactions.success && !invalidGetTransactionsType.success;
 
         results.push({
             name: 'Zod Schemas: Update, Delete, RecordDebtPayment validation',
@@ -745,6 +777,259 @@ async function runTransactionsLifecycleTests() {
     } finally {
         resetTxDbForTesting();
         resetStagingDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. GET_TRANSACTIONS: DISCOVERY TOOL (SEARCH, CATEGORY, DATE, LIMIT)
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        txCol.doc('tx_disc_01').set({
+            userId,
+            date: '2026-10-15',
+            type: 'expense',
+            amount: 35000,
+            category: 'Electronics',
+            account: 'BPI - Personal',
+            merchant: 'Apple Store Power Mac',
+            note: 'MacBook Pro M3 purchase'
+        });
+        txCol.doc('tx_disc_02').set({
+            userId,
+            date: '2026-10-14',
+            type: 'expense',
+            amount: 450,
+            category: 'Food & Dining',
+            account: 'GCash',
+            merchant: 'Starbucks',
+            note: 'Morning coffee'
+        });
+        txCol.doc('tx_disc_03').set({
+            userId,
+            date: '2026-10-10',
+            type: 'income',
+            amount: 75000,
+            category: 'Salary',
+            account: 'BPI - Personal',
+            merchant: 'Employer Corp',
+            note: 'Monthly salary'
+        });
+
+        // Query 1: Search for MacBook
+        const searchRes = await handleGetTransactions(userId, {
+            searchQuery: 'MacBook'
+        });
+
+        // Query 2: Filter by category Food & Dining
+        const categoryRes = await handleGetTransactions(userId, {
+            category: 'Food & Dining'
+        });
+
+        // Query 3: Filter by type income
+        const incomeRes = await handleGetTransactions(userId, {
+            type: 'income'
+        });
+
+        // Query 4: Filter by date range (10-14 to 10-16)
+        const dateRes = await handleGetTransactions(userId, {
+            startDate: '2026-10-14',
+            endDate: '2026-10-16'
+        });
+
+        const passed = searchRes.transactions.length === 1 &&
+                       searchRes.transactions[0].id === 'tx_disc_01' &&
+                       searchRes.transactions[0].amount === 35000 &&
+                       categoryRes.transactions.length === 1 &&
+                       categoryRes.transactions[0].merchant === 'Starbucks' &&
+                       incomeRes.transactions.length === 1 &&
+                       incomeRes.transactions[0].id === 'tx_disc_03' &&
+                       dateRes.transactions.length === 2;
+
+        results.push({
+            name: 'get_transactions: filtering by searchQuery, category, type, and date range',
+            passed,
+            details: passed
+                ? 'Discovered transactions accurately with search query, category, type, and date bounds'
+                : `Discovery failed: searchCount=${searchRes.transactions.length}, catCount=${categoryRes.transactions.length}, incCount=${incomeRes.transactions.length}, dateCount=${dateRes.transactions.length}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'get_transactions: filtering by searchQuery, category, type, and date range',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. HIERARCHICAL ACCOUNT RESOLUTION & PARENT GROUP REJECTION
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        accountsCol.doc('acc_bpi_parent').set({
+            name: 'BPI',
+            type: 'bank',
+            balance: 60000
+        });
+        accountsCol.doc('acc_bpi_personal').set({
+            name: 'Personal',
+            parentAccountId: 'acc_bpi_parent',
+            type: 'bank',
+            balance: 40000
+        });
+        accountsCol.doc('acc_bpi_payroll').set({
+            name: 'Payroll',
+            parentAccountId: 'acc_bpi_parent',
+            type: 'bank',
+            balance: 20000
+        });
+
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        txCol.doc('tx_hier_01').set({
+            userId,
+            type: 'expense',
+            amount: 500,
+            accountId: 'acc_bpi_personal',
+            account: 'BPI - Personal',
+            category: 'Food & Dining'
+        });
+
+        // 1. Updating with parent account name 'BPI' should fail asking for sub-account
+        let parentRejected = false;
+        let parentRejectMsg = '';
+        try {
+            await handleUpdateTransaction(userId, {
+                transactionId: 'tx_hier_01',
+                accountId: 'BPI'
+            });
+        } catch (e: unknown) {
+            parentRejected = true;
+            parentRejectMsg = e instanceof Error ? e.message : String(e);
+        }
+
+        // 2. Updating with hierarchical sub-account name 'BPI Payroll' should resolve correctly to acc_bpi_payroll
+        const updateSubRes = await handleUpdateTransaction(userId, {
+            transactionId: 'tx_hier_01',
+            accountId: 'BPI Payroll'
+        });
+        const updatedTx = (await txCol.doc('tx_hier_01').get()).data();
+
+        const passed = parentRejected &&
+                       parentRejectMsg.includes('account group with sub-accounts') &&
+                       updateSubRes.success &&
+                       updatedTx.accountId === 'acc_bpi_payroll' &&
+                       updatedTx.account === 'BPI - Payroll';
+
+        results.push({
+            name: 'hierarchical account resolution & parent group rejection in update_transaction',
+            passed,
+            details: passed
+                ? 'Parent group "BPI" correctly rejected, hierarchical name "BPI Payroll" resolved to child account'
+                : `Hierarchy test failed: parentRejected=${parentRejected}, accountId=${updatedTx?.accountId}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'hierarchical account resolution & parent group rejection in update_transaction',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. HIGH-VALUE POLICY GUARD IN HANDLEUPDATETRANSACTION
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        accountsCol.doc('acc_bpi').set({
+            name: 'BPI Personal',
+            type: 'bank',
+            balance: 100000
+        });
+
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        // High-value existing transaction: ₱35,000
+        txCol.doc('tx_high_val').set({
+            userId,
+            type: 'expense',
+            amount: 35000,
+            accountId: 'acc_bpi',
+            account: 'BPI Personal'
+        });
+        // Low-value existing transaction: ₱500
+        txCol.doc('tx_low_val').set({
+            userId,
+            type: 'expense',
+            amount: 500,
+            accountId: 'acc_bpi',
+            account: 'BPI Personal'
+        });
+
+        // 1. Lowering high-value tx from 35,000 to 500 without confirmation should throw policy error
+        let oldHighValBlocked = false;
+        let oldHighValMsg = '';
+        try {
+            await handleUpdateTransaction(userId, {
+                transactionId: 'tx_high_val',
+                amount: 500
+            });
+        } catch (e: unknown) {
+            oldHighValBlocked = true;
+            oldHighValMsg = e instanceof Error ? e.message : String(e);
+        }
+
+        // 2. Raising low-value tx from 500 to 40,000 without confirmation should throw policy error
+        let newHighValBlocked = false;
+        let newHighValMsg = '';
+        try {
+            await handleUpdateTransaction(userId, {
+                transactionId: 'tx_low_val',
+                amount: 40000
+            });
+        } catch (e: unknown) {
+            newHighValBlocked = true;
+            newHighValMsg = e instanceof Error ? e.message : String(e);
+        }
+
+        // 3. Updating high-value tx with confirmed: true should succeed
+        const confirmedUpdateRes = await handleUpdateTransaction(userId, {
+            transactionId: 'tx_high_val',
+            amount: 32000,
+            confirmed: true
+        });
+
+        const passed = oldHighValBlocked &&
+                       oldHighValMsg.includes('exceeds the policy confirmation threshold') &&
+                       newHighValBlocked &&
+                       newHighValMsg.includes('exceeds the policy confirmation threshold') &&
+                       confirmedUpdateRes.success;
+
+        results.push({
+            name: 'high-value policy guard on existing or new amount in handleUpdateTransaction',
+            passed,
+            details: passed
+                ? 'Correctly threw policy threshold error for both oldAmount >= 25k and newAmount >= 25k without confirmed: true, and succeeded when confirmed: true'
+                : `High-value update guard failed: oldBlocked=${oldHighValBlocked}, newBlocked=${newHighValBlocked}, confirmedSuccess=${confirmedUpdateRes?.success}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'high-value policy guard on existing or new amount in handleUpdateTransaction',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
     }
 
     // -------------------------------------------------------------------------

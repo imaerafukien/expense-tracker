@@ -25,6 +25,7 @@ import {
     CreateContactSchema,
     GetDebtsSchema,
     RecordDebtSchema,
+    GetTransactionsSchema,
     UpdateTransactionSchema,
     DeleteTransactionSchema,
     RecordDebtPaymentSchema,
@@ -41,6 +42,7 @@ import {
     handleCreateContact,
     handleGetDebts,
     handleRecordDebt,
+    handleGetTransactions,
     handleUpdateTransaction,
     handleDeleteTransaction,
     handleRecordDebtPayment
@@ -336,6 +338,22 @@ function createMcpServerForUser(userId: string) {
                     }
                 },
                 {
+                    name: 'get_transactions',
+                    description: 'Query and discover past transactions with optional filters (search query, category, account, type, date range, limit). Use when the user asks to find, list, update, or delete a transaction but has not provided its exact transactionId.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            searchQuery: { type: 'string', description: 'Optional search query to filter by merchant, category, notes, or account name.' },
+                            type: { type: 'string', enum: ['income', 'expense', 'transfer', 'all'], description: 'Filter by transaction classification.' },
+                            category: { type: 'string', description: 'Filter by category name.' },
+                            account: { type: 'string', description: 'Filter by account name or ID.' },
+                            startDate: { type: 'string', description: 'Filter transactions on or after this ISO date (YYYY-MM-DD).' },
+                            endDate: { type: 'string', description: 'Filter transactions on or before this ISO date (YYYY-MM-DD).' },
+                            limit: { type: 'number', description: 'Maximum number of transactions to return (default 20, max 100).' }
+                        }
+                    }
+                },
+                {
                     name: 'update_transaction',
                     description: 'Update an existing transaction (amount, category, account, date, merchant, notes) and adjust affected account balances atomically.',
                     inputSchema: {
@@ -481,6 +499,13 @@ function createMcpServerForUser(userId: string) {
                 case 'record_debt': {
                     const parsed = RecordDebtSchema.parse(args);
                     const result = await handleRecordDebt(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'get_transactions': {
+                    const parsed = GetTransactionsSchema.parse(args || {});
+                    const result = await handleGetTransactions(userId, parsed);
                     return {
                         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
                     };
@@ -667,6 +692,12 @@ app.post(['/tools/:toolName', '/api/tools/:toolName', '/api/tools/execute'], aut
             case 'record_debt': {
                 const parsed = RecordDebtSchema.parse(bodyArgs);
                 const result = await handleRecordDebt(userId, parsed);
+                res.json({ success: true, result });
+                break;
+            }
+            case 'get_transactions': {
+                const parsed = GetTransactionsSchema.parse(bodyArgs || {});
+                const result = await handleGetTransactions(userId, parsed);
                 res.json({ success: true, result });
                 break;
             }

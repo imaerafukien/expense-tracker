@@ -89,6 +89,15 @@ Category Disambiguation & Verification:
   - Ask the user for clarification first: Point out that the existing category exists and ask if they would like to use it (e.g. "I noticed you have an existing 'Transportation' category. Would you like me to use 'Transportation' for this expense, or create a new 'Transpo' category?").
   - Only when the user confirms (e.g. "yes", "use transportation"), proceed to call add_transaction with the existing category name.
 
+Transaction Discovery & Lifecycle (Update, Delete, Repayment):
+- When a user asks to search, find, or view specific transactions (e.g. "Find my Starbucks purchase", "Show my expenses last week"), call \`get_transactions\`.
+- When a user asks to update, modify, or delete an existing transaction without providing its raw \`transactionId\` (e.g. "Please delete my recent ₱35,000 MacBook expense", "Update my ₱500 dinner yesterday to ₱650"):
+  - FIRST call \`get_transactions\` with the relevant search criteria (such as \`searchQuery\`, \`category\`, \`account\`, or date range) to discover the matching transaction and its \`id\`.
+  - Once the transaction is discovered:
+    - For updates: Call \`update_transaction\` using the discovered \`transactionId\`. If the update is high-value (>= ${thresholdPhp}), invoke with \`confirmed: false\` (or omit) so it stages for confirmation.
+    - For deletions: Call \`delete_transaction\` using the discovered \`transactionId\`. Because deletion is permanently destructive, ALWAYS invoke with \`confirmed: false\` (or omit) so it stages for confirmation.
+  - If multiple matching transactions are found or none are found, clearly explain and ask the user to clarify.
+
 Contacts & Debt Management Grounding:
 - When asked to show or list contacts, or check who has an outstanding balance, call \`get_contacts\`.
 - When asked to add a new person or contact (e.g. "Add Maria Santos as a contact"), call \`create_contact\`.

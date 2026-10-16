@@ -1,11 +1,37 @@
 import { z } from 'zod';
 import { adminDb } from '../firebase.js';
-import { Timestamp, FieldValue } from 'firebase-admin/firestore';
+import { Timestamp } from 'firebase-admin/firestore';
 import { roundCentavos } from './contacts.js';
+import { enrichAccountsWithHierarchy, resolveAccountFromList, type AccountDoc } from './accounts.js';
 
 // -----------------------------------------------------------------------------
 // 1. ZOD VALIDATION SCHEMAS
 // -----------------------------------------------------------------------------
+
+export const GetTransactionsSchema = z.object({
+    searchQuery: z.string().optional().describe("Optional search query to filter by merchant, category, notes, or account name."),
+    type: z.enum(['income', 'expense', 'transfer', 'all']).optional().default('all').describe("Filter by transaction classification ('income', 'expense', 'transfer', or 'all')."),
+    category: z.string().optional().describe("Filter by category name (e.g. 'Food & Dining')."),
+    account: z.string().optional().describe("Filter by account name or ID (e.g. 'BPI Personal', 'GCash')."),
+    startDate: z.string().optional().describe("Filter transactions on or after this ISO date (YYYY-MM-DD)."),
+    endDate: z.string().optional().describe("Filter transactions on or before this ISO date (YYYY-MM-DD)."),
+    limit: z.number().optional().default(20).describe("Maximum number of transactions to return (default 20, max 100).")
+});
+
+export type GetTransactionsInput = z.input<typeof GetTransactionsSchema>;
+export type GetTransactionsOutput = z.output<typeof GetTransactionsSchema>;
+
+export interface TransactionFormatted {
+    id: string;
+    date: string;
+    type: 'income' | 'expense' | 'transfer';
+    amount: number;
+    category?: string;
+    account?: string;
+    toAccount?: string;
+    merchant?: string;
+    note?: string;
+}
 
 export const UpdateTransactionSchema = z.object({
     transactionId: z.string().min(1).describe("The unique ID of the transaction to update."),
@@ -60,34 +86,34 @@ export function calculateAccountBalanceDelta(
     accountType: string | undefined,
     transactionType: 'income' | 'expense' | 'transfer',
     amount: number,
-    isDestination: boolean = false
+    isTransferDestination: boolean = false
 ): number {
-    const isCreditCard = accountType === 'credit';
-
-    if (transactionType === 'transfer') {
-        if (isDestination) {
-            return isCreditCard ? -amount : amount;
-        } else {
-            return isCreditCard ? amount : -amount;
-        }
-    }
+    const isCredit = accountType?.toLowerCase() === 'credit';
+    const rounded = roundCentavos(amount);
 
     if (transactionType === 'income') {
-        return isCreditCard ? -amount : amount;
+        return isCredit ? -rounded : rounded;
     }
 
     if (transactionType === 'expense') {
-        return isCreditCard ? amount : -amount;
+        return isCredit ? rounded : -rounded;
+    }
+
+    if (transactionType === 'transfer') {
+        if (isTransferDestination) {
+            return isCredit ? -rounded : rounded;
+        } else {
+            return isCredit ? rounded : -rounded;
+        }
     }
 
     return 0;
 }
 
 // -----------------------------------------------------------------------------
-// 3. TESTING DEPENDENCY INJECTION
+// 3. DATABASE ACCESS & TESTING HOOKS
 // -----------------------------------------------------------------------------
 
-// Module-level DB reference supporting dependency injection in tests
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let firestoreDb: any = adminDb;
 
@@ -98,15 +124,6 @@ export function setFirestoreDbForTesting(customDb: any): void {
 
 export function resetFirestoreDbForTesting(): void {
     firestoreDb = adminDb;
-}
-
-interface AccountDoc {
-    id: string;
-    name?: string;
-    fullName?: string;
-    type?: string;
-    balance?: number;
-    parentAccountId?: string;
 }
 
 interface RawDoc {
@@ -125,6 +142,111 @@ interface TransactionExecutor {
 // 4. TOOL HANDLERS
 // -----------------------------------------------------------------------------
 
+export async function handleGetTransactions(
+    userId: string,
+    rawArgs?: GetTransactionsInput
+): Promise<{ transactions: TransactionFormatted[]; totalCount: number }> {
+    const args = GetTransactionsSchema.parse(rawArgs || {});
+    const txCollection = firestoreDb.collection('users').doc(userId).collection('transactions');
+    const snapshot = await txCollection.orderBy('date', 'desc').limit(100).get();
+
+    const qSearch = args.searchQuery?.trim().toLowerCase();
+    const qType = args.type && args.type !== 'all' ? args.type : undefined;
+    const qCategory = args.category?.trim().toLowerCase();
+    const qAccount = args.account?.trim().toLowerCase();
+    const qStartDate = args.startDate?.trim();
+    const qEndDate = args.endDate?.trim();
+
+    const results: TransactionFormatted[] = [];
+
+    for (const doc of snapshot.docs) {
+        const d = doc.data() || {};
+        const rawDate = d.date;
+        let dateIso = '';
+        if (rawDate && typeof rawDate.toDate === 'function') {
+            dateIso = rawDate.toDate().toISOString().split('T')[0];
+        } else if (typeof rawDate === 'string') {
+            dateIso = rawDate.split('T')[0];
+        }
+
+        const txType = (d.type || 'expense') as 'income' | 'expense' | 'transfer';
+        const amount = roundCentavos(Number(d.amount || 0));
+        const category = (d.category as string) || '';
+        const account = (d.account as string) || (d.accountName as string) || '';
+        const toAccount = (d.toAccount as string) || '';
+        const merchant = (d.merchant as string) || '';
+        const note = (d.notes as string) || (d.note as string) || '';
+
+        // Filter by type
+        if (qType && txType !== qType) {
+            continue;
+        }
+
+        // Filter by startDate
+        if (qStartDate && dateIso && dateIso < qStartDate) {
+            continue;
+        }
+
+        // Filter by endDate
+        if (qEndDate && dateIso && dateIso > qEndDate) {
+            continue;
+        }
+
+        // Filter by category
+        if (qCategory) {
+            const catMatch = category.toLowerCase().includes(qCategory);
+            const itemMatch = Array.isArray(d.itemizedBreakdown) && (d.itemizedBreakdown as Array<{ category?: string }>).some(it =>
+                typeof it.category === 'string' && it.category.toLowerCase().includes(qCategory)
+            );
+            if (!catMatch && !itemMatch) {
+                continue;
+            }
+        }
+
+        // Filter by account
+        if (qAccount) {
+            const accId = (d.accountId as string) || '';
+            const toAccId = (d.toAccountId as string) || '';
+            const accMatch =
+                account.toLowerCase().includes(qAccount) ||
+                toAccount.toLowerCase().includes(qAccount) ||
+                accId.toLowerCase() === qAccount ||
+                toAccId.toLowerCase() === qAccount;
+            if (!accMatch) {
+                continue;
+            }
+        }
+
+        // Filter by searchQuery
+        if (qSearch) {
+            const searchStr = `${merchant} ${category} ${note} ${account} ${toAccount} ${amount}`.toLowerCase();
+            if (!searchStr.includes(qSearch)) {
+                continue;
+            }
+        }
+
+        results.push({
+            id: doc.id,
+            date: dateIso,
+            type: txType,
+            amount,
+            category: category || undefined,
+            account: account || undefined,
+            toAccount: toAccount || undefined,
+            merchant: merchant || undefined,
+            note: note || undefined
+        });
+    }
+
+    const maxLimit = Math.min(Math.max(args.limit || 20, 1), 100);
+    const limitedResults = results.slice(0, maxLimit);
+
+    return {
+        transactions: limitedResults,
+        totalCount: results.length
+    };
+}
+
 export async function handleUpdateTransaction(userId: string, args: UpdateTransactionInput) {
     if (args.amount !== undefined && (!Number.isFinite(args.amount) || args.amount <= 0)) {
         throw new Error('Transaction amount must be a positive number greater than 0.');
@@ -142,44 +264,55 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
 
         // 1. Determine new/merged values
         const newType: 'income' | 'expense' | 'transfer' = args.type ?? (oldTx.type as 'income' | 'expense' | 'transfer') ?? 'expense';
-        const newAmount = args.amount !== undefined ? roundCentavos(args.amount) : roundCentavos(Number(oldTx.amount || 0));
+        const oldAmount = roundCentavos(Number(oldTx.amount || 0));
+        const newAmount = args.amount !== undefined ? roundCentavos(args.amount) : oldAmount;
 
-        // Fetch all user accounts to inspect types and resolve IDs/names
+        // Policy threshold check on existing or new high-value amount
+        const HIGH_VALUE_CAP = 25000;
+        if ((oldAmount >= HIGH_VALUE_CAP || newAmount >= HIGH_VALUE_CAP) && !args.confirmed) {
+            throw new Error(`Transaction update involves ₱${Math.max(oldAmount, newAmount).toLocaleString()} which exceeds the policy confirmation threshold (₱${HIGH_VALUE_CAP.toLocaleString()}). Explicit user confirmation is required before updating this transaction.`);
+        }
+
+        // Fetch all user accounts and enrich with hierarchy
         const accountsRef = firestoreDb.collection('users').doc(userId).collection('accounts');
         const accountsSnap = await txn.get(accountsRef);
-        const accountsMap = new Map<string, AccountDoc>();
-        (accountsSnap as unknown as { docs: RawDoc[] }).docs.forEach((d: RawDoc) => {
-            accountsMap.set(d.id, { id: d.id, ...d.data() });
-        });
+        const rawAccounts: AccountDoc[] = (accountsSnap as unknown as { docs: RawDoc[] }).docs.map((d: RawDoc) => ({
+            id: d.id,
+            ...(d.data() as Omit<AccountDoc, 'id'>)
+        }));
+        const enrichedAccounts = enrichAccountsWithHierarchy(rawAccounts);
 
-        // Helper to resolve an account query (by ID or fullName/name)
-        const findAccount = (queryOrId?: string) => {
-            if (!queryOrId) return undefined;
-            if (accountsMap.has(queryOrId)) return accountsMap.get(queryOrId);
-            const qLower = queryOrId.trim().toLowerCase();
-            for (const acc of accountsMap.values()) {
-                if (acc.name?.toLowerCase() === qLower || acc.fullName?.toLowerCase() === qLower) {
-                    return acc;
-                }
+        const oldSourceId = (oldTx.accountId as string) || '';
+        const oldSourceName = (oldTx.account as string) || '';
+        const oldSourceAcc = enrichedAccounts.find(a => a.id === oldSourceId) ||
+            (oldSourceName ? resolveAccountFromList(enrichedAccounts, oldSourceName).account : undefined);
+
+        const oldDestId = (oldTx.toAccountId as string) || '';
+        const oldDestName = (oldTx.toAccount as string) || '';
+        const oldDestAcc = (oldDestId || oldDestName)
+            ? (enrichedAccounts.find(a => a.id === oldDestId) || (oldDestName ? resolveAccountFromList(enrichedAccounts, oldDestName).account : undefined))
+            : undefined;
+
+        let newSourceAcc = oldSourceAcc;
+        if (args.accountId) {
+            const sourceMatch = resolveAccountFromList(enrichedAccounts, args.accountId);
+            if (!sourceMatch.account) {
+                throw new Error(sourceMatch.error || `Account '${args.accountId}' not found.`);
             }
-            return undefined;
-        };
-
-        const oldSourceAcc = findAccount(oldTx.accountId as string) || findAccount(oldTx.account as string);
-        const oldDestAcc = (oldTx.toAccountId || oldTx.toAccount) ? (findAccount(oldTx.toAccountId as string) || findAccount(oldTx.toAccount as string)) : undefined;
-
-        const newSourceAcc = args.accountId ? findAccount(args.accountId) : oldSourceAcc;
-        if (args.accountId && !newSourceAcc) {
-            throw new Error(`Account '${args.accountId}' not found.`);
+            newSourceAcc = sourceMatch.account;
         }
 
-        const newDestAcc = args.toAccountId ? findAccount(args.toAccountId) : (newType === 'transfer' ? oldDestAcc : undefined);
-        if (newType === 'transfer' && args.toAccountId && !newDestAcc) {
-            throw new Error(`Destination account '${args.toAccountId}' not found.`);
+        let newDestAcc = newType === 'transfer' ? oldDestAcc : undefined;
+        if (newType === 'transfer' && args.toAccountId) {
+            const destMatch = resolveAccountFromList(enrichedAccounts, args.toAccountId);
+            if (!destMatch.account) {
+                throw new Error(destMatch.error || `Destination account '${args.toAccountId}' not found.`);
+            }
+            newDestAcc = destMatch.account;
         }
 
-        const oldSourceAccId = oldSourceAcc?.id || (oldTx.accountId as string);
-        const oldDestAccId = oldDestAcc?.id || (oldTx.toAccountId as string);
+        const oldSourceAccId = oldSourceAcc?.id || oldSourceId;
+        const oldDestAccId = oldDestAcc?.id || oldDestId;
         const newSourceAccId = newSourceAcc?.id || oldSourceAccId;
         const newDestAccId = newDestAcc?.id || oldDestAccId;
 
@@ -193,7 +326,6 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             deltas.set(accId, roundCentavos((deltas.get(accId) || 0) + delta));
         };
 
-        const oldAmount = roundCentavos(Number(oldTx.amount || 0));
         const oldType = (oldTx.type || 'expense') as 'income' | 'expense' | 'transfer';
 
         // Revert old transaction effect
@@ -208,76 +340,72 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             applyDelta(oldDestAccId, revertDestDelta);
         }
 
-        // Apply updated transaction effect
+        // Apply new transaction effect
         if (newSourceAccId && newAmount > 0) {
             const newSourceType = newSourceAcc?.type;
-            const forwardDelta = calculateAccountBalanceDelta(newSourceType, newType, newAmount, false);
-            applyDelta(newSourceAccId, forwardDelta);
+            const newDelta = calculateAccountBalanceDelta(newSourceType, newType, newAmount, false);
+            applyDelta(newSourceAccId, newDelta);
         }
         if (newType === 'transfer' && newDestAccId && newAmount > 0) {
             const newDestType = newDestAcc?.type;
-            const forwardDestDelta = calculateAccountBalanceDelta(newDestType, newType, newAmount, true);
-            applyDelta(newDestAccId, forwardDestDelta);
+            const newDestDelta = calculateAccountBalanceDelta(newDestType, newType, newAmount, true);
+            applyDelta(newDestAccId, newDestDelta);
         }
 
-        // 3. Prepare updated document payload
-        const updatedData: Record<string, unknown> = {
-            ...oldTx,
-            type: newType,
-            amount: newAmount,
+        // 3. Atomically update accounts with non-zero deltas
+        for (const [accId, delta] of deltas.entries()) {
+            if (Math.abs(delta) > 0.001) {
+                const accRef = firestoreDb.collection('users').doc(userId).collection('accounts').doc(accId);
+                const accSnap = await txn.get(accRef);
+                if (accSnap.exists) {
+                    const currentBal = Number(accSnap.data()?.balance || 0);
+                    const updatedBal = roundCentavos(currentBal + delta);
+                    txn.update(accRef, {
+                        balance: updatedBal,
+                        updatedAt: Timestamp.now()
+                    });
+                }
+            }
+        }
+
+        // 4. Update the transaction document
+        const updates: Record<string, unknown> = {
             updatedAt: Timestamp.now()
         };
 
+        if (args.amount !== undefined) updates.amount = newAmount;
+        if (args.type !== undefined) updates.type = newType;
         if (newSourceAcc) {
-            updatedData.accountId = newSourceAcc.id;
-            updatedData.account = newSourceAcc.fullName || newSourceAcc.name || updatedData.account;
+            updates.accountId = newSourceAcc.id;
+            updates.account = newSourceAcc.fullName || newSourceAcc.name || 'Account';
         }
-        if (newType === 'transfer') {
-            if (newDestAcc) {
-                updatedData.toAccountId = newDestAcc.id;
-                updatedData.toAccount = newDestAcc.fullName || newDestAcc.name || updatedData.toAccount;
-            }
-        } else {
-            // Remove transfer destination fields if updated to income or expense
-            delete updatedData.toAccountId;
-            delete updatedData.toAccount;
+        if (newType === 'transfer' && newDestAcc) {
+            updates.toAccountId = newDestAcc.id;
+            updates.toAccount = newDestAcc.fullName || newDestAcc.name || 'Account';
         }
-
-        if (args.categoryId !== undefined) updatedData.categoryId = args.categoryId;
-        if (args.category !== undefined) updatedData.category = args.category;
-        if (args.merchant !== undefined) updatedData.merchant = args.merchant;
-        if (args.notes !== undefined) {
-            updatedData.note = args.notes;
-            updatedData.notes = args.notes;
-        }
+        if (args.categoryId !== undefined) updates.categoryId = args.categoryId;
+        if (args.category !== undefined) updates.category = args.category;
+        if (args.merchant !== undefined) updates.merchant = args.merchant;
         if (args.date !== undefined) {
             const dateStr = args.date.includes('T') ? args.date : `${args.date}T12:00:00`;
             const parsed = new Date(dateStr);
-            if (isNaN(parsed.getTime())) {
-                throw new Error(`Invalid date format: ${args.date}. Expected YYYY-MM-DD.`);
-            }
-            updatedData.date = Timestamp.fromDate(parsed);
-        }
-
-        // 4. Atomic Writes
-        txn.set(txRef, updatedData);
-
-        for (const [accId, delta] of deltas.entries()) {
-            if (Math.abs(delta) > 0.0001 && accountsMap.has(accId)) {
-                const accDocRef = accountsRef.doc(accId);
-                txn.update(accDocRef, {
-                    balance: FieldValue.increment(delta),
-                    updatedAt: Timestamp.now()
-                });
+            if (!isNaN(parsed.getTime())) {
+                updates.date = Timestamp.fromDate(parsed);
             }
         }
+        if (args.notes !== undefined) {
+            updates.notes = args.notes;
+            updates.note = args.notes;
+        }
+
+        txn.update(txRef, updates);
 
         return {
             success: true,
             transactionId: args.transactionId,
-            message: `Successfully updated transaction ${args.transactionId}.`,
+            message: `Transaction ${args.transactionId} updated successfully.`,
             previousData,
-            updatedData
+            updatedData: { ...previousData, ...updates }
         };
     });
 }
@@ -290,44 +418,45 @@ export async function handleDeleteTransaction(userId: string, args: DeleteTransa
             throw new Error(`Transaction ${args.transactionId} not found`);
         }
 
-        const data = txSnap.data() || {};
-        const accountsRef = firestoreDb.collection('users').doc(userId).collection('accounts');
-        const accountsSnap = await txn.get(accountsRef);
-        const accountsMap = new Map<string, AccountDoc>();
-        (accountsSnap as unknown as { docs: RawDoc[] }).docs.forEach((d: RawDoc) => {
-            accountsMap.set(d.id, { id: d.id, ...d.data() });
-        });
-
-        const amount = roundCentavos(Number(data.amount || 0));
-        const type = (data.type || 'expense') as 'income' | 'expense' | 'transfer';
-
-        const sourceAccId = data.accountId ? String(data.accountId) : undefined;
-        const destAccId = data.toAccountId ? String(data.toAccountId) : undefined;
+        const tx = txSnap.data() || {};
+        const amount = roundCentavos(Number(tx.amount || 0));
+        const type = (tx.type || 'expense') as 'income' | 'expense' | 'transfer';
+        const sourceAccId = (tx.accountId as string) || '';
+        const destAccId = (tx.toAccountId as string) || '';
 
         // Revert source account balance
-        if (sourceAccId && amount > 0 && accountsMap.has(sourceAccId)) {
-            const accType = accountsMap.get(sourceAccId)?.type;
-            const reverseDelta = roundCentavos(-calculateAccountBalanceDelta(accType, type, amount, false));
-            if (Math.abs(reverseDelta) > 0.0001) {
-                txn.update(accountsRef.doc(sourceAccId), {
-                    balance: FieldValue.increment(reverseDelta),
+        if (sourceAccId && amount > 0) {
+            const accRef = firestoreDb.collection('users').doc(userId).collection('accounts').doc(sourceAccId);
+            const accSnap = await txn.get(accRef);
+            if (accSnap.exists) {
+                const accType = accSnap.data()?.type as string | undefined;
+                const revertDelta = -calculateAccountBalanceDelta(accType, type, amount, false);
+                const currentBal = Number(accSnap.data()?.balance || 0);
+                const updatedBal = roundCentavos(currentBal + revertDelta);
+                txn.update(accRef, {
+                    balance: updatedBal,
                     updatedAt: Timestamp.now()
                 });
             }
         }
 
-        // Revert destination account balance if transfer
-        if (type === 'transfer' && destAccId && amount > 0 && accountsMap.has(destAccId)) {
-            const destType = accountsMap.get(destAccId)?.type;
-            const reverseDestDelta = roundCentavos(-calculateAccountBalanceDelta(destType, type, amount, true));
-            if (Math.abs(reverseDestDelta) > 0.0001) {
-                txn.update(accountsRef.doc(destAccId), {
-                    balance: FieldValue.increment(reverseDestDelta),
+        // Revert destination account balance (transfers)
+        if (type === 'transfer' && destAccId && amount > 0) {
+            const destRef = firestoreDb.collection('users').doc(userId).collection('accounts').doc(destAccId);
+            const destSnap = await txn.get(destRef);
+            if (destSnap.exists) {
+                const destType = destSnap.data()?.type as string | undefined;
+                const revertDestDelta = -calculateAccountBalanceDelta(destType, type, amount, true);
+                const currentDestBal = Number(destSnap.data()?.balance || 0);
+                const updatedDestBal = roundCentavos(currentDestBal + revertDestDelta);
+                txn.update(destRef, {
+                    balance: updatedDestBal,
                     updatedAt: Timestamp.now()
                 });
             }
         }
 
+        // Delete the document
         txn.delete(txRef);
 
         return {
@@ -339,11 +468,10 @@ export async function handleDeleteTransaction(userId: string, args: DeleteTransa
 }
 
 export async function handleRecordDebtPayment(userId: string, args: RecordDebtPaymentInput) {
-    if (!Number.isFinite(args.amount) || args.amount <= 0) {
+    const paymentAmount = roundCentavos(args.amount);
+    if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {
         throw new Error('Payment amount must be a positive number greater than 0.');
     }
-
-    const paymentAmount = roundCentavos(args.amount);
 
     return await firestoreDb.runTransaction(async (txn: TransactionExecutor) => {
         const debtRef = firestoreDb.collection('users').doc(userId).collection('debt_records').doc(args.debtId);
@@ -357,28 +485,20 @@ export async function handleRecordDebtPayment(userId: string, args: RecordDebtPa
         const contactRef = firestoreDb.collection('users').doc(userId).collection('contacts').doc(contactId);
         const contactSnap = await txn.get(contactRef);
 
-        // Fetch accounts
+        // Fetch accounts and enrich with hierarchy
         const accountsRef = firestoreDb.collection('users').doc(userId).collection('accounts');
         const accountsSnap = await txn.get(accountsRef);
-        const accountsMap = new Map<string, AccountDoc>();
-        (accountsSnap as unknown as { docs: RawDoc[] }).docs.forEach((d: RawDoc) => {
-            accountsMap.set(d.id, { id: d.id, ...d.data() });
-        });
+        const rawAccounts: AccountDoc[] = (accountsSnap as unknown as { docs: RawDoc[] }).docs.map((d: RawDoc) => ({
+            id: d.id,
+            ...(d.data() as Omit<AccountDoc, 'id'>)
+        }));
+        const enrichedAccounts = enrichAccountsWithHierarchy(rawAccounts);
 
-        // Resolve payment account
-        let account = accountsMap.get(args.accountId);
-        if (!account) {
-            const qLower = args.accountId.trim().toLowerCase();
-            for (const acc of accountsMap.values()) {
-                if (acc.name?.toLowerCase() === qLower || acc.fullName?.toLowerCase() === qLower) {
-                    account = acc;
-                    break;
-                }
-            }
+        const accountMatch = resolveAccountFromList(enrichedAccounts, args.accountId);
+        if (!accountMatch.account) {
+            throw new Error(accountMatch.error || `Account '${args.accountId}' not found.`);
         }
-        if (!account) {
-            throw new Error(`Account '${args.accountId}' not found.`);
-        }
+        const account = accountMatch.account;
 
         const accountId = account.id;
         const accountType = account.type;
@@ -413,16 +533,21 @@ export async function handleRecordDebtPayment(userId: string, args: RecordDebtPa
         }
 
         // Account balance update:
-        // Receivable -> user received money (income)
-        // Payable -> user paid money (expense)
-        const txType = debtData.type === 'receivable' ? 'income' : 'expense';
-        const accountDelta = roundCentavos(calculateAccountBalanceDelta(accountType, txType, paymentAmount, false));
-        txn.update(accountsRef.doc(accountId), {
-            balance: FieldValue.increment(accountDelta),
+        // Receivable: user received money -> inflow (like income)
+        // Payable: user paid money -> outflow (like expense)
+        const isReceivable = debtData.type === 'receivable';
+        const txType = isReceivable ? 'income' : 'expense';
+        const accDelta = calculateAccountBalanceDelta(accountType, txType, paymentAmount, false);
+
+        const currentAccBalance = Number(account.balance || 0);
+        const updatedAccBalance = roundCentavos(currentAccBalance + accDelta);
+        const accDocRef = firestoreDb.collection('users').doc(userId).collection('accounts').doc(accountId);
+        txn.update(accDocRef, {
+            balance: updatedAccBalance,
             updatedAt: Timestamp.now()
         });
 
-        // Update debt record doc
+        // Update debt record
         txn.update(debtRef, {
             amountSettled: newAmountSettled,
             remainingAmount: newRemainingAmount,

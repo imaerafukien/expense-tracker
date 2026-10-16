@@ -18,6 +18,7 @@ tools:
     - create_contact
     - get_debts
     - record_debt
+    - get_transactions
     - update_transaction
     - delete_transaction
     - record_debt_payment
