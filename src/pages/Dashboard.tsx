@@ -13,7 +13,6 @@ import { deleteTransaction, type Transaction } from '../firebase/db';
 import { resolveLeafAccountName, resolveCategoryName } from '../utils/quickAddParser';
 
 import AddTransactionModal from '../components/AddTransactionModal';
-import AiChatDrawer from '../components/AiChatDrawer';
 import BalanceChart from '../components/BalanceChart';
 import { FormulaBar, type FormulaMode } from '../components/FormulaBar';
 import { PeriodSelector } from '../components/PeriodSelector';
@@ -43,7 +42,6 @@ export default function Dashboard() {
     // Modals & Drawers
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
-    const [isAiOpen, setIsAiOpen] = useState(false);
     const [droppedReceiptFile, setDroppedReceiptFile] = useState<File | null>(null);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
 
@@ -150,9 +148,9 @@ export default function Dashboard() {
         setEditingTransaction(null);
     };
 
-    const handleCopilotSubmit = (_prompt: string) => {
-        // Opens the AI Copilot drawer for full interaction
-        setIsAiOpen(true);
+    const handleCopilotSubmit = (prompt: string) => {
+        // Dispatches global event to open AI Copilot with the query
+        window.dispatchEvent(new CustomEvent('open-ai-copilot', { detail: { prompt } }));
     };
 
     const handleDirectActionCreate = (parsed: { merchant: string; amount: number; accountName?: string; categoryName?: string }) => {
@@ -358,7 +356,6 @@ export default function Dashboard() {
                 }}
                 initialFile={droppedReceiptFile}
             />
-            <AiChatDrawer isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
         </div>
     );
 }

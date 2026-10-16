@@ -9,11 +9,26 @@ export default function Topbar() {
     const { user, logout } = useAuth();
     const navigate = useNavigate();
     const [isAiOpen, setIsAiOpen] = useState(false);
+    const [initialAiPrompt, setInitialAiPrompt] = useState<string | undefined>(undefined);
     const [isSeeding, setIsSeeding] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
     const [hasUnreadNotifications, setHasUnreadNotifications] = useState(true);
     const notificationRef = useRef<HTMLDivElement | null>(null);
+
+    // Global listener so any component (e.g. FormulaBar) can open the copilot with a prompt
+    useEffect(() => {
+        const handleOpenCopilot = (e: Event) => {
+            const customEvent = e as CustomEvent<{ prompt?: string }>;
+            if (customEvent.detail?.prompt) {
+                setInitialAiPrompt(customEvent.detail.prompt);
+            }
+            setIsAiOpen(true);
+        };
+
+        window.addEventListener('open-ai-copilot', handleOpenCopilot);
+        return () => window.removeEventListener('open-ai-copilot', handleOpenCopilot);
+    }, []);
 
     // Close notifications when clicking outside
     useEffect(() => {
@@ -73,20 +88,12 @@ export default function Topbar() {
 
                 <div className="topbar-actions">
                     <button
-                        className="btn-secondary"
+                        type="button"
+                        className="topbar-copilot-btn"
                         onClick={() => setIsAiOpen(true)}
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '0.4rem',
-                            padding: '0.4rem 0.75rem',
-                            fontSize: '0.85rem',
-                            color: 'var(--accent-primary)',
-                            borderColor: 'rgba(59, 130, 246, 0.3)',
-                            background: 'rgba(59, 130, 246, 0.1)'
-                        }}
+                        title="Open Financial Copilot"
                     >
-                        <Sparkles size={16} />
+                        <Sparkles size={15} className="topbar-copilot-icon" />
                         <span>AI Co-Pilot</span>
                     </button>
 
@@ -159,7 +166,15 @@ export default function Topbar() {
                 </div>
             </header>
 
-            <AiChatDrawer isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
+            <AiChatDrawer
+                isOpen={isAiOpen}
+                onClose={() => {
+                    setIsAiOpen(false);
+                    setInitialAiPrompt(undefined);
+                }}
+                initialPrompt={initialAiPrompt}
+                onPromptConsumed={() => setInitialAiPrompt(undefined)}
+            />
         </>
     );
 }

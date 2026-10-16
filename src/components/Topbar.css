@@ -24,6 +24,37 @@
     margin-left: auto;
 }
 
+.topbar-copilot-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.38rem 0.8rem;
+    border-radius: 6px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+    background: linear-gradient(135deg, rgba(188, 140, 255, 0.12), rgba(88, 166, 255, 0.12));
+    border: 1px solid rgba(188, 140, 255, 0.35);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.topbar-copilot-btn:hover {
+    background: linear-gradient(135deg, rgba(188, 140, 255, 0.22), rgba(88, 166, 255, 0.22));
+    border-color: var(--done-fg, #bc8cff);
+    box-shadow: 0 0 12px rgba(188, 140, 255, 0.25);
+    transform: translateY(-1px);
+}
+
+.topbar-copilot-icon {
+    color: var(--done-fg, #bc8cff);
+    transition: transform 0.2s ease;
+}
+
+.topbar-copilot-btn:hover .topbar-copilot-icon {
+    transform: rotate(12deg) scale(1.1);
+}
+
 .icon-btn {
     color: var(--fg-muted, #8b949e);
     padding: 0.4rem;

@@ -1,0 +1,301 @@
+/**
+ * CopilotMarkdown CSS
+ * GitHub Primer Dark Mode Markdown & Financial Data Styling.
+ */
+
+.copilot-markdown {
+    font-size: 0.88rem;
+    line-height: 1.55;
+    color: var(--fg-default, #f0f6fc);
+    word-break: break-word;
+}
+
+.copilot-markdown > *:first-child {
+    margin-top: 0 !important;
+}
+
+.copilot-markdown > *:last-child {
+    margin-bottom: 0 !important;
+}
+
+/* Paragraphs & Text */
+.copilot-p {
+    margin: 0.45rem 0;
+    line-height: 1.55;
+    color: #d0d7de;
+}
+
+.copilot-strong {
+    font-weight: 600;
+    color: var(--fg-default, #ffffff);
+}
+
+.copilot-em {
+    font-style: italic;
+    color: #e6edf3;
+}
+
+.copilot-del {
+    text-decoration: line-through;
+    opacity: 0.7;
+}
+
+/* Headings */
+.copilot-h1,
+.copilot-h2,
+.copilot-h3,
+.copilot-h4,
+.copilot-h5,
+.copilot-h6 {
+    color: var(--fg-default, #f0f6fc);
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    margin-top: 0.85rem;
+    margin-bottom: 0.35rem;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.copilot-h1 {
+    font-size: 1.15rem;
+    border-bottom: 1px solid var(--border-muted, #21262d);
+    padding-bottom: 0.25rem;
+}
+
+.copilot-h2 {
+    font-size: 1.05rem;
+    border-bottom: 1px solid var(--border-muted, #21262d);
+    padding-bottom: 0.2rem;
+}
+
+.copilot-h3 {
+    font-size: 0.95rem;
+    color: var(--fg-default, #f0f6fc);
+}
+
+.copilot-h4 {
+    font-size: 0.88rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted, #8b949e);
+}
+
+/* Lists */
+.copilot-list {
+    margin: 0.45rem 0;
+    padding-left: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.copilot-ul {
+    list-style-type: disc;
+}
+
+.copilot-ul .copilot-li::marker {
+    color: var(--done-fg, #bc8cff);
+}
+
+.copilot-ol {
+    list-style-type: decimal;
+}
+
+.copilot-ol .copilot-li::marker {
+    color: var(--fg-muted, #8b949e);
+    font-family: var(--font-mono, monospace);
+    font-size: 0.8rem;
+}
+
+.copilot-li {
+    font-size: 0.88rem;
+    line-height: 1.5;
+    color: #e6edf3;
+}
+
+.copilot-li > p {
+    margin: 0.15rem 0;
+}
+
+/* Financial Tables (Matching SheetLedger Aesthetic) */
+.copilot-table-container {
+    margin: 0.75rem 0;
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 6px;
+    overflow-x: auto;
+    background: var(--canvas-subtle, #161b22);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+.copilot-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+    text-align: left;
+}
+
+.copilot-table th {
+    padding: 0.45rem 0.65rem;
+    background: rgba(0, 0, 0, 0.4);
+    border-bottom: 1px solid var(--border-default, #30363d);
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.copilot-table td {
+    padding: 0.45rem 0.65rem;
+    border-bottom: 1px solid var(--border-muted, #21262d);
+    color: var(--fg-default, #f0f6fc);
+    vertical-align: middle;
+    white-space: nowrap;
+}
+
+.copilot-table tr:last-child td {
+    border-bottom: none;
+}
+
+.copilot-table tbody tr {
+    transition: background-color 0.1s ease;
+}
+
+.copilot-table tbody tr:hover {
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+/* Monetary & Currency Highlighting */
+.copilot-amount {
+    display: inline-block;
+    white-space: nowrap;
+    font-family: var(--font-mono, monospace);
+    font-weight: 600;
+    font-size: 0.84rem;
+    color: #f0f6fc;
+    padding: 0.05rem 0.28rem;
+    border-radius: 4px;
+    background: rgba(88, 166, 255, 0.1);
+    border: 1px solid rgba(88, 166, 255, 0.22);
+}
+
+.copilot-amount.amount-positive {
+    color: var(--success-fg, #3fb950);
+    background: rgba(63, 185, 80, 0.12);
+    border-color: rgba(63, 185, 80, 0.28);
+}
+
+.copilot-amount.amount-negative {
+    color: var(--danger-fg, #ff7b72);
+    background: rgba(255, 123, 114, 0.12);
+    border-color: rgba(255, 123, 114, 0.28);
+}
+
+/* Inline Code */
+.copilot-codespan {
+    font-family: var(--font-mono, monospace);
+    font-size: 0.82em;
+    background: rgba(110, 118, 129, 0.2);
+    border: 1px solid rgba(240, 246, 252, 0.08);
+    color: #f0f6fc;
+    padding: 0.15em 0.35em;
+    border-radius: 4px;
+}
+
+/* Code Blocks */
+.copilot-code-block {
+    margin: 0.65rem 0;
+    background: var(--canvas-inset, #010409);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.copilot-code-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.25rem 0.65rem;
+    background: rgba(255, 255, 255, 0.03);
+    border-bottom: 1px solid var(--border-muted, #21262d);
+}
+
+.copilot-code-lang {
+    font-size: 0.7rem;
+    font-family: var(--font-mono, monospace);
+    color: var(--fg-muted, #8b949e);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.copilot-code-copy-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.72rem;
+    color: var(--fg-muted, #8b949e);
+    background: transparent;
+    border: 1px solid transparent;
+    padding: 2px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.copilot-code-copy-btn:hover {
+    color: var(--fg-default, #f0f6fc);
+    background: rgba(255, 255, 255, 0.08);
+    border-color: var(--border-default, #30363d);
+}
+
+.copilot-code-pre {
+    margin: 0;
+    padding: 0.75rem;
+    font-family: var(--font-mono, monospace);
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: #e6edf3;
+    overflow-x: auto;
+}
+
+/* Blockquotes */
+.copilot-blockquote {
+    border-left: 3px solid var(--done-fg, #bc8cff);
+    background: rgba(188, 140, 255, 0.06);
+    padding: 0.45rem 0.85rem;
+    border-radius: 0 4px 4px 0;
+    margin: 0.6rem 0;
+    font-size: 0.85rem;
+    color: var(--fg-muted, #8b949e);
+}
+
+.copilot-blockquote > p {
+    margin: 0.2rem 0;
+}
+
+/* Links */
+.copilot-link {
+    color: var(--accent-fg, #58a6ff);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.copilot-link:hover {
+    color: #79c0ff;
+}
+
+/* Dividers */
+.copilot-hr {
+    border: none;
+    border-top: 1px solid var(--border-muted, #21262d);
+    margin: 0.85rem 0;
+}
+
+/* Fallback Text */
+.copilot-fallback-text {
+    white-space: pre-wrap;
+    font-size: 0.88rem;
+    line-height: 1.5;
+}
