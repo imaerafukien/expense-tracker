@@ -56,18 +56,18 @@ class FinancialPolicyEngine implements BasePolicyEngine {
         const { tool, toolArgs } = context;
         const config = this.getConfig();
 
-        if (tool.name === 'add_transaction') {
+        if (tool.name === 'add_transaction' || tool.name === 'record_debt') {
             const amount = Number(toolArgs.amount);
 
             // Policy: Enforce strictly positive amounts
             if (config.policy.enforcePositiveAmounts && (!amount || amount <= 0)) {
                 return {
                     outcome: PolicyOutcome.DENY,
-                    reason: 'Transaction amount must be strictly greater than zero.'
+                    reason: `${tool.name === 'record_debt' ? 'Debt' : 'Transaction'} amount must be strictly greater than zero.`
                 };
             }
 
-            // Policy: Require confirmation for high-value transactions
+            // Policy: Require confirmation for high-value transactions/debts
             const cap = config.policy.hitlThresholds?.unconfirmedAmountCapPhp ?? 25000;
             if (amount >= cap) {
                 if (toolArgs.confirmed === true) {
@@ -75,7 +75,7 @@ class FinancialPolicyEngine implements BasePolicyEngine {
                 }
                 return {
                     outcome: PolicyOutcome.DENY,
-                    reason: `Transaction of ₱${amount.toLocaleString()} exceeds unconfirmed threshold of ₱${cap.toLocaleString()}. Confirmation required before calling add_transaction.`
+                    reason: `${tool.name === 'record_debt' ? 'Debt' : 'Transaction'} of ₱${amount.toLocaleString()} exceeds unconfirmed threshold of ₱${cap.toLocaleString()}. Confirmation required before calling ${tool.name}.`
                 };
             }
         }
@@ -234,7 +234,7 @@ export class ExpenseTrackerAgentApp {
                         const fr = (part as { functionResponse?: { response?: { error?: unknown }; name?: string } })?.functionResponse;
                         if (fr && fr.response?.error && fr.name) {
                             failedTools.add(fr.name);
-                            if (fr.name === 'add_transaction') {
+                            if (fr.name === 'add_transaction' || fr.name === 'record_debt') {
                                 pendingConfirmation = true;
                             }
                         }

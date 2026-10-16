@@ -21,6 +21,10 @@ import {
     CompareSpendingPeriodsSchema,
     GetBalanceSheetSummarySchema,
     GetDebtSummarySchema,
+    GetContactsSchema,
+    CreateContactSchema,
+    GetDebtsSchema,
+    RecordDebtSchema,
     handleGetCategories,
     handleCreateCategory,
     handleGetAccounts,
@@ -29,7 +33,11 @@ import {
     handleGetSpendingSummary,
     handleCompareSpendingPeriods,
     handleGetBalanceSheetSummary,
-    handleGetDebtSummary
+    handleGetDebtSummary,
+    handleGetContacts,
+    handleCreateContact,
+    handleGetDebts,
+    handleRecordDebt
 } from './tools/index.js';
 import { getUserUsageSummary } from './usage.js';
 import { parseReceiptWithGemini } from './services/gemini.js';
@@ -263,6 +271,62 @@ function createMcpServerForUser(userId: string) {
                             limit: { type: 'number', description: 'Number of top contacts to return (default 5).' }
                         }
                     }
+                },
+                {
+                    name: 'get_contacts',
+                    description: 'Retrieve all contacts for the user with their current running balance (receivables vs payables). Supports searching by name or notes, and filtering for contacts with active balances.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            searchQuery: { type: 'string', description: 'Optional substring search to filter contacts by name or notes.' },
+                            hasBalance: { type: 'boolean', description: 'If true, only return contacts with a non-zero balance.' },
+                            limit: { type: 'number', description: 'Maximum number of contacts to return (default 20).' }
+                        }
+                    }
+                },
+                {
+                    name: 'create_contact',
+                    description: 'Create a new contact person in the user\'s address book. If a contact with the same name already exists, returns the existing contact.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            name: { type: 'string', description: 'Full name or nickname of the contact.' },
+                            email: { type: 'string', description: 'Optional email address.' },
+                            phone: { type: 'string', description: 'Optional mobile or phone number.' },
+                            notes: { type: 'string', description: 'Optional notes or relationship context.' }
+                        },
+                        required: ['name']
+                    }
+                },
+                {
+                    name: 'get_debts',
+                    description: 'Retrieve individual debt records and IOUs (receivables and payables) with remaining balances, contact details, and settlement statuses.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            contactId: { type: 'string', description: 'Filter debts for a specific contact ID.' },
+                            contactName: { type: 'string', description: 'Filter debts by contact name substring.' },
+                            type: { type: 'string', enum: ['receivable', 'payable', 'all'], description: 'Filter by debt type.' },
+                            status: { type: 'string', enum: ['pending', 'partial', 'settled', 'unsettled'], description: 'Filter by status (default unsettled).' },
+                            limit: { type: 'number', description: 'Maximum number of debt records to return (default 20).' }
+                        }
+                    }
+                },
+                {
+                    name: 'record_debt',
+                    description: 'Record a new debt record or IOU. Sets the debt principal, creates the contact if needed, and atomically updates the contact\'s current balance.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            contactId: { type: 'string', description: 'ID of the contact. If omitted, contactName must be provided.' },
+                            contactName: { type: 'string', description: 'Name of the contact if contactId is not known.' },
+                            type: { type: 'string', enum: ['receivable', 'payable'], description: 'receivable if contact owes user; payable if user owes contact.' },
+                            amount: { type: 'number', description: 'The debt principal amount in PHP (must be strictly greater than 0).' },
+                            notes: { type: 'string', description: 'Optional description or purpose of the debt.' },
+                            dueDate: { type: 'string', description: 'Optional due date in ISO 8601 format (YYYY-MM-DD).' }
+                        },
+                        required: ['type', 'amount']
+                    }
                 }
             ]
         };
@@ -333,6 +397,34 @@ function createMcpServerForUser(userId: string) {
                 case 'get_debt_summary': {
                     const parsed = GetDebtSummarySchema.parse(args || {});
                     const result = await handleGetDebtSummary(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'get_contacts': {
+                    const parsed = GetContactsSchema.parse(args || {});
+                    const result = await handleGetContacts(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'create_contact': {
+                    const parsed = CreateContactSchema.parse(args || {});
+                    const result = await handleCreateContact(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'get_debts': {
+                    const parsed = GetDebtsSchema.parse(args || {});
+                    const result = await handleGetDebts(userId, parsed);
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+                    };
+                }
+                case 'record_debt': {
+                    const parsed = RecordDebtSchema.parse(args);
+                    const result = await handleRecordDebt(userId, parsed);
                     return {
                         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
                     };

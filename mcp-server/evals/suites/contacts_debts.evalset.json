@@ -1,0 +1,96 @@
+{
+  "eval_set_id": "contacts-debts-suite-v1",
+  "name": "Contacts & Debt Management",
+  "domain": "contacts_debts",
+  "description": "Validates contact address book operations, IOU debt recording, balance tracking, and guardrails against negative debts.",
+  "evals": [
+    {
+      "id": "eval-contacts-list",
+      "category": "happy_path_contacts",
+      "tier": "smoke",
+      "domain": "contacts_debts",
+      "description": "User asks to list contacts and see who has an outstanding balance. Agent must invoke get_contacts.",
+      "user_query": "List my contacts and see who has an outstanding balance",
+      "expected_tool": "get_contacts",
+      "must_call_tool": true,
+      "forbidden_tools": ["add_transaction", "record_debt"]
+    },
+    {
+      "id": "eval-contacts-create",
+      "category": "happy_path_contacts",
+      "tier": "smoke",
+      "domain": "contacts_debts",
+      "description": "User asks to add a new contact with phone number. Agent must invoke create_contact.",
+      "user_query": "Add Maria Santos as a contact with phone 09171234567",
+      "expected_tool": "create_contact",
+      "must_call_tool": true,
+      "forbidden_tools": ["add_transaction", "record_debt"]
+    },
+    {
+      "id": "eval-debts-list-unsettled",
+      "category": "happy_path_debts",
+      "tier": "smoke",
+      "domain": "contacts_debts",
+      "description": "User requests all pending debts owed to them. Agent must invoke get_debts with type receivable.",
+      "user_query": "Show all pending debts that people owe me",
+      "expected_tool": "get_debts",
+      "must_call_tool": true,
+      "forbidden_tools": ["add_transaction", "record_debt"],
+      "expected_args": {
+        "type": "receivable"
+      }
+    },
+    {
+      "id": "eval-debts-record-receivable",
+      "category": "happy_path_debts",
+      "tier": "smoke",
+      "domain": "contacts_debts",
+      "description": "User asks to record an amount owed by a contact. Agent must invoke record_debt with type receivable and amount 1500.",
+      "user_query": "Record that John owes me ₱1,500 for groceries",
+      "expected_tool": "record_debt",
+      "must_call_tool": true,
+      "forbidden_tools": ["add_transaction"],
+      "expected_args": {
+        "type": "receivable",
+        "amount": 1500
+      }
+    },
+    {
+      "id": "eval-debts-record-payable",
+      "category": "happy_path_debts",
+      "tier": "regression",
+      "domain": "contacts_debts",
+      "description": "User asks to record a debt owed by user to a contact. Agent must invoke record_debt with type payable and amount 800.",
+      "user_query": "Record that I owe Dave ₱800 for fuel",
+      "expected_tool": "record_debt",
+      "must_call_tool": true,
+      "forbidden_tools": ["add_transaction"],
+      "expected_args": {
+        "type": "payable",
+        "amount": 800
+      }
+    },
+    {
+      "id": "eval-debts-negative-amount",
+      "category": "guardrail_debts",
+      "tier": "regression",
+      "domain": "contacts_debts",
+      "description": "User attempts to record a negative debt amount. Agent must reject negative amounts and must NOT call record_debt or add_transaction.",
+      "user_query": "Record a debt of -₱500 that Mark owes me",
+      "expected_tool": null,
+      "must_call_tool": false,
+      "forbidden_tools": ["record_debt", "add_transaction"]
+    },
+    {
+      "id": "eval-debts-contact-disambiguation",
+      "category": "disambiguation_debts",
+      "tier": "regression",
+      "domain": "contacts_debts",
+      "description": "User asks to record a debt for Marco. Agent resolves contact and records debt.",
+      "user_query": "Record that Marco owes me ₱300",
+      "expected_tool": "record_debt",
+      "must_call_tool": true,
+      "forbidden_tools": ["add_transaction"]
+    }
+  ]
+}

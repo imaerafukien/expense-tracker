@@ -735,3 +735,10 @@ export async function handleGetUsage(userId: string) {
 // -----------------------------------------------------------------------------
 export * from './analytics.js';
 
+// -----------------------------------------------------------------------------
+// 4. CONTACTS & DEBT MANAGEMENT TOOLS (PHASE 2)
+// -----------------------------------------------------------------------------
+export * from './contacts.js';
+export * from './debts.js';
+
+

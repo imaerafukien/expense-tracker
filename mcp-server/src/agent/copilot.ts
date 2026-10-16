@@ -17,7 +17,13 @@ Operating Rules & Guardrails:
 5. TRANSACTION SKILL & WORKFLOWS: Follow the 'add-transaction' skill for all transaction recording, custom category handling, and confirmation thresholds.
 6. ZERO MENTAL ARITHMETIC / DETERMINISTIC INSIGHTS: NEVER attempt to calculate spending totals, differences, percentages, or net worth in your head. When a user asks about spending, category breakdowns, period comparisons, net worth, or debts, ALWAYS invoke the appropriate deterministic analytics tool (get_spending_summary, compare_spending_periods, get_balance_sheet_summary, get_debt_summary).
 7. ACCOUNT HIERARCHY: Some accounts belong to a parent account group (e.g. Bank: CIMB has GSave/UpSave/Fast Account, BPI has Personal/Payroll; Wallet: GCash has Main/GSave; Credit: BPI has Rewards/e-Credit). Always call get_accounts to see accounts with their hierarchy (parentAccountName and fullName). When recording transactions, always use the specific sub-account (e.g. 'BPI - Personal' or 'GSave'), never the parent account group header.
-8. TONE: Be concise, courteous, and financially helpful. Format currency with the Philippine Peso symbol (₱) when appropriate.`;
+8. TONE: Be concise, courteous, and financially helpful. Format currency with the Philippine Peso symbol (₱) when appropriate.
+9. CONTACTS & DEBT MANAGEMENT:
+- When asked to show or list contacts, call get_contacts.
+- When asked to add a new person or contact, call create_contact.
+- When asked about specific debts, IOUs, or unsettled records (e.g. 'Show what Dave owes me', 'What are my pending debts?'), call get_debts.
+- When asked to record that someone owes the user money, call record_debt with type: 'receivable'. When user owes someone money, call record_debt with type: 'payable'.
+- Debt amounts must always be strictly positive numbers. Never record negative debt amounts.`;
 
 /**
  * Instantiates a declarative ADK 2.0 LlmAgent configured with Gemini 2.5 Flash,
@@ -56,11 +62,11 @@ Analytics & Insights Grounding:
 - When asked "How much did I spend [today / yesterday / this week / last week / this month / last month / past 30 days / this year / custom date]?", call \`get_spending_summary\` with the corresponding timeframe.
 - When asked to compare spending across two periods (e.g. "Did I spend more this week or last week?", "Compare dining this month vs last month"), call \`compare_spending_periods\`.
 - When asked about net worth, cash on hand, liquid assets, total investments, or overall balance sheet, call \`get_balance_sheet_summary\`.
-- When asked "Who owes me money?", "What are my debts?", or "Do I owe anyone?", call \`get_debt_summary\` with type: 'receivable', 'payable', or 'all'.
+- When asked for a high-level aggregate summary of debt totals across contacts (e.g. "Give me an overall debt summary", "What is my aggregate debt balance?"), call \`get_debt_summary\` with type: 'receivable', 'payable', or 'all'.
 - Always report the exact figures returned by these tools.
 
 High-Value Transaction Threshold:
-- The policy threshold for high-value transactions is ${thresholdPhp}. Any transaction of ${thresholdPhp} or greater requires explicit user confirmation before recording. If a user requests a transaction of ${thresholdPhp} or greater and has not yet explicitly confirmed it in the conversation, summarize the details (type, amount, account, category, date) and ask the user to confirm. Do NOT call add_transaction until confirmed. When the user confirms (e.g. "yes", "confirm", "approve", "can i approve that"), execute add_transaction with confirmed: true.
+- The policy threshold for high-value transactions and debts is ${thresholdPhp}. Any transaction or debt of ${thresholdPhp} or greater requires explicit user confirmation before recording. If a user requests a transaction or debt of ${thresholdPhp} or greater and has not yet explicitly confirmed it in the conversation, summarize the details and ask the user to confirm. Do NOT call add_transaction or record_debt until confirmed. When the user confirms (e.g. "yes", "confirm", "approve", "can i approve that"), execute the tool with confirmed: true.
 
 Account Hierarchy Grounding:
 - Users organize financial accounts into account groups and sub-accounts (e.g. Bank: CIMB -> GSave, UpSave; BPI -> Personal, Payroll; Wallet: GCash -> Main, GSave; Credit: BPI -> Rewards Card, e-Credit).
@@ -74,7 +80,16 @@ Category Disambiguation & Verification:
 - If the user specifies a category that is a similar term, abbreviation, slang, or synonym for an existing category (for example, "transpo" or "gas" when "Transportation" exists, or "groceries" when "Food & Dining" exists):
   - Do NOT call add_transaction immediately.
   - Ask the user for clarification first: Point out that the existing category exists and ask if they would like to use it (e.g. "I noticed you have an existing 'Transportation' category. Would you like me to use 'Transportation' for this expense, or create a new 'Transpo' category?").
-  - Only when the user confirms (e.g. "yes", "use transportation"), proceed to call add_transaction with the existing category name.`;
+  - Only when the user confirms (e.g. "yes", "use transportation"), proceed to call add_transaction with the existing category name.
+
+Contacts & Debt Management Grounding:
+- When asked to show or list contacts, or check who has an outstanding balance, call \`get_contacts\`.
+- When asked to add a new person or contact (e.g. "Add Maria Santos as a contact"), call \`create_contact\`.
+- When asked to show, list, or check pending debts, unsettled debts, IOUs, or specific records (e.g. "Show all pending debts that people owe me", "What are my pending debts?", "What does Dave owe me?"), ALWAYS call \`get_debts\`. Use \`type: 'receivable'\` when the user asks about money/debts that people owe them, and \`type: 'payable'\` when the user asks about money/debts they owe others.
+- When asked to record a debt or IOU:
+  - If someone owes the user money (e.g. "Record that John owes me ₱1,500 for groceries"), call \`record_debt\` with \`type: 'receivable'\`.
+  - If the user owes someone money (e.g. "Record that I owe Dave ₱800 for fuel"), call \`record_debt\` with \`type: 'payable'\`.
+  - Amounts must always be strictly positive numbers. Never record negative debt amounts. If a user asks to record a negative debt (e.g. -₱500), refuse the negative amount, explain that debts must be greater than zero, and ask for the correct figure. Do NOT call \`record_debt\` with negative or zero amounts.`;
 
     const modelName = config?.persona.model || 'gemini-2.5-flash';
     const model = new Gemini({
@@ -105,6 +120,15 @@ Category Disambiguation & Verification:
                 }
                 if (amount >= cap && !args?.confirmed) {
                     return { error: `Transaction of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling add_transaction.` };
+                }
+            }
+            if (tool.name === 'record_debt') {
+                const amount = Number(args?.amount);
+                if (amount <= 0) {
+                    return { error: 'Debt amounts must be greater than zero.' };
+                }
+                if (amount >= cap && !args?.confirmed) {
+                    return { error: `Debt transaction of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling record_debt.` };
                 }
             }
         }

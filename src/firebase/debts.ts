@@ -8,7 +8,8 @@ import {
     getDocs,
     Timestamp,
     increment,
-    runTransaction
+    runTransaction,
+    onSnapshot
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
@@ -42,6 +43,38 @@ export const getDebtRecords = async (userId: string): Promise<DebtRecord[]> => {
         console.error("Error fetching debt records: ", error);
         return [];
     }
+};
+
+export const subscribeToDebtRecords = (
+    userId: string,
+    callback: (debts: DebtRecord[]) => void,
+    onError?: (error: Error) => void
+): (() => void) => {
+    const q = query(
+        collection(db, 'users', userId, 'debt_records'),
+        orderBy('createdAt', 'desc')
+    );
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const debts: DebtRecord[] = [];
+            snapshot.forEach((docSnapshot) => {
+                const data = docSnapshot.data();
+                debts.push({
+                    id: docSnapshot.id,
+                    ...data,
+                    dueDate: data.dueDate?.toDate ? data.dueDate.toDate() : null,
+                    createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : new Date(),
+                    settledAt: data.settledAt?.toDate ? data.settledAt.toDate() : null
+                } as DebtRecord);
+            });
+            callback(debts);
+        },
+        (error) => {
+            console.error("Error subscribing to debt records: ", error);
+            if (onError) onError(error);
+        }
+    );
 };
 
 export const addDebtRecord = async (

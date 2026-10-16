@@ -10,6 +10,10 @@ import {
     CompareSpendingPeriodsSchema,
     GetBalanceSheetSummarySchema,
     GetDebtSummarySchema,
+    GetContactsSchema,
+    CreateContactSchema,
+    GetDebtsSchema,
+    RecordDebtSchema,
     handleGetCategories,
     handleCreateCategory,
     handleGetAccounts,
@@ -18,7 +22,11 @@ import {
     handleGetSpendingSummary,
     handleCompareSpendingPeriods,
     handleGetBalanceSheetSummary,
-    handleGetDebtSummary
+    handleGetDebtSummary,
+    handleGetContacts,
+    handleCreateContact,
+    handleGetDebts,
+    handleRecordDebt
 } from '../tools/index.js';
 
 /**
@@ -148,11 +156,51 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
 
     const getDebtSummaryTool = new FunctionTool({
         name: 'get_debt_summary',
-        description: 'Retrieve a summary of outstanding debts (accounts receivable: people who owe the user money; accounts payable: people the user owes money to) based on contact balances.',
+        description: 'Retrieve a high-level aggregate summary of outstanding debt totals across contacts (overall receivables vs payables). For specific debt records, pending debts, or IOUs, use get_debts.',
         parameters: GetDebtSummarySchema as unknown as ToolParams,
         execute: async (args, toolContext?: Context) => {
             const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
             return await handleGetDebtSummary(effectiveUserId, args as z.infer<typeof GetDebtSummarySchema>);
+        }
+    });
+
+    const getContactsTool = new FunctionTool({
+        name: 'get_contacts',
+        description: 'Retrieve all contacts for the user with their current running balance (receivables vs payables). Supports searching by name or notes, and filtering for contacts with active balances.',
+        parameters: GetContactsSchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleGetContacts(effectiveUserId, args as z.infer<typeof GetContactsSchema>);
+        }
+    });
+
+    const createContactTool = new FunctionTool({
+        name: 'create_contact',
+        description: 'Create a new contact person in the user\'s address book. If a contact with the same name already exists, returns the existing contact.',
+        parameters: CreateContactSchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleCreateContact(effectiveUserId, args as z.infer<typeof CreateContactSchema>);
+        }
+    });
+
+    const getDebtsTool = new FunctionTool({
+        name: 'get_debts',
+        description: 'Retrieve individual pending or unsettled debt records, IOUs, and receivable/payable ledger items. Use when the user asks to see pending debts, what people owe them, or what they owe others.',
+        parameters: GetDebtsSchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleGetDebts(effectiveUserId, args as z.infer<typeof GetDebtsSchema>);
+        }
+    });
+
+    const recordDebtTool = new FunctionTool({
+        name: 'record_debt',
+        description: 'Record a new debt record or IOU. Sets the debt principal, creates the contact if needed, and atomically updates the contact\'s current balance.',
+        parameters: RecordDebtSchema as unknown as ToolParams,
+        execute: async (args, toolContext?: Context) => {
+            const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
+            return await handleRecordDebt(effectiveUserId, args as z.infer<typeof RecordDebtSchema>);
         }
     });
 
@@ -165,6 +213,10 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
         getSpendingSummaryTool,
         compareSpendingPeriodsTool,
         getBalanceSheetSummaryTool,
-        getDebtSummaryTool
+        getDebtSummaryTool,
+        getContactsTool,
+        createContactTool,
+        getDebtsTool,
+        recordDebtTool
     ];
 }

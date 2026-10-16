@@ -14,4 +14,9 @@ tools:
     - compare_spending_periods
     - get_balance_sheet_summary
     - get_debt_summary
+    - get_contacts
+    - create_contact
+    - get_debts
+    - record_debt
   disabled: []
+

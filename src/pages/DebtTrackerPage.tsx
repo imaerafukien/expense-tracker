@@ -9,6 +9,7 @@ import { validateContactForm, validateDebtForm, validatePositiveAmount } from '.
 import {
     addContact,
     getDebtRecords,
+    subscribeToDebtRecords,
     addDebtRecord,
     recordDebtPayment,
     type DebtRecord
@@ -67,19 +68,30 @@ export default function DebtTrackerPage() {
         try {
             const d = await getDebtRecords(user.uid);
             setDebts(d);
-            if (accounts.length > 0 && !paymentAccountId) {
-                const leafAccounts = getLeafAccounts(accounts);
-                const defaultAcc = leafAccounts.find(acc => acc.type === 'wallet') || leafAccounts[0] || accounts[0];
-                setPaymentAccountId(defaultAcc?.id || '');
-            }
         } catch (error) {
             console.error('Error loading debt records:', error);
         }
-    }, [user, accounts, paymentAccountId]);
+    }, [user]);
 
+    // Real-time subscription to debt records so AI co-pilot actions reflect immediately
     useEffect(() => {
-        loadData();
-    }, [loadData]);
+        if (!user) return;
+        const unsubscribe = subscribeToDebtRecords(
+            user.uid,
+            (d) => setDebts(d),
+            (err) => console.error('Error in debt records subscription:', err)
+        );
+        return () => unsubscribe();
+    }, [user]);
+
+    // Initialize default payment account when accounts load
+    useEffect(() => {
+        if (accounts.length > 0 && !paymentAccountId) {
+            const leafAccounts = getLeafAccounts(accounts);
+            const defaultAcc = leafAccounts.find(acc => acc.type === 'wallet') || leafAccounts[0] || accounts[0];
+            setPaymentAccountId(defaultAcc?.id || '');
+        }
+    }, [accounts, paymentAccountId]);
 
     // Financial Metrics
     const metrics = useMemo(() => {
