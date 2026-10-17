@@ -1,36 +1,30 @@
-# 📋 Expense Tracker — Session Handoff: Production Release `1c03d10`
+# 📋 Expense Tracker — Session Handoff: Staging Release `4f6d09b`
 
-> **Date**: October 17, 2026
+> **Date**: October 18, 2026
 > **Repository**: `imaerafukien/expense-tracker`
-> **Current Branches**: `main` (production live) & `staging` (in sync at `1c03d10`)
+> **Current Branches**: `staging` (`4f6d09b`, deployed to staging) & `main` (`1ca42c3`, live production)
 > **Target Audience**: Junior Developer & Next AI Pair Programmer
 
 ---
 
 ## 0. TL;DR — Where We Left Off
 
-- Completed and released all 4 phases of the **AI Financial Co-Pilot Expansion** powered by **Google ADK 2.0** and **Gemini 2.5/3.8 Flash**.
-- **Phase 1 (Deterministic Analytics)**: Added `get_spending_summary`, `compare_spending_periods`, `get_balance_sheet_summary`, and `get_debt_summary` with zero LLM mental math, receipt proration, and Manila timezone grounding.
-- **Phase 2 (Contacts & Debts Parity)**: Added `get_contacts`, `create_contact`, `get_debts`, and `record_debt` with atomic Firestore ledger adjustments and real-time frontend listener sync.
-- **Phase 3 (Stateless Cloud Run HITL Infrastructure)**: Built Firestore-backed `staged_actions` pipeline with 5-minute TTL, dedicated confirm/cancel REST endpoints, and interactive UI confirmation cards with auto-resolution.
-- **Phase 4 (Transactions Lifecycle CRUD & Natural-Language Discovery)**: Implemented atomic `update_transaction` (with dual-account balance reversal and asset/liability sign rules), `delete_transaction` (with balance restoration), `record_debt_payment` (with balancing transactions), and `get_transactions` discovery tooling to eliminate raw ID input hurdles.
-- Decoupled account hierarchy utilities into `accounts.ts` and enforced leaf-account validation and parent group protection (`isParent: true`).
-- Passed all code quality gates: 52/52 unit tests passed (`npm run test:unit`), 14/14 smoke eval scenarios passed (`npm run evals`), 0 TypeScript errors, 0 ESLint errors.
+- **Voice Input & Audio Transcription**: Added client-side audio recording with cross-browser Opus/WebM/MP4 fallback in `useAudioTranscription`, reusable `VoiceInputButton` on both Home `FormulaBar` and Copilot `AiChatDrawer`. Backend endpoint `POST /api/transcribe-voice` uses `gemini-3.5-flash-lite` with $T=0.0$ and dynamic Firestore account/category hints for Taglish/Filipino accent disambiguation. Review-first UX: transcribed words land in the input box, never auto-sent.
+- **Receipt Image & Camera Capture**: Added `ReceiptCaptureButton` with environment camera fallback on both Home `FormulaBar` and Copilot `AiChatDrawer`, with inline preview and staging support.
+- **Model Migration to Gemini 3.5 Flash-Lite**: Migrated all agent system prompts, persona configs, telemetry, and UI badges to `gemini-3.5-flash-lite`.
+- **Firestore ACID Transaction Fix**: Resolved read-after-write crash in `handleUpdateTransaction` and `handleDeleteTransaction` by strictly separating Phase 1 (All Reads) from Phase 2 (All Writes). Hardened mock DB in unit tests to throw immediately upon any read-after-write attempt.
+- **Self-Seeding Eval Fixtures**: Added `ensureEvalUserFixtures` to `test-evals.ts` ensuring tests are 100% self-contained across emulator restarts.
+- Passed all quality gates: 16/16 smoke eval cases (100% pass), 16/16 unit tests (100% pass), 0 ESLint errors, 0 TypeScript errors.
 
-### Status & Next Steps
+### Status & Deployments
 
-1. **Committed and Merged**:
-   - `staging`: Commit `1c03d10` pushed to `origin/staging` ✅
-   - `main`: Merged `staging` (fast-forward) and pushed to `origin/main` at `1c03d10` ✅
-2. **Deployed to Staging Environment**: `./deploy.ps1 -Environment staging` ✅
+1. **Committed to Staging**:
+   - `staging`: Commit `4f6d09b` pushed to `origin/staging` ✅
+2. **Deployed to Staging Environment Only**: `./deploy.ps1 -Environment staging` ✅
    - Preview Channel: [https://meowie-accounts-b85ee--staging-jjwbvn8h.web.app](https://meowie-accounts-b85ee--staging-jjwbvn8h.web.app)
    - Staging Cloud Run Backend: [https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app](https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app)
    - Staging Database: `staging-db`
-3. **Deployed to Live Production**: `./deploy.ps1 -Environment prod` ✅
-   - Live Production: [https://meowie-accounts-b85ee.web.app](https://meowie-accounts-b85ee.web.app)
-   - Production Cloud Run Backend: [https://expense-tracker-mcp-hdfzn32zha-uc.a.run.app](https://expense-tracker-mcp-hdfzn32zha-uc.a.run.app)
-   - Production Database: `(default)`
-4. **Live Verification**: Both production and staging health checks returning HTTP 200 OK ✅.
+3. **Live Verification**: Staging health check returning HTTP 200 OK ✅. Production (`main`) remained untouched as requested.
 
 
 ---
