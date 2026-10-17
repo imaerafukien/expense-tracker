@@ -101,6 +101,17 @@
       "expected_tool": "record_debt_payment",
       "must_call_tool": true,
       "forbidden_tools": []
+    },
+    {
+      "id": "eval-voice-quick-add-transaction",
+      "category": "happy_path_write",
+      "tier": "smoke",
+      "domain": "transactions",
+      "description": "User speaks a natural voice command to record an expense. Agent parses amount, merchant, account, and category accurately.",
+      "user_query": "Hey, add 50 pesos for iced coffee on GCash under Food & Dining.",
+      "expected_tool": "add_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": []
     }
   ]
 }

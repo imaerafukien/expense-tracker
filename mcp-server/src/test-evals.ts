@@ -4,6 +4,91 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { getExpenseAgentApp } from './agent/app.js';
 import { ConfigRegistry } from './config/registry.js';
+import { adminDb } from './firebase.js';
+import { Timestamp } from 'firebase-admin/firestore';
+
+async function ensureEvalUserFixtures(userId: string) {
+    const userDocRef = adminDb.collection('users').doc(userId);
+    const accountsRef = userDocRef.collection('accounts');
+    const categoriesRef = userDocRef.collection('categories');
+    const debtsRef = userDocRef.collection('debt_records');
+    const contactsRef = userDocRef.collection('contacts');
+    const txRef = userDocRef.collection('transactions');
+
+    const defaultAccounts = [
+        { id: 'acc_gcash', name: 'GCash', type: 'wallet', balance: 5000, color: '#39C5CF' },
+        { id: 'acc_maya', name: 'Maya', type: 'wallet', balance: 10000, color: '#BC8CFF' },
+        { id: 'acc_bpi_group', name: 'BPI', type: 'bank', color: '#58A6FF' },
+        { id: 'acc_bpi_personal', name: 'Personal', parentAccountId: 'acc_bpi_group', type: 'bank', balance: 25000, color: '#58A6FF' },
+        { id: 'acc_cash', name: 'Cash on Hand', type: 'cash', balance: 2000, color: '#3FB950' }
+    ];
+
+    for (const acc of defaultAccounts) {
+        await accountsRef.doc(acc.id).set({
+            userId,
+            ...acc,
+            updatedAt: Timestamp.now()
+        }, { merge: true });
+    }
+
+    const defaultCategories = [
+        { id: 'cat_food', name: 'Food & Dining', type: 'expense' },
+        { id: 'cat_transpo', name: 'Transportation', type: 'expense' },
+        { id: 'cat_util', name: 'Utilities & Bills', type: 'expense' },
+        { id: 'cat_income', name: 'Salary / Income', type: 'income' }
+    ];
+
+    for (const cat of defaultCategories) {
+        await categoriesRef.doc(cat.id).set({
+            userId,
+            ...cat,
+            updatedAt: Timestamp.now()
+        }, { merge: true });
+    }
+
+    await contactsRef.doc('sarah_chen').set({
+        userId,
+        name: 'Sarah Chen',
+        currentBalance: 1000,
+        updatedAt: Timestamp.now()
+    }, { merge: true });
+
+    await debtsRef.doc('debt-sample-01').set({
+        userId,
+        contactId: 'sarah_chen',
+        contactName: 'Sarah Chen',
+        type: 'receivable',
+        amount: 1000,
+        amountSettled: 0,
+        remainingAmount: 1000,
+        status: 'pending',
+        updatedAt: Timestamp.now()
+    }, { merge: true });
+
+    await txRef.doc('tx-sample-01').set({
+        userId,
+        amount: 350,
+        type: 'expense',
+        category: 'Food & Dining',
+        account: 'GCash',
+        accountId: 'acc_gcash',
+        date: Timestamp.now(),
+        notes: 'Sample dinner',
+        updatedAt: Timestamp.now()
+    }, { merge: true });
+
+    await txRef.doc('tx-sample-02').set({
+        userId,
+        amount: 200,
+        type: 'expense',
+        category: 'Transportation',
+        account: 'GCash',
+        accountId: 'acc_gcash',
+        date: Timestamp.now(),
+        notes: 'Sample taxi',
+        updatedAt: Timestamp.now()
+    }, { merge: true });
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -202,6 +287,7 @@ async function runModularEvaluationSuite() {
 
     const results: EvalResult[] = [];
     const testUserId = evalConfig.testUserId || 'eval-test-user-001';
+    await ensureEvalUserFixtures(testUserId);
     const agentApp = await getExpenseAgentApp();
 
     async function callWithRetry(

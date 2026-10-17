@@ -1,6 +1,6 @@
 ---
 id: concise-v1
-model: gemini-2.5-flash
+model: gemini-3.5-flash-lite
 thinkingBudget: 0
 temperature: 0.1
 maxTurnOutputTokens: 800

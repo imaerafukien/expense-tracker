@@ -66,13 +66,13 @@ export interface StructuredTurnLog {
 // -----------------------------------------------------------------------------
 
 /**
- * Calculates estimated cost in USD based on Gemini 2.5 Flash pricing.
+ * Calculates estimated cost in USD based on Gemini 3.5 Flash-Lite pricing.
  * Rates: $0.30 / 1M prompt tokens, $2.50 / 1M candidate tokens.
  */
 export function estimateGeminiCost(
     promptTokens: number,
     candidatesTokens: number,
-    _model: string = 'gemini-2.5-flash'
+    _model: string = 'gemini-3.5-flash-lite'
 ): number {
     const inputCost = (promptTokens / 1_000_000) * 0.30;
     const outputCost = (candidatesTokens / 1_000_000) * 2.50;

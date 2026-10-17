@@ -1,7 +1,10 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useFinancialData } from '../context/FinancialDataContext';
 import { api, ApiError, type StagedActionDto } from '../services/api';
 import CopilotMarkdown from './CopilotMarkdown';
+import VoiceInputButton from './VoiceInputButton';
+import ReceiptCaptureButton from './ReceiptCaptureButton';
 import {
     Sparkles,
     X,
@@ -77,7 +80,31 @@ const QUICK_STARTERS: QuickStarter[] = [
 
 export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptConsumed }: AiChatDrawerProps) {
     const { user } = useAuth();
+    const { accounts, categories } = useFinancialData();
     const storageKey = `expense_copilot_chat_${user?.uid || 'guest'}`;
+
+    // Acoustic context hints from user accounts and categories
+    const hints = useMemo(() => {
+        const accountNames = accounts.flatMap(a => {
+            const names = [a.name];
+            if (a.parentAccountId) {
+                const parent = accounts.find(p => p.id === a.parentAccountId);
+                if (parent) {
+                    names.push(`${parent.name} - ${a.name}`);
+                }
+            }
+            return names;
+        });
+        const categoryNames = categories.map(c => c.name);
+        return Array.from(new Set([...accountNames, ...categoryNames]));
+    }, [accounts, categories]);
+
+    const [pendingReceipt, setPendingReceipt] = useState<{
+        file: File;
+        previewUrl: string;
+        base64Data: string;
+    } | null>(null);
+    const [isProcessingReceipt, setIsProcessingReceipt] = useState<boolean>(false);
 
     const [messages, setMessages] = useState<Message[]>(() => {
         try {
@@ -343,15 +370,160 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
         }
     }, [user]);
 
+    const handleVoiceTranscribed = (text: string) => {
+        if (!text.trim()) return;
+        setInput(prev => (prev ? `${prev} ${text}` : text));
+        setTimeout(() => {
+            if (textareaRef.current) {
+                textareaRef.current.focus();
+                textareaRef.current.style.height = 'auto';
+                textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 120)}px`;
+            }
+        }, 50);
+    };
+
+    const handleReceiptCaptured = (file: File) => {
+        const previewUrl = URL.createObjectURL(file);
+        const reader = new FileReader();
+        reader.onloadend = () => {
+            if (typeof reader.result === 'string') {
+                setPendingReceipt({
+                    file,
+                    previewUrl,
+                    base64Data: reader.result
+                });
+            }
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const handleRemovePendingReceipt = () => {
+        if (pendingReceipt?.previewUrl) {
+            URL.revokeObjectURL(pendingReceipt.previewUrl);
+        }
+        setPendingReceipt(null);
+    };
+
+    const handleProcessReceipt = async (targetReceiptParam?: { file: File; previewUrl: string; base64Data: string } | null) => {
+        const target = targetReceiptParam || pendingReceipt;
+        if (!target || isLoadingRef.current || isProcessingReceipt) return;
+
+        setIsProcessingReceipt(true);
+        setIsLoading(true);
+
+        const userPrompt = input.trim();
+        const displayPrompt = userPrompt
+            ? `[Receipt: ${target.file.name}]\n${userPrompt}`
+            : `[Receipt: ${target.file.name}] Please scan and extract items from this receipt.`;
+
+        const userMessage: Message = {
+            role: 'user',
+            text: displayPrompt,
+            timestamp: Date.now()
+        };
+
+        const updatedMessages: Message[] = [...messagesRef.current, userMessage];
+        setMessages(updatedMessages);
+        setInput('');
+        setPendingReceipt(null);
+        if (textareaRef.current) {
+            textareaRef.current.style.height = 'auto';
+        }
+
+        try {
+            const categoryNames = categories.map(c => c.name);
+            const res = await api.parseReceipt({
+                imageBase64: target.base64Data,
+                mimeType: target.file.type || 'image/jpeg',
+                userCategories: categoryNames
+            }, user);
+
+            const breakdown = res.breakdown;
+            const curr = breakdown.currency === 'USD' ? '$' : '₱';
+            const itemsList = (breakdown.items || []).map(item => 
+                `- **${item.name}** (${item.quantity}x @ ${curr}${item.unitPrice.toFixed(2)}) → **${curr}${item.totalPrice.toFixed(2)}** *[${item.suggestedCategory}]*`
+            ).join('\n');
+
+            const markdown = `### 🧾 Receipt Extracted: **${breakdown.merchant || 'Store'}**
+**Date:** ${breakdown.date || 'Today'}  
+**Currency:** ${breakdown.currency || 'PHP'}
+
+${itemsList ? `**Line Items:**\n${itemsList}\n\n` : ''}**Subtotal:** ${curr}${breakdown.subtotal?.toFixed(2) || '0.00'}  
+${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)}  \n` : ''}${breakdown.tax ? `**Tax (VAT):** ${curr}${breakdown.tax.toFixed(2)}  \n` : ''}${breakdown.serviceCharge ? `**Service Charge:** ${curr}${breakdown.serviceCharge.toFixed(2)}  \n` : ''}**Grand Total:** **${curr}${breakdown.total?.toFixed(2) || '0.00'}**
+
+*I have staged this transaction for you. Please confirm to record it in your ledger:*`;
+
+            const defaultCategory = breakdown.items?.[0]?.suggestedCategory || (categories[0]?.name || 'Food & Dining');
+            const defaultAccount = accounts[0]?.name || 'Cash';
+
+            const stagePayload: Record<string, unknown> = {
+                type: 'expense',
+                amount: breakdown.total,
+                merchant: breakdown.merchant || 'Receipt Expense',
+                date: breakdown.date || new Date().toISOString().split('T')[0],
+                category: defaultCategory,
+                account: defaultAccount,
+                itemizedBreakdown: (breakdown.items || []).map(item => ({
+                    name: item.name,
+                    price: item.totalPrice,
+                    category: item.suggestedCategory
+                }))
+            };
+
+            const stageRes = await api.stageAction({
+                actionType: 'add_transaction',
+                payload: stagePayload,
+                description: `Record expense of ₱${breakdown.total.toFixed(2)} for ${breakdown.merchant || 'Receipt'}`
+            }, user);
+
+            const modelMessage: Message = {
+                role: 'model',
+                text: markdown,
+                toolsExecuted: ['parse_receipt_vision', 'stage_action'],
+                stagedAction: stageRes.stagedAction,
+                timestamp: Date.now()
+            };
+
+            setMessages([...updatedMessages, modelMessage]);
+        } catch (err: unknown) {
+            console.error('[AiChatDrawer] Receipt processing error:', err);
+            let msg = 'Failed to analyze receipt image.';
+            if (err instanceof ApiError) {
+                msg = err.message;
+            } else if (err instanceof Error) {
+                msg = err.message;
+            }
+            setMessages([
+                ...updatedMessages,
+                {
+                    role: 'model',
+                    text: `⚠️ **Receipt OCR Error:** ${msg}`,
+                    timestamp: Date.now()
+                }
+            ]);
+        } finally {
+            setIsProcessingReceipt(false);
+            setIsLoading(false);
+        }
+    };
+
     const handleFormSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        sendUserMessage(input);
+        if (pendingReceipt) {
+            handleProcessReceipt();
+        } else {
+            sendUserMessage(input);
+        }
     };
 
     const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
-            sendUserMessage(input);
+            if (pendingReceipt) {
+                handleProcessReceipt();
+            } else {
+                sendUserMessage(input);
+            }
         }
     };
 
@@ -397,7 +569,7 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
                             <div className="ai-drawer-title">Financial Copilot</div>
                             <div className="ai-drawer-status">
                                 <span className="ai-status-dot" />
-                                <span>Gemini 2.5 Flash • ADK 2.0</span>
+                                <span>Gemini 3.5 Flash-Lite • ADK 2.0</span>
                             </div>
                         </div>
                     </div>
@@ -585,21 +757,65 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
 
                 {/* Modern Precision Input Bar */}
                 <form className="ai-drawer-input-form" onSubmit={handleFormSubmit}>
+                    {pendingReceipt && (
+                        <div className="ai-receipt-preview-banner">
+                            <img src={pendingReceipt.previewUrl} alt="Receipt preview" className="ai-receipt-thumb" />
+                            <div className="ai-receipt-info">
+                                <span className="ai-receipt-name">{pendingReceipt.file.name}</span>
+                                <span className="ai-receipt-size">
+                                    {(pendingReceipt.file.size / 1024).toFixed(1)} KB • Ready to analyze
+                                </span>
+                            </div>
+                            <div className="ai-receipt-actions">
+                                <button
+                                    type="button"
+                                    className="ai-receipt-scan-btn"
+                                    onClick={() => handleProcessReceipt()}
+                                    disabled={isLoading || isProcessingReceipt}
+                                >
+                                    <Sparkles size={13} />
+                                    <span>Scan & Stage</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="ai-receipt-remove-btn"
+                                    onClick={handleRemovePendingReceipt}
+                                    title="Remove receipt"
+                                    disabled={isLoading || isProcessingReceipt}
+                                >
+                                    <X size={14} />
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
                     <div className="ai-input-wrapper">
+                        <ReceiptCaptureButton
+                            onImageCaptured={handleReceiptCaptured}
+                            title="Capture or attach receipt photo"
+                            disabled={isLoading || isProcessingReceipt}
+                        />
+                        <VoiceInputButton
+                            onTranscribed={handleVoiceTranscribed}
+                            hints={hints}
+                            title="Dictate to Copilot (Voice input)"
+                            disabled={isLoading || isProcessingReceipt}
+                        />
                         <textarea
                             ref={textareaRef}
                             rows={1}
-                            placeholder="Ask copilot about expenses, accounts, or debts..."
+                            placeholder={pendingReceipt ? "Add note for receipt (or press Enter to parse)..." : "Ask copilot about expenses, accounts, or debts..."}
                             value={input}
                             onChange={handleTextareaInput}
                             onKeyDown={handleTextareaKeyDown}
                             className="ai-drawer-textarea"
+                            disabled={isLoading || isProcessingReceipt}
                         />
                         <button
                             type="submit"
                             className="ai-drawer-send-btn"
-                            disabled={isLoading || !input.trim()}
-                            title="Send message (Enter)"
+                            disabled={isLoading || (!input.trim() && !pendingReceipt)}
+                            title={pendingReceipt ? "Parse and stage receipt (Enter)" : "Send message (Enter)"}
                         >
                             <Send size={15} />
                         </button>

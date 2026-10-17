@@ -1,0 +1,48 @@
+/* ReceiptCaptureButton.css */
+
+.receipt-capture-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    height: 32px;
+    min-width: 32px;
+    padding: 0 0.5rem;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: #94a3b8;
+    font-size: 0.78rem;
+    font-family: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    user-select: none;
+    outline: none;
+    position: relative;
+}
+
+.receipt-capture-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(255, 255, 255, 0.2);
+    color: #e2e8f0;
+}
+
+.receipt-capture-btn:focus-visible {
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.5);
+    border-color: #38bdf8;
+}
+
+.receipt-capture-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.receipt-capture-btn.compact {
+    padding: 0;
+    width: 32px;
+}
+
+.receipt-capture-hidden-input {
+    display: none;
+}

@@ -171,7 +171,7 @@ export class ConfigRegistry {
                 const id = meta.id || path.basename(file, '.md');
                 this.personas.set(id, {
                     id,
-                    model: meta.model || 'gemini-2.5-flash',
+                    model: meta.model || 'gemini-3.5-flash-lite',
                     thinkingBudget: meta.thinkingBudget ?? 0,
                     temperature: meta.temperature ?? 0.1,
                     maxTurnOutputTokens: meta.maxTurnOutputTokens ?? 1000,

@@ -1,6 +1,9 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Search, Sparkles, X, CornerDownLeft, Check, AlertCircle } from 'lucide-react';
 import { parseQuickAddCommand, type ParsedActionPreview } from '../utils/quickAddParser';
+import { useFinancialData } from '../context/FinancialDataContext';
+import { VoiceInputButton } from './VoiceInputButton';
+import { ReceiptCaptureButton } from './ReceiptCaptureButton';
 import './FormulaBar.css';
 
 export type FormulaMode = 'filter' | 'copilot';
@@ -13,6 +16,7 @@ interface FormulaBarProps {
     onFilterChange: (query: string) => void;
     onCopilotSubmit: (prompt: string) => void;
     onDirectTransactionCreate?: (parsed: { merchant: string; amount: number; accountName?: string; categoryName?: string }) => void;
+    onReceiptCapture?: (file: File) => void;
     filteredCount?: number;
     totalCount?: number;
 }
@@ -33,12 +37,46 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
     onFilterChange,
     onCopilotSubmit,
     onDirectTransactionCreate,
+    onReceiptCapture,
     filteredCount,
     totalCount
 }) => {
+    const { accounts, categories } = useFinancialData();
     const [copilotInput, setCopilotInput] = useState('');
     const [actionPreview, setActionPreview] = useState<ParsedActionPreview | null>(null);
     const inputRef = useRef<HTMLInputElement | null>(null);
+
+    // Dynamic acoustic disambiguation hints from user's accounts and categories
+    const hints = useMemo(() => {
+        const accountNames = accounts.flatMap(a => {
+            const names = [a.name];
+            if (a.parentAccountId) {
+                const parent = accounts.find(p => p.id === a.parentAccountId);
+                if (parent) {
+                    names.push(`${parent.name} - ${a.name}`);
+                }
+            }
+            return names;
+        });
+        const categoryNames = categories.map(c => c.name);
+        return Array.from(new Set([...accountNames, ...categoryNames]));
+    }, [accounts, categories]);
+
+    const handleVoiceTranscribed = (text: string) => {
+        if (!text.trim()) return;
+        if (mode === 'copilot') {
+            setCopilotInput(prev => (prev ? `${prev} ${text}` : text));
+        } else {
+            onFilterChange(filterQuery ? `${filterQuery} ${text}` : text);
+        }
+        inputRef.current?.focus();
+    };
+
+    const handleReceiptCaptured = (file: File) => {
+        if (onReceiptCapture) {
+            onReceiptCapture(file);
+        }
+    };
 
     // Global keyboard shortcut: Ctrl+K or Cmd+K focuses the formula bar
     useEffect(() => {
@@ -198,6 +236,17 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
                             <CornerDownLeft size={12} />
                         </button>
                     )}
+
+                    <ReceiptCaptureButton
+                        onImageCaptured={handleReceiptCaptured}
+                        title="Scan or upload receipt image"
+                    />
+
+                    <VoiceInputButton
+                        onTranscribed={handleVoiceTranscribed}
+                        hints={hints}
+                        title="Dictate filter query or Copilot command"
+                    />
 
                     <div className="kbd-shortcut" title="Press Ctrl+K or Cmd+K to focus">
                         <span>⌘K</span>

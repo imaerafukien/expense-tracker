@@ -679,3 +679,100 @@
 .ai-hint-separator {
     color: var(--border-default, #30363d);
 }
+
+/* Receipt Attachment Preview inside AiChatDrawer */
+.ai-receipt-preview-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.5rem 0.75rem;
+    background: rgba(88, 166, 255, 0.08);
+    border: 1px solid rgba(88, 166, 255, 0.25);
+    border-radius: 8px;
+    margin-bottom: 0.4rem;
+    animation: fadeIn 0.2s ease-out;
+}
+
+.ai-receipt-thumb {
+    width: 42px;
+    height: 42px;
+    border-radius: 6px;
+    object-fit: cover;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: #000;
+    flex-shrink: 0;
+}
+
+.ai-receipt-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ai-receipt-name {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ai-receipt-size {
+    font-size: 0.7rem;
+    color: var(--fg-muted, #8b949e);
+}
+
+.ai-receipt-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+}
+
+.ai-receipt-scan-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0.3rem 0.6rem;
+    border-radius: 6px;
+    background: #238636;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #fff;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+.ai-receipt-scan-btn:hover:not(:disabled) {
+    background: #2ea043;
+}
+
+.ai-receipt-scan-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.ai-receipt-remove-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--fg-muted, #8b949e);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.ai-receipt-remove-btn:hover {
+    color: #f85149;
+    border-color: rgba(248, 81, 73, 0.3);
+    background: rgba(248, 81, 73, 0.1);
+}
+

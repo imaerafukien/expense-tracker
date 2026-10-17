@@ -259,6 +259,10 @@ export default function Dashboard() {
                         onFilterChange={handleFilterChange}
                         onCopilotSubmit={handleCopilotSubmit}
                         onDirectTransactionCreate={handleDirectActionCreate}
+                        onReceiptCapture={(file) => {
+                            setDroppedReceiptFile(file);
+                            setIsReceiptModalOpen(true);
+                        }}
                         filteredCount={filteredTransactions.length}
                         totalCount={periodTransactions.length}
                     />

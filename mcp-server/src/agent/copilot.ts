@@ -30,7 +30,7 @@ Operating Rules & Guardrails:
 - When asked to record a debt payment or repayment (e.g. 'Dave paid ₱500 for his dinner share', 'I paid Sarah ₱1,000 for rent'), call record_debt_payment.`;
 
 /**
- * Instantiates a declarative ADK 2.0 LlmAgent configured with Gemini 2.5 Flash,
+ * Instantiates a declarative ADK 2.0 LlmAgent configured with Gemini 3.5 Flash-Lite,
  * user-scoped financial management tools, and optional pluggable skills.
  */
 export function createCopilotAgent(
@@ -107,7 +107,7 @@ Contacts & Debt Management Grounding:
   - If the user owes someone money (e.g. "Record that I owe Dave ₱800 for fuel"), call \`record_debt\` with \`type: 'payable'\`.
   - Amounts must always be strictly positive numbers. Never record negative debt amounts. If a user asks to record a negative debt (e.g. -₱500), refuse the negative amount, explain that debts must be greater than zero, and ask for the correct figure. Do NOT call \`record_debt\` with negative or zero amounts.`;
 
-    const modelName = config?.persona.model || 'gemini-2.5-flash';
+    const modelName = config?.persona.model || 'gemini-3.5-flash-lite';
     const model = new Gemini({
         model: modelName,
         vertexai: !process.env.GEMINI_API_KEY,

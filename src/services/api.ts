@@ -100,6 +100,17 @@ export interface ParseReceiptResponse {
     breakdown: ReceiptBreakdown;
 }
 
+export interface TranscribeVoicePayload {
+    audioBase64: string;
+    mimeType?: string;
+    hints?: string[];
+}
+
+export interface TranscribeVoiceResponse {
+    success: boolean;
+    text: string;
+}
+
 export interface ChatMessage {
     role: 'user' | 'model';
     text: string;
@@ -330,6 +341,23 @@ export const api = {
     },
 
     /**
+     * Sends base64-encoded voice audio to backend Gemini for verbatim transcription.
+     * Default timeout is 30 seconds.
+     */
+    async transcribeVoice(
+        payload: TranscribeVoicePayload,
+        optionsOrUser?: RequestOptions | User | null
+    ): Promise<TranscribeVoiceResponse> {
+        const options = normalizeOptions(optionsOrUser);
+        return request<TranscribeVoiceResponse>('/api/transcribe-voice', {
+            method: 'POST',
+            timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+            body: payload,
+            ...options,
+        });
+    },
+
+    /**
      * Sends a message and conversational history to the AI agent chat endpoint.
      * Default timeout is 45 seconds.
      */
@@ -399,6 +427,21 @@ export const api = {
         const options = normalizeOptions(optionsOrUser);
         return request<{ success: boolean; stagedActions: StagedActionDto[] }>('/api/chat/staged-actions', {
             method: 'GET',
+            ...options,
+        });
+    },
+
+    /**
+     * Stages a sensitive or high-value action on the serverless backend with a 5-minute TTL.
+     */
+    async stageAction(
+        payload: { actionType: string; payload: Record<string, unknown>; description?: string },
+        optionsOrUser?: RequestOptions | User | null
+    ): Promise<{ success: boolean; stagedAction: StagedActionDto }> {
+        const options = normalizeOptions(optionsOrUser);
+        return request<{ success: boolean; stagedAction: StagedActionDto }>('/api/chat/stage-action', {
+            method: 'POST',
+            body: payload,
             ...options,
         });
     },

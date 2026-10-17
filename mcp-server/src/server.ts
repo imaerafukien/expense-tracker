@@ -48,9 +48,9 @@ import {
     handleRecordDebtPayment
 } from './tools/index.js';
 import { getUserUsageSummary } from './usage.js';
-import { parseReceiptWithGemini } from './services/gemini.js';
+import { parseReceiptWithGemini, transcribeAudioWithGemini } from './services/gemini.js';
 import { getExpenseAgentApp } from './agent/app.js';
-import { confirmStagedAction, cancelStagedAction, getPendingStagedActions } from './services/staging.js';
+import { stageAction, confirmStagedAction, cancelStagedAction, getPendingStagedActions } from './services/staging.js';
 
 dotenv.config();
 
@@ -771,6 +771,44 @@ app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware, async (re
 });
 
 // -----------------------------------------------------------------------------
+// 6b. AI AGENT VOICE TRANSCRIPTION ENDPOINT (Shielded by Anti-Abuse)
+// -----------------------------------------------------------------------------
+app.post(['/api/transcribe-voice', '/transcribe-voice'], authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    const { audioBase64, mimeType, hints } = req.body;
+
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+        res.status(400).json({ error: 'Missing required string field: audioBase64' });
+        return;
+    }
+
+    console.log(`[VOICE_STT] Processing audio transcription for user ${userId}, payload length: ${audioBase64.length}`);
+    const start = Date.now();
+    try {
+        const text = await transcribeAudioWithGemini(
+            userId,
+            audioBase64,
+            mimeType || 'audio/webm',
+            hints || []
+        );
+        console.log(`[VOICE_STT] Successfully transcribed in ${Date.now() - start}ms: "${text.substring(0, 50)}..."`);
+
+        logStructured({
+            severity: 'INFO',
+            message: 'Voice Transcribed Successfully',
+            userId,
+            action: 'voice_transcription',
+            textLength: text.length
+        });
+        res.json({ success: true, text });
+    } catch (error: unknown) {
+        console.error(`[VOICE_STT] Error after ${Date.now() - start}ms:`, error);
+        const msg = error instanceof Error ? error.message : 'Failed to transcribe audio.';
+        res.status(500).json({ error: msg });
+    }
+});
+
+// -----------------------------------------------------------------------------
 // 7. AI AGENT CHAT CO-PILOT ENDPOINT (Shielded by Anti-Abuse & ADK Workflow)
 // -----------------------------------------------------------------------------
 app.post('/api/chat', authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
@@ -875,6 +913,35 @@ app.get(['/chat/staged-actions', '/api/chat/staged-actions'], authenticateToken,
     } catch (error: unknown) {
         console.error('[STAGING] Error fetching staged actions:', error);
         const msg = error instanceof Error ? error.message : 'Failed to fetch staged actions.';
+        res.status(500).json({ error: msg });
+    }
+});
+
+app.post(['/chat/stage-action', '/api/chat/stage-action'], authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.userId!;
+    const { actionType, payload, description } = req.body;
+
+    if (!actionType || !payload) {
+        res.status(400).json({ error: 'Missing required fields: actionType, payload' });
+        return;
+    }
+
+    try {
+        const staged = await stageAction(userId, actionType, payload, description);
+        res.json({
+            success: true,
+            stagedAction: {
+                id: staged.id,
+                actionType: staged.actionType,
+                description: staged.description,
+                payload: staged.payload,
+                expiresAt: staged.expiresAt.toDate().toISOString(),
+                status: staged.status
+            }
+        });
+    } catch (error: unknown) {
+        console.error('[STAGING] Error staging action:', error);
+        const msg = error instanceof Error ? error.message : 'Internal error staging action.';
         res.status(500).json({ error: msg });
     }
 });

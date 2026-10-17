@@ -1439,7 +1439,7 @@ export default function SettingsPage() {
                                     Active Model
                                 </label>
                                 <div style={{ padding: '0.5rem 0.75rem', background: 'var(--canvas-inset, #010409)', border: '1px solid var(--border-default, #30363d)', borderRadius: '6px', fontSize: '0.85rem', color: 'var(--accent-fg)', fontWeight: 500 }}>
-                                    Gemini 2.5 Flash (Multimodal OCR + Tool Calling)
+                                    Gemini 3.5 Flash-Lite (Multimodal OCR + Voice + Tool Calling)
                                 </div>
                             </div>
 

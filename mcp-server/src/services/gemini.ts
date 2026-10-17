@@ -111,7 +111,7 @@ Generate unique item IDs like item-1, item-2, etc.`;
         : imageBase64.trim();
 
     const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: [
             {
                 role: 'user',
@@ -141,7 +141,7 @@ Generate unique item IDs like item-1, item-2, etc.`;
     if (usage) {
         const inputTokens = usage.promptTokenCount || 0;
         const outputTokens = usage.candidatesTokenCount || 0;
-        await recordUsage(userId, 'receipt_scan', 'gemini-2.5-flash', inputTokens, outputTokens);
+        await recordUsage(userId, 'receipt_scan', 'gemini-3.5-flash-lite', inputTokens, outputTokens);
     }
 
     const text = response.text?.trim() || '{}';
@@ -190,5 +190,107 @@ Generate unique item IDs like item-1, item-2, etc.`;
     }
 
     return parsed;
+}
+
+// -----------------------------------------------------------------------------
+// 3. VOICE AUDIO TRANSCRIPTION PIPELINE
+// -----------------------------------------------------------------------------
+
+/**
+ * Transcribes user voice audio verbatim using Gemini Flash models with zero temperature.
+ * Strictly adheres to verbatim speech-to-text without translation of Taglish/Tagalog
+ * and without grammar corrections, using acoustic context hints for proper nouns.
+ */
+export async function transcribeAudioWithGemini(
+    userId: string,
+    audioBase64: string,
+    mimeType: string = 'audio/webm',
+    contextHints?: string[]
+): Promise<string> {
+    // 1. Check weekly AI usage limits
+    const limitCheck = await checkUsageLimits(userId, 'voice_transcription');
+    if (!limitCheck.allowed) {
+        throw new Error(limitCheck.reason || 'Weekly AI usage limit reached.');
+    }
+
+    // 2. Strip data URL prefix if present (e.g. data:audio/webm;base64,...)
+    const cleanBase64 = audioBase64.includes('base64,')
+        ? audioBase64.split('base64,')[1].trim()
+        : audioBase64.trim();
+
+    // Clean MIME type to remove codec parameters (e.g. 'audio/webm;codecs=opus' -> 'audio/webm')
+    const cleanMimeType = mimeType ? mimeType.split(';')[0].trim() : 'audio/webm';
+
+    // 3. Build system instruction enforcing verbatim STT and acoustic disambiguation hints
+    const hintsClause = contextHints && contextHints.length > 0
+        ? `\nAcoustic disambiguation hints (spelling only, do not force if not heard): ${contextHints.join(', ')}`
+        : '';
+
+    const systemPrompt = `You are an expert, high-precision speech-to-text audio transcriber.
+Transcribe the user's audio verbatim into text.
+RULES:
+1. Output ONLY the raw spoken words. Do NOT add preamble, markdown formatting, explanations, or quotes.
+2. Maintain verbatim speech: preserve Philippine English, Tagalog, and Taglish expressions exactly as spoken (e.g. "GCash", "Maya", "BPI", "Jollibee", "Shopee", "Grab", "kuya", "po", "nalang", "nag-transfer"). Do NOT translate to standard English.
+3. Do NOT fix grammar, do NOT embellish, and do NOT correct informal phrasing.
+4. If acoustic disambiguation hints are provided below, use them ONLY as light contextual guidance for proper noun spelling (account names, categories, merchants). NEVER force-insert hints if they were not spoken.${hintsClause}`;
+
+    let modelUsed = 'gemini-3.5-flash-lite';
+    let response;
+
+    try {
+        response = await ai.models.generateContent({
+            model: modelUsed,
+            contents: [
+                {
+                    role: 'user',
+                    parts: [
+                        { text: systemPrompt },
+                        {
+                            inlineData: {
+                                mimeType: cleanMimeType,
+                                data: cleanBase64
+                            }
+                        }
+                    ]
+                }
+            ],
+            config: {
+                temperature: 0.0
+            }
+        });
+    } catch (primaryErr) {
+        console.warn(`[VOICE_STT] Model ${modelUsed} failed, falling back to gemini-2.5-flash:`, primaryErr);
+        modelUsed = 'gemini-2.5-flash';
+        response = await ai.models.generateContent({
+            model: modelUsed,
+            contents: [
+                {
+                    role: 'user',
+                    parts: [
+                        { text: systemPrompt },
+                        {
+                            inlineData: {
+                                mimeType: cleanMimeType,
+                                data: cleanBase64
+                            }
+                        }
+                    ]
+                }
+            ],
+            config: {
+                temperature: 0.0
+            }
+        });
+    }
+
+    // 4. Record token usage
+    const usage = response.usageMetadata;
+    if (usage) {
+        const inputTokens = usage.promptTokenCount || 0;
+        const outputTokens = usage.candidatesTokenCount || 0;
+        await recordUsage(userId, 'voice_transcription', 'gemini-3.5-flash-lite', inputTokens, outputTokens);
+    }
+
+    return response.text?.trim() || '';
 }
 

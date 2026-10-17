@@ -1,0 +1,125 @@
+/* VoiceInputButton.css */
+
+.voice-input-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    height: 32px;
+    min-width: 32px;
+    padding: 0 0.5rem;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: #94a3b8;
+    font-size: 0.78rem;
+    font-family: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    user-select: none;
+    outline: none;
+    position: relative;
+}
+
+.voice-input-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(255, 255, 255, 0.2);
+    color: #e2e8f0;
+}
+
+.voice-input-btn:focus-visible {
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.5);
+    border-color: #38bdf8;
+}
+
+.voice-input-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* Compact mode (icon only when idle) */
+.voice-input-btn.compact {
+    padding: 0;
+    width: 32px;
+}
+
+.voice-input-btn.compact.recording {
+    width: auto;
+    padding: 0 0.55rem;
+}
+
+/* Active Recording State */
+.voice-input-btn.recording {
+    background: rgba(239, 68, 68, 0.15);
+    border-color: rgba(239, 68, 68, 0.5);
+    color: #f87171;
+    animation: voicePulseBorder 1.5s infinite ease-in-out;
+}
+
+.voice-input-btn.recording:hover {
+    background: rgba(239, 68, 68, 0.25);
+    border-color: #ef4444;
+}
+
+.voice-rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: #ef4444;
+    animation: voiceBlinkDot 1s infinite ease-in-out;
+}
+
+.voice-rec-duration {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    font-size: 0.75rem;
+    letter-spacing: 0.02em;
+}
+
+/* Transcribing / Processing State */
+.voice-input-btn.transcribing {
+    background: rgba(168, 85, 247, 0.15);
+    border-color: rgba(168, 85, 247, 0.4);
+    color: #c084fc;
+    cursor: wait;
+}
+
+.voice-spinner {
+    animation: voiceRotate 1s linear infinite;
+}
+
+/* Transient Error Indicator */
+.voice-input-btn.has-error {
+    border-color: rgba(239, 68, 68, 0.4);
+    color: #fca5a5;
+}
+
+@keyframes voiceBlinkDot {
+    0%, 100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+    50% {
+        opacity: 0.3;
+        transform: scale(0.85);
+    }
+}
+
+@keyframes voicePulseBorder {
+    0%, 100% {
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4);
+    }
+    50% {
+        box-shadow: 0 0 0 4px rgba(239, 68, 68, 0);
+    }
+}
+
+@keyframes voiceRotate {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}

@@ -179,15 +179,30 @@ function createMockLifecycleFirestore() {
         },
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         runTransaction: async (updateFunction: (txn: any) => Promise<any>) => {
+            let hasWritten = false;
             const txn = {
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                get: async (ref: any) => ref.get(),
+                get: async (ref: any) => {
+                    if (hasWritten) {
+                        throw new Error('Firestore transactions require all reads to be executed before all writes.');
+                    }
+                    return ref.get();
+                },
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                set: (ref: any, data: any) => ref.set(data),
+                set: (ref: any, data: any) => {
+                    hasWritten = true;
+                    return ref.set(data);
+                },
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                update: (ref: any, partial: any) => ref.update(partial),
+                update: (ref: any, partial: any) => {
+                    hasWritten = true;
+                    return ref.update(partial);
+                },
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                delete: (ref: any) => ref.delete()
+                delete: (ref: any) => {
+                    hasWritten = true;
+                    return ref.delete();
+                }
             };
             return await updateFunction(txn);
         },

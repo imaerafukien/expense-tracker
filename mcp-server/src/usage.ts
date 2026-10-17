@@ -28,7 +28,7 @@ const DAILY_PROJECT_TOKEN_CAP = parseInt(process.env.DAILY_PROJECT_TOKEN_CAP || 
 // TYPES
 // -----------------------------------------------------------------------------
 
-export type UsageAction = 'receipt_scan' | 'agent_chat';
+export type UsageAction = 'receipt_scan' | 'agent_chat' | 'voice_transcription';
 
 export interface UsageLogEntry {
     timestamp: Timestamp;
@@ -45,6 +45,7 @@ export interface UsageSummary {
     totalTokensThisWeek: number;
     agentCallsThisWeek: number;
     receiptScansThisWeek: number;
+    voiceTranscriptionsThisWeek?: number;
     lastUpdated: Timestamp;
 }
 
@@ -131,6 +132,7 @@ export async function recordUsage(
             totalTokensThisWeek: totalTokens,
             agentCallsThisWeek: action === 'agent_chat' ? 1 : 0,
             receiptScansThisWeek: action === 'receipt_scan' ? 1 : 0,
+            voiceTranscriptionsThisWeek: action === 'voice_transcription' ? 1 : 0,
             lastUpdated: Timestamp.now()
         };
         await summaryRef.set(freshSummary);
@@ -146,6 +148,8 @@ export async function recordUsage(
             updates.agentCallsThisWeek = FieldValue.increment(1);
         } else if (action === 'receipt_scan') {
             updates.receiptScansThisWeek = FieldValue.increment(1);
+        } else if (action === 'voice_transcription') {
+            updates.voiceTranscriptionsThisWeek = FieldValue.increment(1);
         }
         await summaryRef.update(updates);
     }
@@ -315,6 +319,7 @@ export async function getUserUsageSummary(userId: string): Promise<UsageSummary>
             totalTokensThisWeek: 0,
             agentCallsThisWeek: 0,
             receiptScansThisWeek: 0,
+            voiceTranscriptionsThisWeek: 0,
             lastUpdated: Timestamp.now()
         };
     }

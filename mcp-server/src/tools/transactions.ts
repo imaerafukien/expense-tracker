@@ -352,14 +352,15 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             applyDelta(newDestAccId, newDestDelta);
         }
 
-        // 3. Atomically update accounts with non-zero deltas
+        // 3. Atomically update accounts with non-zero deltas (all reads were completed in Step 1)
         for (const [accId, delta] of deltas.entries()) {
             if (Math.abs(delta) > 0.001) {
-                const accRef = firestoreDb.collection('users').doc(userId).collection('accounts').doc(accId);
-                const accSnap = await txn.get(accRef);
-                if (accSnap.exists) {
-                    const currentBal = Number(accSnap.data()?.balance || 0);
+                const acc = rawAccounts.find(a => a.id === accId);
+                if (acc) {
+                    const accRef = firestoreDb.collection('users').doc(userId).collection('accounts').doc(accId);
+                    const currentBal = Number(acc.balance || 0);
                     const updatedBal = roundCentavos(currentBal + delta);
+                    acc.balance = updatedBal;
                     txn.update(accRef, {
                         balance: updatedBal,
                         updatedAt: Timestamp.now()
@@ -412,6 +413,7 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
 
 export async function handleDeleteTransaction(userId: string, args: DeleteTransactionInput) {
     return await firestoreDb.runTransaction(async (txn: TransactionExecutor) => {
+        // --- 1. ALL READS FIRST (Firestore requirement: no reads after any write) ---
         const txRef = firestoreDb.collection('users').doc(userId).collection('transactions').doc(args.transactionId);
         const txSnap = await txn.get(txRef);
         if (!txSnap.exists) {
@@ -424,36 +426,39 @@ export async function handleDeleteTransaction(userId: string, args: DeleteTransa
         const sourceAccId = (tx.accountId as string) || '';
         const destAccId = (tx.toAccountId as string) || '';
 
-        // Revert source account balance
-        if (sourceAccId && amount > 0) {
-            const accRef = firestoreDb.collection('users').doc(userId).collection('accounts').doc(sourceAccId);
-            const accSnap = await txn.get(accRef);
-            if (accSnap.exists) {
-                const accType = accSnap.data()?.type as string | undefined;
-                const revertDelta = -calculateAccountBalanceDelta(accType, type, amount, false);
-                const currentBal = Number(accSnap.data()?.balance || 0);
-                const updatedBal = roundCentavos(currentBal + revertDelta);
-                txn.update(accRef, {
-                    balance: updatedBal,
-                    updatedAt: Timestamp.now()
-                });
-            }
+        // Read source account document
+        const sourceAccRef = (sourceAccId && amount > 0)
+            ? firestoreDb.collection('users').doc(userId).collection('accounts').doc(sourceAccId)
+            : null;
+        const sourceAccSnap = sourceAccRef ? await txn.get(sourceAccRef) : null;
+
+        // Read destination account document (if transfer)
+        const destAccRef = (type === 'transfer' && destAccId && amount > 0)
+            ? firestoreDb.collection('users').doc(userId).collection('accounts').doc(destAccId)
+            : null;
+        const destAccSnap = destAccRef ? await txn.get(destAccRef) : null;
+
+        // --- 2. ALL WRITES AFTER READS ---
+        if (sourceAccRef && sourceAccSnap && sourceAccSnap.exists) {
+            const accType = sourceAccSnap.data()?.type as string | undefined;
+            const revertDelta = -calculateAccountBalanceDelta(accType, type, amount, false);
+            const currentBal = Number(sourceAccSnap.data()?.balance || 0);
+            const updatedBal = roundCentavos(currentBal + revertDelta);
+            txn.update(sourceAccRef, {
+                balance: updatedBal,
+                updatedAt: Timestamp.now()
+            });
         }
 
-        // Revert destination account balance (transfers)
-        if (type === 'transfer' && destAccId && amount > 0) {
-            const destRef = firestoreDb.collection('users').doc(userId).collection('accounts').doc(destAccId);
-            const destSnap = await txn.get(destRef);
-            if (destSnap.exists) {
-                const destType = destSnap.data()?.type as string | undefined;
-                const revertDestDelta = -calculateAccountBalanceDelta(destType, type, amount, true);
-                const currentDestBal = Number(destSnap.data()?.balance || 0);
-                const updatedDestBal = roundCentavos(currentDestBal + revertDestDelta);
-                txn.update(destRef, {
-                    balance: updatedDestBal,
-                    updatedAt: Timestamp.now()
-                });
-            }
+        if (destAccRef && destAccSnap && destAccSnap.exists) {
+            const destType = destAccSnap.data()?.type as string | undefined;
+            const revertDestDelta = -calculateAccountBalanceDelta(destType, type, amount, true);
+            const currentDestBal = Number(destAccSnap.data()?.balance || 0);
+            const updatedDestBal = roundCentavos(currentDestBal + revertDestDelta);
+            txn.update(destAccRef, {
+                balance: updatedDestBal,
+                updatedAt: Timestamp.now()
+            });
         }
 
         // Delete the document

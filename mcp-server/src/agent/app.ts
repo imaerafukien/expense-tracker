@@ -316,7 +316,7 @@ export class ExpenseTrackerAgentApp {
             await recordUsage(
                 userId,
                 'agent_chat',
-                config.persona.model || 'gemini-2.5-flash',
+                config.persona.model || 'gemini-3.5-flash-lite',
                 totalPromptTokens,
                 totalCandidatesTokens
             );
@@ -329,7 +329,7 @@ export class ExpenseTrackerAgentApp {
                 message: 'AI Copilot Turn Completed (ADK Workflow)',
                 userId,
                 action: 'agent_chat',
-                model: config.persona.model || 'gemini-2.5-flash',
+                model: config.persona.model || 'gemini-3.5-flash-lite',
                 variant: config.variantName,
                 promptTokens: totalPromptTokens,
                 candidatesTokens: totalCandidatesTokens,

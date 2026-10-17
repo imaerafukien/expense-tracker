@@ -1,6 +1,6 @@
 ---
 id: advisor-v2
-model: gemini-2.5-flash
+model: gemini-3.5-flash-lite
 thinkingBudget: 1024
 temperature: 0.1
 maxTurnOutputTokens: 1200
