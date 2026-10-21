@@ -341,3 +341,131 @@
 .action-confirm-btn:hover {
     background: #2ea043;
 }
+
+/* =========================================================================
+   INLINE RECEIPT PREVIEW STRIP
+   ========================================================================= */
+
+.formula-receipt-strip {
+    position: absolute;
+    top: 48px;
+    left: 0;
+    right: 0;
+    z-index: 50;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.75rem;
+    background: var(--canvas-subtle);
+    border: 1px solid var(--border-default);
+    border-left: 3px solid var(--accent-fg);
+    border-radius: 8px;
+    padding: 0.5rem 0.75rem;
+    box-shadow: var(--shadow-md);
+    background-image: linear-gradient(90deg, color-mix(in srgb, var(--accent-fg) 8%, transparent) 0%, transparent 40%);
+    animation: fadeInSlideDown 0.15s ease-out;
+}
+
+.formula-receipt-strip ~ .copilot-action-card {
+    top: 112px;
+}
+
+.formula-receipt-thumb {
+    width: 40px;
+    height: 40px;
+    border-radius: 6px;
+    object-fit: cover;
+    flex-shrink: 0;
+    border: 1px solid var(--border-default);
+    background: var(--canvas-inset);
+}
+
+.formula-receipt-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 2px;
+}
+
+.formula-receipt-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--fg-default);
+}
+
+.formula-receipt-size {
+    font-size: 0.72rem;
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+}
+
+.formula-receipt-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+}
+
+.formula-receipt-scan-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--success);
+    background: var(--success);
+    color: var(--fg-default);
+    padding: 0.25rem 0.65rem;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.formula-receipt-scan-btn:hover:not(:disabled) {
+    background: var(--success-hover);
+    border-color: var(--success-hover);
+}
+
+.formula-receipt-scan-btn:focus-visible {
+    outline: 2px solid var(--accent-fg);
+    outline-offset: 2px;
+}
+
+.formula-receipt-scan-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.formula-receipt-remove-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border-default);
+    background: transparent;
+    color: var(--fg-muted);
+    padding: 0.25rem 0.45rem;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.formula-receipt-remove-btn:hover {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
+.formula-receipt-remove-btn:focus-visible {
+    outline: 2px solid var(--accent-fg);
+    outline-offset: 2px;
+}
+
+.formula-receipt-remove-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}

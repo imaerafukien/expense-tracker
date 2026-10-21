@@ -21,6 +21,7 @@ These invariants apply to **all** features and must never be violated:
 3. **Balance Sheet Invariant**: `Assets ≡ Liabilities + Equity` must hold at all times.
 4. **User Data Isolation**: All user data lives under `users/{userId}/` subcollections. No cross-user data access.
 5. **Stateless Backend**: The MCP server (Cloud Run) must be stateless — no in-memory session stickiness. Use Firestore for persistence.
+6. **Default Model Selection**: `gemini-3.5-flash-lite` is the default model for the Copilot, receipt OCR and voice (chosen deliberately for cost), configured centrally in `mcp-server/src/config/models.ts`.
 
 ### AI Copilot Guardrails
 
@@ -129,7 +130,7 @@ The copilot agent must enforce these rules at all times:
 - [x] Direct REST tool execution at `/tools/:toolName` as fallback
 - [x] Firebase Auth token authentication on all endpoints
 - [x] Anti-abuse middleware: payload size limits, sliding window rate limiter, strike counter with suspension
-- [x] Usage tracking: weekly token limits (100K), agent call limits (50), receipt scan limits (20)
+- [x] Usage tracking: weekly token limits (100K), agent call limits (50), receipt scan limits (20), voice transcription limits (50)
 - [x] Daily project circuit breaker (500K tokens/day across all users)
 - [x] Graceful shutdown on SIGTERM/SIGINT (Cloud Run lifecycle)
 - [x] Persona configs loaded from markdown files (`config/personas/`)
@@ -239,6 +240,41 @@ The copilot agent must enforce these rules at all times:
 - [x] Staging email whitelist (`STAGING_ALLOWED_EMAIL`)
 - [x] Pub/Sub alerting on quota exhaustion and circuit breaker trips
 - [ ] Migrate SSE `/messages` auth to MCP 2.0 Streamable HTTP (in progress via ADK V2 migration)
+
+---
+
+### F11: Voice Input & Transcription
+
+**Status**: ✅ Completed
+
+**Description**: Users can dictate expenses or Copilot questions by voice on the Home FormulaBar and the Copilot drawer; audio is transcribed verbatim (Philippine English / Tagalog / Taglish preserved) and placed in the input for review — never auto-sent.
+
+**Acceptance Criteria**:
+- [x] Reusable `VoiceInputButton` on both Home `FormulaBar` and Copilot `AiChatDrawer`
+- [x] `useAudioTranscription` records with cross-browser MIME fallback (`audio/webm;codecs=opus` → `audio/webm` → `audio/mp4` → `audio/ogg;codecs=opus` → `audio/ogg`)
+- [x] Double-start guard: repeated clicks cannot open a second microphone stream; tracks are stopped on cancel/unmount
+- [x] `POST /api/transcribe-voice` is authenticated (Firebase token) and behind the anti-abuse middleware
+- [x] Transcription uses temperature 0.0 with the default Gemini model and falls back to the fallback model on error; usage is recorded under the model actually used
+- [x] Acoustic disambiguation hints are built server-side from the user's Firestore accounts (names + "Parent - Child" full names) and categories, merged with sanitized client hints (deduped, capped at 150)
+- [x] Review-first UX: transcribed text is inserted into the input box and never auto-submitted
+- [x] Weekly per-user voice transcription limit (default 50, env `WEEKLY_VOICE_TRANSCRIPTION_LIMIT`), in addition to the weekly token limit
+
+---
+
+### F12: Copilot Receipt Capture & Staging
+
+**Status**: ✅ Completed
+
+**Description**: Users can attach a receipt photo (camera on mobile via environment-facing capture, or file upload) from the Copilot drawer; it is OCR'd and staged as a pending transaction that requires explicit confirmation.
+
+**Acceptance Criteria**:
+- [x] `ReceiptCaptureButton` (camera/upload) available on Home `FormulaBar` and Copilot `AiChatDrawer`
+- [x] Copilot drawer shows an inline preview (thumbnail, file name, size) before processing; preview object URLs are revoked on remove/process/close
+- [x] User must explicitly choose the paying account ("Paid with") from leaf sub-accounts only; processing is blocked until chosen (enforces Core invariant: never charge parent group headers)
+- [x] The category is taken from OCR only if it matches one of the user's existing categories; otherwise nothing is staged and the Copilot asks the user (enforces: never record with assumed fields)
+- [x] Staged action description shows amount, merchant, category, and account so the confirmation card is explicit
+- [x] `POST /chat/stage-action` only accepts client action type `add_transaction`, validates the payload with `AddTransactionSchema`, rejects unknown/parent-group accounts, empty categories and non-positive amounts, and canonicalizes the account to its full name
+- [x] Home `FormulaBar` shows an inline receipt preview strip (thumbnail, name, size) with "Review & Scan" (opens `ReceiptScannerModal` with the file, preserving item review & bill splitting) and remove/Esc; preview URLs are revoked
 
 ---
 

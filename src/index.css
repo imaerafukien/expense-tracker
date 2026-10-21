@@ -50,6 +50,7 @@
   --accent-secondary: var(--done-fg);
 
   --success: var(--success-fg);
+  --success-hover: #2ea043;
   --success-bg: rgba(63, 185, 80, 0.12);
   --danger: var(--danger-fg);
   --danger-bg: rgba(255, 123, 114, 0.12);

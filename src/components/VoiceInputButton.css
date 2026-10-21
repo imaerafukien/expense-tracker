@@ -9,9 +9,9 @@
     min-width: 32px;
     padding: 0 0.5rem;
     border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    background: rgba(255, 255, 255, 0.05);
-    color: #94a3b8;
+    border: 1px solid var(--border-subtle);
+    background: color-mix(in srgb, var(--fg-default) 5%, transparent);
+    color: var(--fg-muted);
     font-size: 0.78rem;
     font-family: inherit;
     font-weight: 500;
@@ -23,14 +23,14 @@
 }
 
 .voice-input-btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.09);
-    border-color: rgba(255, 255, 255, 0.2);
-    color: #e2e8f0;
+    background: color-mix(in srgb, var(--fg-default) 9%, transparent);
+    border-color: color-mix(in srgb, var(--fg-default) 20%, transparent);
+    color: var(--fg-default);
 }
 
 .voice-input-btn:focus-visible {
-    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.5);
-    border-color: #38bdf8;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-fg) 50%, transparent);
+    border-color: var(--accent-fg);
 }
 
 .voice-input-btn:disabled {
@@ -51,22 +51,22 @@
 
 /* Active Recording State */
 .voice-input-btn.recording {
-    background: rgba(239, 68, 68, 0.15);
-    border-color: rgba(239, 68, 68, 0.5);
-    color: #f87171;
+    background: color-mix(in srgb, var(--danger) 15%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+    color: var(--danger);
     animation: voicePulseBorder 1.5s infinite ease-in-out;
 }
 
 .voice-input-btn.recording:hover {
-    background: rgba(239, 68, 68, 0.25);
-    border-color: #ef4444;
+    background: color-mix(in srgb, var(--danger) 25%, transparent);
+    border-color: var(--danger);
 }
 
 .voice-rec-dot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background-color: #ef4444;
+    background-color: var(--danger);
     animation: voiceBlinkDot 1s infinite ease-in-out;
 }
 
@@ -79,9 +79,9 @@
 
 /* Transcribing / Processing State */
 .voice-input-btn.transcribing {
-    background: rgba(168, 85, 247, 0.15);
-    border-color: rgba(168, 85, 247, 0.4);
-    color: #c084fc;
+    background: color-mix(in srgb, var(--done-fg) 15%, transparent);
+    border-color: color-mix(in srgb, var(--done-fg) 40%, transparent);
+    color: var(--done-fg);
     cursor: wait;
 }
 
@@ -91,8 +91,8 @@
 
 /* Transient Error Indicator */
 .voice-input-btn.has-error {
-    border-color: rgba(239, 68, 68, 0.4);
-    color: #fca5a5;
+    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+    color: var(--danger);
 }
 
 @keyframes voiceBlinkDot {
@@ -108,10 +108,10 @@
 
 @keyframes voicePulseBorder {
     0%, 100% {
-        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4);
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 40%, transparent);
     }
     50% {
-        box-shadow: 0 0 0 4px rgba(239, 68, 68, 0);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 0%, transparent);
     }
 }
 

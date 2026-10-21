@@ -1,4 +1,5 @@
 import { PubSub } from '@google-cloud/pubsub';
+import { GEMINI_DEFAULT_MODEL } from '../config/models.js';
 
 // -----------------------------------------------------------------------------
 // CONFIGURATION
@@ -72,7 +73,7 @@ export interface StructuredTurnLog {
 export function estimateGeminiCost(
     promptTokens: number,
     candidatesTokens: number,
-    _model: string = 'gemini-3.5-flash-lite'
+    _model: string = GEMINI_DEFAULT_MODEL
 ): number {
     const inputCost = (promptTokens / 1_000_000) * 0.30;
     const outputCost = (candidatesTokens / 1_000_000) * 2.50;

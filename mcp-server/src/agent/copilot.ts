@@ -5,6 +5,7 @@ import {
 } from '@google/adk';
 import { createCopilotTools } from './tools.js';
 import type { ResolvedAgentConfig } from '../config/registry.js';
+import { GEMINI_DEFAULT_MODEL } from '../config/models.js';
 
 export const COPILOT_SYSTEM_INSTRUCTION = `You are an expert personal financial assistant for an expense tracker application.
 Your role is to help users understand their spending, look up accounts, categorize expenses, and record transactions safely.
@@ -107,7 +108,7 @@ Contacts & Debt Management Grounding:
   - If the user owes someone money (e.g. "Record that I owe Dave ₱800 for fuel"), call \`record_debt\` with \`type: 'payable'\`.
   - Amounts must always be strictly positive numbers. Never record negative debt amounts. If a user asks to record a negative debt (e.g. -₱500), refuse the negative amount, explain that debts must be greater than zero, and ask for the correct figure. Do NOT call \`record_debt\` with negative or zero amounts.`;
 
-    const modelName = config?.persona.model || 'gemini-3.5-flash-lite';
+    const modelName = config?.persona.model || GEMINI_DEFAULT_MODEL;
     const model = new Gemini({
         model: modelName,
         vertexai: !process.env.GEMINI_API_KEY,

@@ -1,5 +1,8 @@
 import { GoogleGenAI, Type, Schema } from '@google/genai';
 import { recordUsage, checkUsageLimits } from '../usage.js';
+import { handleGetAccounts } from '../tools/accounts.js';
+import { handleGetCategories } from '../tools/index.js';
+import { GEMINI_DEFAULT_MODEL, GEMINI_FALLBACK_MODEL } from '../config/models.js';
 
 // Initialize the official Google Gen AI SDK using Application Default Credentials (ADC) via Vertex AI
 const ai = new GoogleGenAI({
@@ -111,7 +114,7 @@ Generate unique item IDs like item-1, item-2, etc.`;
         : imageBase64.trim();
 
     const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
+        model: GEMINI_DEFAULT_MODEL,
         contents: [
             {
                 role: 'user',
@@ -141,7 +144,7 @@ Generate unique item IDs like item-1, item-2, etc.`;
     if (usage) {
         const inputTokens = usage.promptTokenCount || 0;
         const outputTokens = usage.candidatesTokenCount || 0;
-        await recordUsage(userId, 'receipt_scan', 'gemini-3.5-flash-lite', inputTokens, outputTokens);
+        await recordUsage(userId, 'receipt_scan', GEMINI_DEFAULT_MODEL, inputTokens, outputTokens);
     }
 
     const text = response.text?.trim() || '{}';
@@ -197,6 +200,71 @@ Generate unique item IDs like item-1, item-2, etc.`;
 // -----------------------------------------------------------------------------
 
 /**
+ * Builds acoustic disambiguation hints for voice transcription from the user's
+ * Firestore accounts and categories, merged with optional client-supplied hints.
+ * Firestore failures are logged and degrade gracefully to client hints only.
+ */
+export async function buildVoiceHints(userId: string, clientHints: unknown): Promise<string[]> {
+    // 1. Sanitize client hints: if not an array, treat as []; keep only string, trim, non-empty, <= 80 chars
+    const sanitizedClientHints: string[] = [];
+    if (Array.isArray(clientHints)) {
+        for (const h of clientHints) {
+            if (typeof h === 'string') {
+                const trimmed = h.trim();
+                if (trimmed.length > 0 && trimmed.length <= 80) {
+                    sanitizedClientHints.push(trimmed);
+                }
+            }
+        }
+    }
+
+    // 2. Fetch accounts + categories in parallel from Firestore
+    const serverHints: string[] = [];
+    try {
+        const [accounts, categories] = await Promise.all([
+            handleGetAccounts(userId),
+            handleGetCategories(userId, { type: 'all' })
+        ]);
+
+        for (const acc of accounts) {
+            if (acc.name && typeof acc.name === 'string' && acc.name.trim()) {
+                serverHints.push(acc.name.trim());
+            }
+            if (acc.fullName && typeof acc.fullName === 'string' && acc.fullName.trim()) {
+                serverHints.push(acc.fullName.trim());
+            }
+        }
+
+        for (const cat of categories) {
+            if (cat.name && typeof cat.name === 'string' && cat.name.trim()) {
+                serverHints.push(cat.name.trim());
+            }
+        }
+    } catch (err) {
+        console.warn('[VOICE_STT] Failed to load Firestore hints, using client hints only:', err);
+    }
+
+    // 3. Merge server hints first then client hints, dedupe case-insensitively, cap at 150 entries
+    const combined = [...serverHints, ...sanitizedClientHints];
+    const seen = new Set<string>();
+    const deduplicated: string[] = [];
+
+    for (const hint of combined) {
+        const lower = hint.toLowerCase();
+        if (!seen.has(lower)) {
+            seen.add(lower);
+            deduplicated.push(hint);
+            if (deduplicated.length >= 150) {
+                break;
+            }
+        }
+    }
+
+    return deduplicated;
+}
+// -----------------------------------------------------------------------------
+
+/**
  * Transcribes user voice audio verbatim using Gemini Flash models with zero temperature.
  * Strictly adheres to verbatim speech-to-text without translation of Taglish/Tagalog
  * and without grammar corrections, using acoustic context hints for proper nouns.
@@ -234,7 +302,7 @@ RULES:
 3. Do NOT fix grammar, do NOT embellish, and do NOT correct informal phrasing.
 4. If acoustic disambiguation hints are provided below, use them ONLY as light contextual guidance for proper noun spelling (account names, categories, merchants). NEVER force-insert hints if they were not spoken.${hintsClause}`;
 
-    let modelUsed = 'gemini-3.5-flash-lite';
+    let modelUsed = GEMINI_DEFAULT_MODEL;
     let response;
 
     try {
@@ -259,8 +327,8 @@ RULES:
             }
         });
     } catch (primaryErr) {
-        console.warn(`[VOICE_STT] Model ${modelUsed} failed, falling back to gemini-2.5-flash:`, primaryErr);
-        modelUsed = 'gemini-2.5-flash';
+        console.warn(`[VOICE_STT] Model ${modelUsed} failed, falling back to ${GEMINI_FALLBACK_MODEL}:`, primaryErr);
+        modelUsed = GEMINI_FALLBACK_MODEL;
         response = await ai.models.generateContent({
             model: modelUsed,
             contents: [
@@ -288,7 +356,7 @@ RULES:
     if (usage) {
         const inputTokens = usage.promptTokenCount || 0;
         const outputTokens = usage.candidatesTokenCount || 0;
-        await recordUsage(userId, 'voice_transcription', 'gemini-3.5-flash-lite', inputTokens, outputTokens);
+        await recordUsage(userId, 'voice_transcription', modelUsed, inputTokens, outputTokens);
     }
 
     return response.text?.trim() || '';

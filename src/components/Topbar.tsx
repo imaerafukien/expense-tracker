@@ -1,8 +1,14 @@
 import { useState, useRef, useEffect } from 'react';
+
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import { LogOut, Bell, Sparkles, Search, CheckCircle2 } from 'lucide-react';
+
+import { useAuth } from '../context/AuthContext';
+
+import { AI_MODEL_DISPLAY_NAME } from '../constants/ai';
+
 import AiChatDrawer from './AiChatDrawer';
+
 import './Topbar.css';
 
 export default function Topbar() {
@@ -115,7 +121,7 @@ export default function Topbar() {
                                 </div>
                                 <div className="notification-item">
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 500, color: 'var(--text-primary)' }}>
-                                        <CheckCircle2 size={12} color="#10B981" /> Gemini 3.5 Flash-Lite Online
+                                        <CheckCircle2 size={12} color="#10B981" /> {AI_MODEL_DISPLAY_NAME} Online
                                     </div>
                                     <div>AI receipt OCR and interactive financial co-pilot ready.</div>
                                 </div>

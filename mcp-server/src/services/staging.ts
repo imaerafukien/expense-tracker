@@ -1,6 +1,8 @@
 import { Timestamp } from 'firebase-admin/firestore';
 import type { z } from 'zod';
 import { adminDb } from '../firebase.js';
+import type { AccountDoc } from '../tools/accounts.js';
+import { resolveAccountFromList } from '../tools/accounts.js';
 import {
     handleAddTransaction,
     handleRecordDebt,
@@ -122,6 +124,75 @@ export function formatDefaultDescription(actionType: string, payload: Record<str
         return `Record payment of ₱${payload.amount} for debt ${payload.debtId}`;
     }
     return `Action: ${actionType}`;
+}
+
+/** Action types that clients may stage directly via the REST staging endpoint. */
+export const CLIENT_STAGEABLE_ACTION_TYPES = ['add_transaction'] as const;
+
+/**
+ * Validates a client-submitted staged action before persisting it.
+ * Returns a normalized payload on success, or a human-readable error.
+ */
+export function validateClientStagedAction(
+    actionType: unknown,
+    payload: unknown,
+    enrichedAccounts: AccountDoc[]
+): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
+    // 1. actionType must be a string in CLIENT_STAGEABLE_ACTION_TYPES
+    if (typeof actionType !== 'string' || !CLIENT_STAGEABLE_ACTION_TYPES.includes(actionType as (typeof CLIENT_STAGEABLE_ACTION_TYPES)[number])) {
+        return { ok: false, error: `Action type '${String(actionType)}' cannot be staged from the client.` };
+    }
+
+    // 2. payload must be a non-null plain object
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return { ok: false, error: 'Payload must be a non-null object.' };
+    }
+
+    // 3. Validate with AddTransactionSchema
+    const parseResult = AddTransactionSchema.safeParse(payload);
+    if (!parseResult.success) {
+        const errorMsg = parseResult.error.issues
+            .map(i => `${i.path.join('.')}: ${i.message}`)
+            .join('; ');
+        return { ok: false, error: errorMsg };
+    }
+    const data = parseResult.data;
+
+    // 4. Require non-empty trimmed strings for account & category, and a finite amount > 0
+    if (typeof data.amount !== 'number' || !Number.isFinite(data.amount) || data.amount <= 0) {
+        return { ok: false, error: 'Amount must be a finite number greater than 0.' };
+    }
+
+    const trimmedCategory = typeof data.category === 'string' ? data.category.trim() : '';
+    if (!trimmedCategory) {
+        return { ok: false, error: 'Category is required and must not be empty.' };
+    }
+
+    const trimmedAccount = typeof data.account === 'string' ? data.account.trim() : '';
+    if (!trimmedAccount) {
+        return { ok: false, error: 'Account is required and must not be empty.' };
+    }
+
+    // 5. Resolve account against leaf accounts in enrichedAccounts
+    const resolved = resolveAccountFromList(enrichedAccounts, trimmedAccount);
+    if ('error' in resolved && resolved.error) {
+        return { ok: false, error: resolved.error };
+    }
+    if (!('account' in resolved) || !resolved.account) {
+        return { ok: false, error: `Account '${trimmedAccount}' could not be resolved.` };
+    }
+
+    const canonicalAccountName = resolved.account.fullName || resolved.account.name || trimmedAccount;
+    const normalizedPayload: Record<string, unknown> = {
+        ...data,
+        account: canonicalAccountName,
+        category: trimmedCategory
+    };
+    if (resolved.account.id) {
+        normalizedPayload.accountId = resolved.account.id;
+    }
+
+    return { ok: true, payload: normalizedPayload };
 }
 
 /**

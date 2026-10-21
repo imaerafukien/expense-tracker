@@ -48,9 +48,9 @@ import {
     handleRecordDebtPayment
 } from './tools/index.js';
 import { getUserUsageSummary } from './usage.js';
-import { parseReceiptWithGemini, transcribeAudioWithGemini } from './services/gemini.js';
+import { parseReceiptWithGemini, transcribeAudioWithGemini, buildVoiceHints } from './services/gemini.js';
 import { getExpenseAgentApp } from './agent/app.js';
-import { stageAction, confirmStagedAction, cancelStagedAction, getPendingStagedActions } from './services/staging.js';
+import { stageAction, confirmStagedAction, cancelStagedAction, getPendingStagedActions, validateClientStagedAction } from './services/staging.js';
 
 dotenv.config();
 
@@ -785,11 +785,12 @@ app.post(['/api/transcribe-voice', '/transcribe-voice'], authenticateToken, anti
     console.log(`[VOICE_STT] Processing audio transcription for user ${userId}, payload length: ${audioBase64.length}`);
     const start = Date.now();
     try {
+        const voiceHints = await buildVoiceHints(userId, hints);
         const text = await transcribeAudioWithGemini(
             userId,
             audioBase64,
             mimeType || 'audio/webm',
-            hints || []
+            voiceHints
         );
         console.log(`[VOICE_STT] Successfully transcribed in ${Date.now() - start}ms: "${text.substring(0, 50)}..."`);
 
@@ -927,7 +928,19 @@ app.post(['/chat/stage-action', '/api/chat/stage-action'], authenticateToken, an
     }
 
     try {
-        const staged = await stageAction(userId, actionType, payload, description);
+        const accounts = await handleGetAccounts(userId);
+        const validation = validateClientStagedAction(actionType, payload, accounts);
+        if (!validation.ok) {
+            res.status(400).json({ error: validation.error });
+            return;
+        }
+
+        const staged = await stageAction(
+            userId,
+            actionType,
+            validation.payload,
+            typeof description === 'string' ? description.slice(0, 300) : undefined
+        );
         res.json({
             success: true,
             stagedAction: {

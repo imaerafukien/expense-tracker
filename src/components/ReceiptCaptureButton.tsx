@@ -81,5 +81,3 @@ export const ReceiptCaptureButton: React.FC<ReceiptCaptureButtonProps> = ({
         </>
     );
 };
-
-export default ReceiptCaptureButton;

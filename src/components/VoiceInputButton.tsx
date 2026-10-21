@@ -136,5 +136,3 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
         </button>
     );
 };
-
-export default VoiceInputButton;

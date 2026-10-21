@@ -1,10 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { useAuth } from '../context/AuthContext';
-import { useFinancialData } from '../context/FinancialDataContext';
-import { api, ApiError, type StagedActionDto } from '../services/api';
-import CopilotMarkdown from './CopilotMarkdown';
-import VoiceInputButton from './VoiceInputButton';
-import ReceiptCaptureButton from './ReceiptCaptureButton';
+
 import {
     Sparkles,
     X,
@@ -22,6 +17,21 @@ import {
     Users,
     Clock
 } from 'lucide-react';
+
+import { useAuth } from '../context/AuthContext';
+import { useFinancialData } from '../context/FinancialDataContext';
+
+import type { Account } from '../firebase/db';
+import { api, ApiError, type StagedActionDto } from '../services/api';
+
+import { getLeafAccounts } from '../utils/accountHierarchy';
+import { buildVoiceHints } from '../utils/voiceHints';
+import { AI_MODEL_DISPLAY_NAME } from '../constants/ai';
+
+import CopilotMarkdown from './CopilotMarkdown';
+import { VoiceInputButton } from './VoiceInputButton';
+import { ReceiptCaptureButton } from './ReceiptCaptureButton';
+
 import './AiChatDrawer.css';
 
 interface Message {
@@ -78,26 +88,35 @@ const QUICK_STARTERS: QuickStarter[] = [
     }
 ];
 
+function getAccountDisplayName(account: Account, accounts: Account[]): string {
+    if (account.parentAccountId) {
+        const parent = accounts.find(a => a.id === account.parentAccountId);
+        if (parent) {
+            return `${parent.name} - ${account.name}`;
+        }
+    }
+    return account.name;
+}
+
 export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptConsumed }: AiChatDrawerProps) {
     const { user } = useAuth();
     const { accounts, categories } = useFinancialData();
     const storageKey = `expense_copilot_chat_${user?.uid || 'guest'}`;
 
     // Acoustic context hints from user accounts and categories
-    const hints = useMemo(() => {
-        const accountNames = accounts.flatMap(a => {
-            const names = [a.name];
-            if (a.parentAccountId) {
-                const parent = accounts.find(p => p.id === a.parentAccountId);
-                if (parent) {
-                    names.push(`${parent.name} - ${a.name}`);
-                }
-            }
-            return names;
-        });
-        const categoryNames = categories.map(c => c.name);
-        return Array.from(new Set([...accountNames, ...categoryNames]));
-    }, [accounts, categories]);
+    const hints = useMemo(() => buildVoiceHints(accounts, categories), [accounts, categories]);
+
+    const [receiptAccountId, setReceiptAccountId] = useState<string>('');
+    const leafAccounts = useMemo(() => getLeafAccounts(accounts), [accounts]);
+
+    const pendingPreviewUrlRef = useRef<string | null>(null);
+
+    const revokePendingPreview = useCallback(() => {
+        if (pendingPreviewUrlRef.current) {
+            URL.revokeObjectURL(pendingPreviewUrlRef.current);
+            pendingPreviewUrlRef.current = null;
+        }
+    }, []);
 
     const [pendingReceipt, setPendingReceipt] = useState<{
         file: File;
@@ -383,7 +402,9 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
     };
 
     const handleReceiptCaptured = (file: File) => {
+        revokePendingPreview();
         const previewUrl = URL.createObjectURL(file);
+        pendingPreviewUrlRef.current = previewUrl;
         const reader = new FileReader();
         reader.onloadend = () => {
             if (typeof reader.result === 'string') {
@@ -398,15 +419,17 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
     };
 
     const handleRemovePendingReceipt = () => {
-        if (pendingReceipt?.previewUrl) {
-            URL.revokeObjectURL(pendingReceipt.previewUrl);
-        }
+        revokePendingPreview();
         setPendingReceipt(null);
+        setReceiptAccountId('');
     };
 
     const handleProcessReceipt = async (targetReceiptParam?: { file: File; previewUrl: string; base64Data: string } | null) => {
         const target = targetReceiptParam || pendingReceipt;
         if (!target || isLoadingRef.current || isProcessingReceipt) return;
+
+        const selectedAccount = leafAccounts.find(a => a.id === receiptAccountId);
+        if (!selectedAccount) return;
 
         setIsProcessingReceipt(true);
         setIsLoading(true);
@@ -426,6 +449,7 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
         setMessages(updatedMessages);
         setInput('');
         setPendingReceipt(null);
+        revokePendingPreview();
         if (textareaRef.current) {
             textareaRef.current.style.height = 'auto';
         }
@@ -444,47 +468,64 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
                 `- **${item.name}** (${item.quantity}x @ ${curr}${item.unitPrice.toFixed(2)}) → **${curr}${item.totalPrice.toFixed(2)}** *[${item.suggestedCategory}]*`
             ).join('\n');
 
-            const markdown = `### 🧾 Receipt Extracted: **${breakdown.merchant || 'Store'}**
+            const baseMarkdown = `### 🧾 Receipt Extracted: **${breakdown.merchant || 'Store'}**
 **Date:** ${breakdown.date || 'Today'}  
 **Currency:** ${breakdown.currency || 'PHP'}
 
 ${itemsList ? `**Line Items:**\n${itemsList}\n\n` : ''}**Subtotal:** ${curr}${breakdown.subtotal?.toFixed(2) || '0.00'}  
-${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)}  \n` : ''}${breakdown.tax ? `**Tax (VAT):** ${curr}${breakdown.tax.toFixed(2)}  \n` : ''}${breakdown.serviceCharge ? `**Service Charge:** ${curr}${breakdown.serviceCharge.toFixed(2)}  \n` : ''}**Grand Total:** **${curr}${breakdown.total?.toFixed(2) || '0.00'}**
+${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)}  \n` : ''}${breakdown.tax ? `**Tax (VAT):** ${curr}${breakdown.tax.toFixed(2)}  \n` : ''}${breakdown.serviceCharge ? `**Service Charge:** ${curr}${breakdown.serviceCharge.toFixed(2)}  \n` : ''}**Grand Total:** **${curr}${breakdown.total?.toFixed(2) || '0.00'}**`;
 
-*I have staged this transaction for you. Please confirm to record it in your ledger:*`;
+            const suggestedCategory = breakdown.items?.[0]?.suggestedCategory?.trim();
+            const matchedCategory = suggestedCategory
+                ? categories.find(c => c.name.toLowerCase() === suggestedCategory.toLowerCase())
+                : undefined;
+            const category = matchedCategory?.name;
 
-            const defaultCategory = breakdown.items?.[0]?.suggestedCategory || (categories[0]?.name || 'Food & Dining');
-            const defaultAccount = accounts[0]?.name || 'Cash';
+            if (category) {
+                const accountDisplayName = getAccountDisplayName(selectedAccount, accounts);
+                const markdown = `${baseMarkdown}\n\n*I have staged this transaction for you. Please confirm to record it in your ledger:*`;
 
-            const stagePayload: Record<string, unknown> = {
-                type: 'expense',
-                amount: breakdown.total,
-                merchant: breakdown.merchant || 'Receipt Expense',
-                date: breakdown.date || new Date().toISOString().split('T')[0],
-                category: defaultCategory,
-                account: defaultAccount,
-                itemizedBreakdown: (breakdown.items || []).map(item => ({
-                    name: item.name,
-                    price: item.totalPrice,
-                    category: item.suggestedCategory
-                }))
-            };
+                const stagePayload: Record<string, unknown> = {
+                    type: 'expense',
+                    amount: breakdown.total,
+                    merchant: breakdown.merchant || 'Receipt Expense',
+                    date: breakdown.date || new Date().toISOString().split('T')[0],
+                    category,
+                    account: accountDisplayName,
+                    itemizedBreakdown: (breakdown.items || []).map(item => ({
+                        name: item.name,
+                        price: item.totalPrice,
+                        category: item.suggestedCategory
+                    }))
+                };
 
-            const stageRes = await api.stageAction({
-                actionType: 'add_transaction',
-                payload: stagePayload,
-                description: `Record expense of ₱${breakdown.total.toFixed(2)} for ${breakdown.merchant || 'Receipt'}`
-            }, user);
+                const stageRes = await api.stageAction({
+                    actionType: 'add_transaction',
+                    payload: stagePayload,
+                    description: `Record ₱${breakdown.total.toFixed(2)} expense at ${breakdown.merchant || 'Receipt'} · ${category} · paid with ${accountDisplayName}`
+                }, user);
 
-            const modelMessage: Message = {
-                role: 'model',
-                text: markdown,
-                toolsExecuted: ['parse_receipt_vision', 'stage_action'],
-                stagedAction: stageRes.stagedAction,
-                timestamp: Date.now()
-            };
+                const modelMessage: Message = {
+                    role: 'model',
+                    text: markdown,
+                    toolsExecuted: ['parse_receipt_vision', 'stage_action'],
+                    stagedAction: stageRes.stagedAction,
+                    timestamp: Date.now()
+                };
 
-            setMessages([...updatedMessages, modelMessage]);
+                setMessages([...updatedMessages, modelMessage]);
+            } else {
+                const markdown = `${baseMarkdown}\n\n*I couldn't match this receipt to one of your categories. Reply with the category (and I'll stage it for confirmation).*`;
+
+                const modelMessage: Message = {
+                    role: 'model',
+                    text: markdown,
+                    toolsExecuted: ['parse_receipt_vision'],
+                    timestamp: Date.now()
+                };
+
+                setMessages([...updatedMessages, modelMessage]);
+            }
         } catch (err: unknown) {
             console.error('[AiChatDrawer] Receipt processing error:', err);
             let msg = 'Failed to analyze receipt image.';
@@ -504,12 +545,14 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
         } finally {
             setIsProcessingReceipt(false);
             setIsLoading(false);
+            setReceiptAccountId('');
         }
     };
 
     const handleFormSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         if (pendingReceipt) {
+            if (!receiptAccountId) return;
             handleProcessReceipt();
         } else {
             sendUserMessage(input);
@@ -520,6 +563,7 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             if (pendingReceipt) {
+                if (!receiptAccountId) return;
                 handleProcessReceipt();
             } else {
                 sendUserMessage(input);
@@ -552,6 +596,25 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
         }
     }, [initialPrompt, isOpen, sendUserMessage, onPromptConsumed]);
 
+    // Clean up pending receipt preview and selection when drawer is closed
+    useEffect(() => {
+        if (!isOpen) {
+            revokePendingPreview();
+            setPendingReceipt(null);
+            setReceiptAccountId('');
+        }
+    }, [isOpen, revokePendingPreview]);
+
+    // Mount-only cleanup to revoke pending preview URL on unmount
+    useEffect(() => {
+        return () => {
+            if (pendingPreviewUrlRef.current) {
+                URL.revokeObjectURL(pendingPreviewUrlRef.current);
+                pendingPreviewUrlRef.current = null;
+            }
+        };
+    }, []);
+
     if (!isOpen) return null;
 
     const isInitialChat = messages.length <= 1 && messages[0]?.role === 'model';
@@ -569,7 +632,7 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                             <div className="ai-drawer-title">Financial Copilot</div>
                             <div className="ai-drawer-status">
                                 <span className="ai-status-dot" />
-                                <span>Gemini 3.5 Flash-Lite • ADK 2.0</span>
+                                <span>{AI_MODEL_DISPLAY_NAME} • ADK 2.0</span>
                             </div>
                         </div>
                     </div>
@@ -763,15 +826,33 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                             <div className="ai-receipt-info">
                                 <span className="ai-receipt-name">{pendingReceipt.file.name}</span>
                                 <span className="ai-receipt-size">
-                                    {(pendingReceipt.file.size / 1024).toFixed(1)} KB • Ready to analyze
+                                    {(pendingReceipt.file.size / 1024).toFixed(1)} KB • {receiptAccountId ? 'Ready to analyze' : 'Select the account you paid with'}
                                 </span>
+                                <label className="ai-receipt-account-label">
+                                    Paid with{' '}
+                                    <select
+                                        className="ai-receipt-account-select"
+                                        aria-label="Account used to pay this receipt"
+                                        value={receiptAccountId}
+                                        onChange={e => setReceiptAccountId(e.target.value)}
+                                        disabled={isLoading || isProcessingReceipt}
+                                    >
+                                        <option value="" disabled>Select account…</option>
+                                        {leafAccounts.map(acc => (
+                                            <option key={acc.id} value={acc.id}>
+                                                {getAccountDisplayName(acc, accounts)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
                             </div>
                             <div className="ai-receipt-actions">
                                 <button
                                     type="button"
                                     className="ai-receipt-scan-btn"
                                     onClick={() => handleProcessReceipt()}
-                                    disabled={isLoading || isProcessingReceipt}
+                                    disabled={isLoading || isProcessingReceipt || !receiptAccountId}
+                                    title={!receiptAccountId ? 'Select the account you paid with first' : 'Scan and stage receipt'}
                                 >
                                     <Sparkles size={13} />
                                     <span>Scan & Stage</span>
@@ -814,8 +895,8 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                         <button
                             type="submit"
                             className="ai-drawer-send-btn"
-                            disabled={isLoading || (!input.trim() && !pendingReceipt)}
-                            title={pendingReceipt ? "Parse and stage receipt (Enter)" : "Send message (Enter)"}
+                            disabled={isLoading || (!input.trim() && !pendingReceipt) || Boolean(pendingReceipt && !receiptAccountId)}
+                            title={pendingReceipt && !receiptAccountId ? 'Select the account you paid with first' : (pendingReceipt ? 'Parse and stage receipt (Enter)' : 'Send message (Enter)')}
                         >
                             <Send size={15} />
                         </button>

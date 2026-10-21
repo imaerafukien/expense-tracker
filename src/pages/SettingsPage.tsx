@@ -40,6 +40,7 @@ import {
 } from '../utils/categoryTree';
 import { formatCurrency, formatNumber } from '../utils/formatters';
 import { validateRequiredText, validatePositiveAmount } from '../utils/validators';
+import { AI_MODEL_DISPLAY_NAME } from '../constants/ai';
 
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
@@ -1439,7 +1440,7 @@ export default function SettingsPage() {
                                     Active Model
                                 </label>
                                 <div style={{ padding: '0.5rem 0.75rem', background: 'var(--canvas-inset, #010409)', border: '1px solid var(--border-default, #30363d)', borderRadius: '6px', fontSize: '0.85rem', color: 'var(--accent-fg)', fontWeight: 500 }}>
-                                    Gemini 3.5 Flash-Lite (Multimodal OCR + Voice + Tool Calling)
+                                    {AI_MODEL_DISPLAY_NAME} (Multimodal OCR + Voice + Tool Calling)
                                 </div>
                             </div>
 

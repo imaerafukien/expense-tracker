@@ -1,5 +1,5 @@
 import { checkUsageLimits } from '../usage.js';
-import { transcribeAudioWithGemini } from '../services/gemini.js';
+import { transcribeAudioWithGemini, buildVoiceHints } from '../services/gemini.js';
 
 interface TestResult {
     name: string;
@@ -90,6 +90,29 @@ async function runVoiceTests() {
     } catch (err: unknown) {
         results.push({
             name: 'MIME type codec stripping for Gemini API inlineData',
+            passed: false,
+            details: String(err)
+        });
+    }
+
+    // Test 5: buildVoiceHints is an exported function
+    try {
+        if (typeof buildVoiceHints === 'function') {
+            results.push({
+                name: 'buildVoiceHints is exported as a callable function',
+                passed: true,
+                details: 'Function signature verified and exported successfully.'
+            });
+        } else {
+            results.push({
+                name: 'buildVoiceHints is exported as a callable function',
+                passed: false,
+                details: 'buildVoiceHints is not a function.'
+            });
+        }
+    } catch (err: unknown) {
+        results.push({
+            name: 'buildVoiceHints is exported as a callable function',
             passed: false,
             details: String(err)
         });

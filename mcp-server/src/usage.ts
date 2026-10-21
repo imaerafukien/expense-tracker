@@ -21,6 +21,9 @@ const WEEKLY_AGENT_CALL_LIMIT = parseInt(process.env.WEEKLY_AGENT_CALL_LIMIT || 
 /** Weekly receipt scan limit per user. Default: 20 scans/week. */
 const WEEKLY_RECEIPT_SCAN_LIMIT = parseInt(process.env.WEEKLY_RECEIPT_SCAN_LIMIT || '20', 10);
 
+/** Weekly voice transcription limit per user. Default: 50 transcriptions/week. */
+const WEEKLY_VOICE_TRANSCRIPTION_LIMIT = parseInt(process.env.WEEKLY_VOICE_TRANSCRIPTION_LIMIT || '50', 10);
+
 /** Daily project-wide safety circuit breaker across all users combined. Default: 500k tokens/day. */
 const DAILY_PROJECT_TOKEN_CAP = parseInt(process.env.DAILY_PROJECT_TOKEN_CAP || '500000', 10);
 
@@ -289,6 +292,25 @@ export async function checkUsageLimits(
         return {
             allowed: false,
             reason: `You've reached your weekly receipt scan limit (${WEEKLY_RECEIPT_SCAN_LIMIT} scans). Resets every Monday.`,
+            currentUsage: summary
+        };
+    }
+
+    if (action === 'voice_transcription' && (summary.voiceTranscriptionsThisWeek ?? 0) >= WEEKLY_VOICE_TRANSCRIPTION_LIMIT) {
+        await publishSecurityAlert({
+            alertType: 'ALERT_USER_QUOTA_EXHAUSTED',
+            timestamp: new Date().toISOString(),
+            userId,
+            severity: 'WARNING',
+            details: {
+                voiceTranscriptionsThisWeek: summary.voiceTranscriptionsThisWeek ?? 0,
+                weeklyLimit: WEEKLY_VOICE_TRANSCRIPTION_LIMIT
+            }
+        });
+
+        return {
+            allowed: false,
+            reason: `You've reached your weekly voice transcription limit (${WEEKLY_VOICE_TRANSCRIPTION_LIMIT} transcriptions). Resets every Monday.`,
             currentUsage: summary
         };
     }

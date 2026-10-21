@@ -1,9 +1,15 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+
 import { Search, Sparkles, X, CornerDownLeft, Check, AlertCircle } from 'lucide-react';
-import { parseQuickAddCommand, type ParsedActionPreview } from '../utils/quickAddParser';
+
 import { useFinancialData } from '../context/FinancialDataContext';
+
+import { parseQuickAddCommand, type ParsedActionPreview } from '../utils/quickAddParser';
+import { buildVoiceHints } from '../utils/voiceHints';
+
 import { VoiceInputButton } from './VoiceInputButton';
 import { ReceiptCaptureButton } from './ReceiptCaptureButton';
+
 import './FormulaBar.css';
 
 export type FormulaMode = 'filter' | 'copilot';
@@ -29,6 +35,7 @@ interface FormulaBarProps {
  * 
  * - In 'filter' mode: Instant, zero-latency keystroke filtering across the active sheet.
  * - In 'copilot' mode: Natural language agentic execution with action preview confirmation cards.
+ * - Inline receipt preview strip: Staging preview for captured receipts before launching the scanner modal.
  */
 export const FormulaBar: React.FC<FormulaBarProps> = ({
     mode,
@@ -44,23 +51,29 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
     const { accounts, categories } = useFinancialData();
     const [copilotInput, setCopilotInput] = useState('');
     const [actionPreview, setActionPreview] = useState<ParsedActionPreview | null>(null);
+    const [pendingReceipt, setPendingReceipt] = useState<{ file: File; previewUrl: string } | null>(null);
+    const pendingPreviewUrlRef = useRef<string | null>(null);
     const inputRef = useRef<HTMLInputElement | null>(null);
 
-    // Dynamic acoustic disambiguation hints from user's accounts and categories
-    const hints = useMemo(() => {
-        const accountNames = accounts.flatMap(a => {
-            const names = [a.name];
-            if (a.parentAccountId) {
-                const parent = accounts.find(p => p.id === a.parentAccountId);
-                if (parent) {
-                    names.push(`${parent.name} - ${a.name}`);
-                }
+    const revokePendingPreview = useCallback(() => {
+        if (pendingPreviewUrlRef.current) {
+            URL.revokeObjectURL(pendingPreviewUrlRef.current);
+            pendingPreviewUrlRef.current = null;
+        }
+    }, []);
+
+    // Clean up any pending object URL when component unmounts
+    useEffect(() => {
+        return () => {
+            if (pendingPreviewUrlRef.current) {
+                URL.revokeObjectURL(pendingPreviewUrlRef.current);
+                pendingPreviewUrlRef.current = null;
             }
-            return names;
-        });
-        const categoryNames = categories.map(c => c.name);
-        return Array.from(new Set([...accountNames, ...categoryNames]));
-    }, [accounts, categories]);
+        };
+    }, []);
+
+    // Dynamic acoustic disambiguation hints from user's accounts and categories
+    const hints = useMemo(() => buildVoiceHints(accounts, categories), [accounts, categories]);
 
     const handleVoiceTranscribed = (text: string) => {
         if (!text.trim()) return;
@@ -73,9 +86,23 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
     };
 
     const handleReceiptCaptured = (file: File) => {
-        if (onReceiptCapture) {
-            onReceiptCapture(file);
-        }
+        revokePendingPreview();
+        const previewUrl = URL.createObjectURL(file);
+        pendingPreviewUrlRef.current = previewUrl;
+        setPendingReceipt({ file, previewUrl });
+    };
+
+    const handleRemovePendingReceipt = () => {
+        revokePendingPreview();
+        setPendingReceipt(null);
+    };
+
+    const handleReviewAndScan = () => {
+        if (!pendingReceipt || !onReceiptCapture) return;
+        const { file } = pendingReceipt;
+        onReceiptCapture(file);
+        revokePendingPreview();
+        setPendingReceipt(null);
     };
 
     // Global keyboard shortcut: Ctrl+K or Cmd+K focuses the formula bar
@@ -86,7 +113,10 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
                 inputRef.current?.focus();
             }
             if (e.key === 'Escape') {
-                if (actionPreview) {
+                if (pendingReceipt) {
+                    revokePendingPreview();
+                    setPendingReceipt(null);
+                } else if (actionPreview) {
                     setActionPreview(null);
                 } else if (filterQuery) {
                     onFilterChange('');
@@ -96,7 +126,7 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [actionPreview, filterQuery, onFilterChange]);
+    }, [pendingReceipt, revokePendingPreview, actionPreview, filterQuery, onFilterChange]);
 
     const handleClearFilter = () => {
         onFilterChange('');
@@ -253,6 +283,45 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
                     </div>
                 </div>
             </div>
+
+            {/* Inline Receipt Preview Strip */}
+            {pendingReceipt && (
+                <div className="formula-receipt-strip" role="group" aria-label="Pending receipt">
+                    <img
+                        src={pendingReceipt.previewUrl}
+                        alt="Receipt preview"
+                        className="formula-receipt-thumb"
+                    />
+                    <div className="formula-receipt-info">
+                        <span className="formula-receipt-name" title={pendingReceipt.file.name}>
+                            {pendingReceipt.file.name}
+                        </span>
+                        <span className="formula-receipt-size">
+                            {(pendingReceipt.file.size / 1024).toFixed(1)} KB
+                        </span>
+                    </div>
+                    <div className="formula-receipt-actions">
+                        <button
+                            type="button"
+                            className="formula-receipt-scan-btn"
+                            onClick={handleReviewAndScan}
+                            disabled={!onReceiptCapture}
+                        >
+                            <Sparkles size={13} />
+                            <span>Review & Scan</span>
+                        </button>
+                        <button
+                            type="button"
+                            className="formula-receipt-remove-btn"
+                            onClick={handleRemovePendingReceipt}
+                            aria-label="Remove receipt"
+                            title="Remove receipt (Esc)"
+                        >
+                            <X size={14} />
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* Transient Action Confirmation Card */}
             {actionPreview && (

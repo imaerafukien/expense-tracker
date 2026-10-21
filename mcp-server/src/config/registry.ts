@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import * as yaml from 'js-yaml';
+import { GEMINI_DEFAULT_MODEL } from './models.js';
 
 export interface PersonaConfig {
     id: string;
@@ -171,7 +172,7 @@ export class ConfigRegistry {
                 const id = meta.id || path.basename(file, '.md');
                 this.personas.set(id, {
                     id,
-                    model: meta.model || 'gemini-3.5-flash-lite',
+                    model: meta.model || GEMINI_DEFAULT_MODEL,
                     thinkingBudget: meta.thinkingBudget ?? 0,
                     temperature: meta.temperature ?? 0.1,
                     maxTurnOutputTokens: meta.maxTurnOutputTokens ?? 1000,

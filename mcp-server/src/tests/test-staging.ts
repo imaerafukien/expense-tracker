@@ -9,8 +9,10 @@ import {
     resolvePendingStagedActionsForTool,
     setFirestoreDbForTesting,
     setExecutorsForTesting,
-    resetFirestoreDbForTesting
+    resetFirestoreDbForTesting,
+    validateClientStagedAction
 } from '../services/staging.js';
+import type { AccountDoc } from '../tools/accounts.js';
 
 interface TestResult {
     name: string;
@@ -394,6 +396,189 @@ async function runStagingUnitTests() {
     } catch (err: unknown) {
         results.push({
             name: 'resolvePendingStagedActionsForTool: auto-resolve on chat write',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // =========================================================================
+    // FIX 4: Pure Unit Tests for validateClientStagedAction
+    // =========================================================================
+    const testAccounts: AccountDoc[] = [
+        { id: 'bpi', name: 'BPI', fullName: 'BPI', isParent: true },
+        { id: 'bpi_personal', name: 'Personal', parentAccountId: 'bpi', parentAccountName: 'BPI', fullName: 'BPI - Personal' },
+        { id: 'cash', name: 'Cash', fullName: 'Cash' }
+    ];
+
+    // Test 8: Rejects unstageable actionType (e.g. delete_transaction)
+    try {
+        const res = validateClientStagedAction('delete_transaction', {
+            type: 'expense',
+            amount: 100,
+            account: 'Cash',
+            category: 'Food',
+            date: '2026-10-21'
+        }, testAccounts);
+        const passed = !res.ok && res.error === "Action type 'delete_transaction' cannot be staged from the client.";
+        results.push({
+            name: 'validateClientStagedAction: rejects delete_transaction',
+            passed,
+            details: passed
+                ? 'Correctly blocked non-client actionType delete_transaction'
+                : `Unexpected result: ${JSON.stringify(res)}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'validateClientStagedAction: rejects delete_transaction',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // Test 9: Rejects non-object payload
+    try {
+        const res = validateClientStagedAction('add_transaction', 'invalid_string_payload', testAccounts);
+        const passed = !res.ok && res.error === 'Payload must be a non-null object.';
+        results.push({
+            name: 'validateClientStagedAction: rejects non-object payload',
+            passed,
+            details: passed
+                ? 'Correctly rejected string payload'
+                : `Unexpected result: ${JSON.stringify(res)}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'validateClientStagedAction: rejects non-object payload',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // Test 10: Rejects parent group header (e.g. 'BPI')
+    try {
+        const res = validateClientStagedAction('add_transaction', {
+            type: 'expense',
+            amount: 100,
+            account: 'BPI',
+            category: 'Food',
+            date: '2026-10-21'
+        }, testAccounts);
+        const passed = !res.ok && res.error.includes("Account 'BPI' is an account group with sub-accounts");
+        results.push({
+            name: 'validateClientStagedAction: rejects parent group account BPI',
+            passed,
+            details: passed
+                ? 'Correctly blocked parent group BPI and returned available sub-accounts'
+                : `Unexpected result: ${JSON.stringify(res)}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'validateClientStagedAction: rejects parent group account BPI',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // Test 11: Rejects unknown account
+    try {
+        const res = validateClientStagedAction('add_transaction', {
+            type: 'expense',
+            amount: 100,
+            account: 'Unknown Bank',
+            category: 'Food',
+            date: '2026-10-21'
+        }, testAccounts);
+        const passed = !res.ok && res.error.includes("Account 'Unknown Bank' does not exist");
+        results.push({
+            name: 'validateClientStagedAction: rejects unknown account',
+            passed,
+            details: passed
+                ? 'Correctly blocked unknown account and listed available leaf accounts'
+                : `Unexpected result: ${JSON.stringify(res)}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'validateClientStagedAction: rejects unknown account',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // Test 12: Rejects missing category
+    try {
+        const res = validateClientStagedAction('add_transaction', {
+            type: 'expense',
+            amount: 100,
+            account: 'Cash',
+            date: '2026-10-21'
+        }, testAccounts);
+        const passed = !res.ok && res.error.includes('Category is required');
+        results.push({
+            name: 'validateClientStagedAction: rejects missing category',
+            passed,
+            details: passed
+                ? 'Correctly blocked payload with missing category'
+                : `Unexpected result: ${JSON.stringify(res)}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'validateClientStagedAction: rejects missing category',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // Test 13: Rejects amount 0
+    try {
+        const res = validateClientStagedAction('add_transaction', {
+            type: 'expense',
+            amount: 0,
+            account: 'Cash',
+            category: 'Food',
+            date: '2026-10-21'
+        }, testAccounts);
+        const passed = !res.ok && res.error.includes('Amount must be');
+        results.push({
+            name: 'validateClientStagedAction: rejects amount 0',
+            passed,
+            details: passed
+                ? 'Correctly blocked non-positive amount 0'
+                : `Unexpected result: ${JSON.stringify(res)}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'validateClientStagedAction: rejects amount 0',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // Test 14: Accepts valid payload with account 'BPI Personal' and normalizes to 'BPI - Personal'
+    try {
+        const res = validateClientStagedAction('add_transaction', {
+            type: 'expense',
+            amount: 250,
+            account: 'BPI Personal',
+            category: 'Food & Dining',
+            merchant: 'Jollibee',
+            date: '2026-10-21',
+            itemizedBreakdown: [{ name: 'Chickenjoy Meal', price: 250, category: 'Food & Dining' }]
+        }, testAccounts);
+        const passed = res.ok &&
+            res.payload.account === 'BPI - Personal' &&
+            res.payload.accountId === 'bpi_personal' &&
+            res.payload.amount === 250 &&
+            res.payload.merchant === 'Jollibee';
+        results.push({
+            name: 'validateClientStagedAction: accepts and normalizes BPI Personal',
+            passed,
+            details: passed
+                ? `Accepted and normalized account to '${res.ok ? res.payload.account : ''}' (id: ${res.ok ? res.payload.accountId : ''})`
+                : `Unexpected result: ${JSON.stringify(res)}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'validateClientStagedAction: accepts and normalizes BPI Personal',
             passed: false,
             details: `Exception: ${err instanceof Error ? err.message : String(err)}`
         });

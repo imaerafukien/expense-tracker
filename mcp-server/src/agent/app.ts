@@ -17,6 +17,7 @@ import {
 } from '@google/adk';
 
 import { ConfigRegistry, type ResolvedAgentConfig } from '../config/registry.js';
+import { GEMINI_DEFAULT_MODEL } from '../config/models.js';
 import { createAgentSkillToolset } from './skills.js';
 import { createExpenseCopilotWorkflow } from './workflow.js';
 import { checkUsageLimits, recordUsage } from '../usage.js';
@@ -316,7 +317,7 @@ export class ExpenseTrackerAgentApp {
             await recordUsage(
                 userId,
                 'agent_chat',
-                config.persona.model || 'gemini-3.5-flash-lite',
+                config.persona.model || GEMINI_DEFAULT_MODEL,
                 totalPromptTokens,
                 totalCandidatesTokens
             );
@@ -329,7 +330,7 @@ export class ExpenseTrackerAgentApp {
                 message: 'AI Copilot Turn Completed (ADK Workflow)',
                 userId,
                 action: 'agent_chat',
-                model: config.persona.model || 'gemini-3.5-flash-lite',
+                model: config.persona.model || GEMINI_DEFAULT_MODEL,
                 variant: config.variantName,
                 promptTokens: totalPromptTokens,
                 candidatesTokens: totalCandidatesTokens,

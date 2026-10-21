@@ -9,9 +9,9 @@
     min-width: 32px;
     padding: 0 0.5rem;
     border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    background: rgba(255, 255, 255, 0.05);
-    color: #94a3b8;
+    border: 1px solid var(--border-subtle);
+    background: color-mix(in srgb, var(--fg-default) 5%, transparent);
+    color: var(--fg-muted);
     font-size: 0.78rem;
     font-family: inherit;
     font-weight: 500;
@@ -23,14 +23,14 @@
 }
 
 .receipt-capture-btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.09);
-    border-color: rgba(255, 255, 255, 0.2);
-    color: #e2e8f0;
+    background: color-mix(in srgb, var(--fg-default) 9%, transparent);
+    border-color: color-mix(in srgb, var(--fg-default) 20%, transparent);
+    color: var(--fg-default);
 }
 
 .receipt-capture-btn:focus-visible {
-    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.5);
-    border-color: #38bdf8;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-fg) 50%, transparent);
+    border-color: var(--accent-fg);
 }
 
 .receipt-capture-btn:disabled {

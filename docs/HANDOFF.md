@@ -14,6 +14,11 @@
 - **Model Migration to Gemini 3.5 Flash-Lite**: Migrated all agent system prompts, persona configs, telemetry, and UI badges to `gemini-3.5-flash-lite`.
 - **Firestore ACID Transaction Fix**: Resolved read-after-write crash in `handleUpdateTransaction` and `handleDeleteTransaction` by strictly separating Phase 1 (All Reads) from Phase 2 (All Writes). Hardened mock DB in unit tests to throw immediately upon any read-after-write attempt.
 - **Self-Seeding Eval Fixtures**: Added `ensureEvalUserFixtures` to `test-evals.ts` ensuring tests are 100% self-contained across emulator restarts.
+- **Hardened Voice Transcription**: Added weekly limits (50/week), fallback tracking, and server-side Firestore context hints.
+- **Strict Action Staging**: Restricted POST /chat/stage-action strictly to add_transaction with Zod schema validation and leaf-account verification.
+- **Copilot Receipt Staging**: Added mandatory leaf-account selection and category validation prior to staging, and fixed preview URL memory leaks.
+- **FormulaBar Inline Receipt Preview**: Added inline thumbnail strip with Review & Scan and Esc cancellation.
+- **Centralized Model Config**: Created mcp-server/src/config/models.ts and src/constants/ai.ts to eliminate scattered model strings.
 - Passed all quality gates: 16/16 smoke eval cases (100% pass), 16/16 unit tests (100% pass), 0 ESLint errors, 0 TypeScript errors.
 
 ### Status & Deployments

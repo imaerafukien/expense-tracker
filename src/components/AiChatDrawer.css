@@ -686,8 +686,8 @@
     align-items: center;
     gap: 0.65rem;
     padding: 0.5rem 0.75rem;
-    background: rgba(88, 166, 255, 0.08);
-    border: 1px solid rgba(88, 166, 255, 0.25);
+    background: color-mix(in srgb, var(--accent-fg) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-fg) 25%, transparent);
     border-radius: 8px;
     margin-bottom: 0.4rem;
     animation: fadeIn 0.2s ease-out;
@@ -698,8 +698,8 @@
     height: 42px;
     border-radius: 6px;
     object-fit: cover;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    background: #000;
+    border: 1px solid var(--border-subtle);
+    background: var(--canvas-inset);
     flex-shrink: 0;
 }
 
@@ -714,7 +714,7 @@
 .ai-receipt-name {
     font-size: 0.78rem;
     font-weight: 600;
-    color: var(--fg-default, #f0f6fc);
+    color: var(--fg-default);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -722,7 +722,7 @@
 
 .ai-receipt-size {
     font-size: 0.7rem;
-    color: var(--fg-muted, #8b949e);
+    color: var(--fg-muted);
 }
 
 .ai-receipt-actions {
@@ -738,9 +738,9 @@
     gap: 4px;
     padding: 0.3rem 0.6rem;
     border-radius: 6px;
-    background: #238636;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    color: #fff;
+    background: var(--success);
+    border: 1px solid var(--border-subtle);
+    color: var(--fg-default);
     font-size: 0.75rem;
     font-weight: 600;
     cursor: pointer;
@@ -748,7 +748,7 @@
 }
 
 .ai-receipt-scan-btn:hover:not(:disabled) {
-    background: #2ea043;
+    background: var(--success-hover);
 }
 
 .ai-receipt-scan-btn:disabled {
@@ -764,15 +764,26 @@
     height: 26px;
     border-radius: 6px;
     background: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    color: var(--fg-muted, #8b949e);
+    border: 1px solid var(--border-subtle);
+    color: var(--fg-muted);
     cursor: pointer;
     transition: all 0.15s ease;
 }
 
 .ai-receipt-remove-btn:hover {
-    color: #f85149;
-    border-color: rgba(248, 81, 73, 0.3);
-    background: rgba(248, 81, 73, 0.1);
+    color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
+.ai-receipt-account-select {
+    background: var(--canvas-subtle);
+    border: 1px solid var(--border-default);
+    color: var(--fg-default);
+    border-radius: 6px;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.78rem;
+    font-family: inherit;
+    outline: none;
+    cursor: pointer;
+}
