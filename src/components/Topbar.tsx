@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { LogOut, Bell, Sparkles, Search, CheckCircle2 } from 'lucide-react';
 
 import { useAuth } from '../context/AuthContext';
@@ -14,6 +14,7 @@ import './Topbar.css';
 export default function Topbar() {
     const { user, logout } = useAuth();
     const navigate = useNavigate();
+    const location = useLocation();
     const [isAiOpen, setIsAiOpen] = useState(false);
     const [initialAiPrompt, setInitialAiPrompt] = useState<string | undefined>(undefined);
     const [isSeeding, setIsSeeding] = useState(false);
@@ -161,10 +162,16 @@ export default function Topbar() {
                         </button>
                     )}
 
-                    <div className="user-profile">
+                    <button
+                        type="button"
+                        className={`user-profile ${location.pathname === '/settings' ? 'active' : ''}`}
+                        onClick={() => navigate('/settings')}
+                        title="Account & Profile Settings"
+                        aria-label="Account & Profile Settings"
+                    >
                         <img src={user?.photoURL || 'https://via.placeholder.com/32'} alt="Profile" className="avatar" />
                         <span className="user-name">{user?.displayName?.split(' ')[0] || 'User'}</span>
-                    </div>
+                    </button>
 
                     <button onClick={logout} className="logout-btn" title="Logout">
                         <LogOut size={18} />

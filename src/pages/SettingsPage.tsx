@@ -11,7 +11,6 @@ import {
     Sparkles,
     RefreshCw,
     Building2,
-    CornerDownRight,
     CreditCard,
     Banknote
 } from 'lucide-react';
@@ -46,6 +45,9 @@ import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { CategoryColorPicker } from '../components/CategoryColorPicker';
+import { QuickAddSubAccountForm } from '../components/settings/QuickAddSubAccountForm';
+import { AccountRowItem } from '../components/settings/AccountRowItem';
+import { CategoryTreeSection } from '../components/settings/CategoryTreeSection';
 
 import './SettingsPage.css';
 
@@ -104,6 +106,26 @@ export default function SettingsPage() {
     const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
     const [editAccountName, setEditAccountName] = useState('');
     const [editParentAccountId, setEditParentAccountId] = useState<string>('');
+    const [editAccountBalance, setEditAccountBalance] = useState<string>('');
+    const [editAccountCreditLimit, setEditAccountCreditLimit] = useState<string>('');
+    const [editAccountError, setEditAccountError] = useState<string | null>(null);
+
+    // Quick add child account state
+    const [quickAddParentId, setQuickAddParentId] = useState<string | null>(null);
+    const [quickAddSection, setQuickAddSection] = useState<'asset' | 'liability' | null>(null);
+    const [quickAddName, setQuickAddName] = useState('');
+    const [quickAddBalance, setQuickAddBalance] = useState('');
+    const [quickAddCreditLimit, setQuickAddCreditLimit] = useState('');
+    const [quickAddAccountError, setQuickAddAccountError] = useState<string | null>(null);
+
+    const closeQuickAdd = () => {
+        setQuickAddParentId(null);
+        setQuickAddSection(null);
+        setQuickAddName('');
+        setQuickAddBalance('');
+        setQuickAddCreditLimit('');
+        setQuickAddAccountError(null);
+    };
 
     // New category form state
     const [newCategoryName, setNewCategoryName] = useState('');
@@ -116,6 +138,13 @@ export default function SettingsPage() {
     const [editCategoryName, setEditCategoryName] = useState('');
     const [editCategoryParentId, setEditCategoryParentId] = useState<string>('');
     const [editCategoryColor, setEditCategoryColor] = useState<string>('#58A6FF');
+    const [editCategoryError, setEditCategoryError] = useState<string | null>(null);
+
+    // Quick add child category state
+    const [quickAddCategoryParentId, setQuickAddCategoryParentId] = useState<string | null>(null);
+    const [quickAddCategoryName, setQuickAddCategoryName] = useState('');
+    const [quickAddCategoryColor, setQuickAddCategoryColor] = useState<string>('#58A6FF');
+    const [quickAddCategoryError, setQuickAddCategoryError] = useState<string | null>(null);
 
     const loadUsage = useCallback(async () => {
         if (!user) return;
@@ -228,17 +257,191 @@ export default function SettingsPage() {
         await refreshAccounts();
     };
 
+    const handleStartAccountEdit = (account: Account) => {
+        setEditingAccountId(account.id || null);
+        setEditAccountName(account.name);
+        setEditParentAccountId(account.parentAccountId || '');
+        setEditAccountBalance(account.balance !== undefined ? String(account.balance) : '0');
+        setEditAccountCreditLimit(account.creditLimit !== undefined ? String(account.creditLimit) : '');
+        setEditAccountError(null);
+    };
+
+    const handleCancelAccountEdit = () => {
+        setEditingAccountId(null);
+        setEditAccountError(null);
+    };
+
     const handleSaveAccountEdit = async (accountId: string) => {
-        if (!user || !editAccountName.trim()) return;
+        if (!user) return;
+        setEditAccountError(null);
+
+        const nameCheck = validateRequiredText(editAccountName, 'Account name', 2, 50);
+        if (!nameCheck.isValid || !nameCheck.sanitizedText) {
+            setEditAccountError(nameCheck.error || 'Please enter an account name.');
+            return;
+        }
+
+        const targetAccount = accounts.find(a => a.id === accountId);
+        if (!targetAccount) return;
+        const hasChildren = accounts.some(a => a.parentAccountId === accountId);
+
+        // Check for duplicate account name within the target parent group
+        const targetParentId = editParentAccountId || null;
+        const isDuplicate = accounts.some(a =>
+            a.id !== accountId &&
+            a.name.toLowerCase() === nameCheck.sanitizedText!.toLowerCase() &&
+            (a.parentAccountId || null) === targetParentId
+        );
+        if (isDuplicate) {
+            setEditAccountError('An account with this name already exists in this account group or category.');
+            return;
+        }
+
+        const updates: Partial<Account> & { parentAccountId?: string | null } = {
+            name: nameCheck.sanitizedText,
+            parentAccountId: targetParentId
+        };
+
+        // Only update balance and creditLimit on non-parent accounts (leaf accounts)
+        // because parent group balances are aggregated dynamically from children.
+        if (!hasChildren) {
+            if (editAccountBalance.trim() !== '') {
+                const parsedBalance = parseFloat(editAccountBalance);
+                if (isNaN(parsedBalance)) {
+                    setEditAccountError('Opening balance must be a valid number.');
+                    return;
+                }
+                updates.balance = Math.round(parsedBalance * 100) / 100;
+            }
+
+            if (targetAccount.type === 'credit') {
+                if (editAccountCreditLimit.trim() !== '') {
+                    const limitCheck = validatePositiveAmount(editAccountCreditLimit, 'Credit limit');
+                    if (!limitCheck.isValid) {
+                        setEditAccountError(limitCheck.error || 'Please enter a valid credit limit.');
+                        return;
+                    }
+                    updates.creditLimit = limitCheck.parsedAmount;
+                } else {
+                    updates.creditLimit = undefined;
+                }
+            }
+        }
+
         try {
-            await updateAccount(user.uid, accountId, {
-                name: editAccountName.trim(),
-                parentAccountId: editParentAccountId || null
-            });
+            await updateAccount(user.uid, accountId, updates);
             setEditingAccountId(null);
+            setEditAccountError(null);
             await refreshAccounts();
         } catch (err) {
             console.error('Error updating account:', err);
+            setEditAccountError('Failed to save account changes.');
+        }
+    };
+
+    const handleStartQuickAddAccount = (parentAccount: Account, section: 'asset' | 'liability') => {
+        setQuickAddParentId(parentAccount.id || null);
+        setQuickAddSection(section);
+        setQuickAddName('');
+        setQuickAddBalance('');
+        setQuickAddCreditLimit('');
+        setQuickAddAccountError(null);
+    };
+
+    const handleQuickAddAccount = async (parentAccount: Account, section?: 'asset' | 'liability') => {
+        const activeSection = section || quickAddSection || (parentAccount.type === 'credit' ? 'liability' : 'asset');
+        if (!user || !parentAccount.id) return;
+        setQuickAddAccountError(null);
+
+        const nameCheck = validateRequiredText(quickAddName, 'Sub-account name', 2, 50);
+        if (!nameCheck.isValid || !nameCheck.sanitizedText) {
+            setQuickAddAccountError(nameCheck.error || 'Please enter a sub-account name.');
+            return;
+        }
+
+        // Check for duplicate account name under this parent
+        const isDuplicate = accounts.some(
+            a => a.parentAccountId === parentAccount.id && a.name.toLowerCase() === nameCheck.sanitizedText!.toLowerCase()
+        );
+        if (isDuplicate) {
+            setQuickAddAccountError('A sub-account with this name already exists in this group.');
+            return;
+        }
+
+        let initialBalance = 0;
+        if (quickAddBalance.trim()) {
+            const parsed = parseFloat(quickAddBalance);
+            if (isNaN(parsed)) {
+                setQuickAddAccountError('Opening balance must be a valid number.');
+                return;
+            }
+            initialBalance = Math.round(parsed * 100) / 100;
+        }
+
+        let creditLimit: number | undefined = undefined;
+        if (activeSection === 'liability' && quickAddCreditLimit.trim()) {
+            const limitCheck = validatePositiveAmount(quickAddCreditLimit, 'Credit limit');
+            if (!limitCheck.isValid) {
+                setQuickAddAccountError(limitCheck.error || 'Please enter a valid credit limit.');
+                return;
+            }
+            creditLimit = limitCheck.parsedAmount;
+        }
+
+        const targetType: Account['type'] = activeSection === 'liability'
+            ? 'credit'
+            : (parentAccount.type === 'credit' ? 'bank' : parentAccount.type);
+
+        try {
+            await addAccount({
+                userId: user.uid,
+                name: nameCheck.sanitizedText,
+                type: targetType,
+                balance: initialBalance,
+                creditLimit,
+                parentAccountId: parentAccount.id,
+                color: parentAccount.color || (activeSection === 'liability' ? '#EF4444' : '#3B82F6')
+            });
+
+            closeQuickAdd();
+            await refreshAccounts();
+        } catch (err) {
+            console.error('Error adding child account:', err);
+            setQuickAddAccountError('Failed to create sub-account.');
+        }
+    };
+
+    const handleQuickAddCategory = async (parentCategory: Category) => {
+        if (!user || !parentCategory.id) return;
+        setQuickAddCategoryError(null);
+
+        const catCheck = validateRequiredText(quickAddCategoryName, 'Category name', 2, 50);
+        if (!catCheck.isValid || !catCheck.sanitizedText) {
+            setQuickAddCategoryError(catCheck.error || 'Please enter a category name.');
+            return;
+        }
+
+        if (categories.some(c => c.name.toLowerCase() === catCheck.sanitizedText!.toLowerCase() && c.type === parentCategory.type)) {
+            setQuickAddCategoryError('A category with this name already exists.');
+            return;
+        }
+
+        try {
+            await addCategory({
+                userId: user.uid,
+                name: catCheck.sanitizedText,
+                type: parentCategory.type,
+                parentCategoryId: parentCategory.id,
+                color: quickAddCategoryColor
+            });
+
+            setQuickAddCategoryParentId(null);
+            setQuickAddCategoryName('');
+            setQuickAddCategoryError(null);
+            await refreshCategories();
+        } catch (err) {
+            console.error('Error adding child category:', err);
+            setQuickAddCategoryError('Failed to create child category.');
         }
     };
 
@@ -337,25 +540,80 @@ export default function SettingsPage() {
         await refreshCategories();
     };
 
+    const handleStartCategoryEdit = (category: Category) => {
+        setEditingCategoryId(category.id || null);
+        setEditCategoryName(category.name);
+        setEditCategoryParentId(category.parentCategoryId || '');
+        setEditCategoryColor(category.color || (category.type === 'income' ? '#3FB950' : '#58A6FF'));
+        setEditCategoryError(null);
+    };
+
+    const handleCancelCategoryEdit = () => {
+        setEditingCategoryId(null);
+        setEditCategoryParentId('');
+        setEditCategoryError(null);
+    };
+
     const handleSaveCategoryEdit = async (categoryId: string) => {
-        if (!user || !editCategoryName.trim()) return;
-        const targetParentId = editCategoryParentId || null;
-        if (targetParentId && wouldCreateCycle(categories, categoryId, targetParentId)) {
-            alert('Cannot set this parent: it would create a circular dependency loop.');
+        if (!user) return;
+        setEditCategoryError(null);
+
+        const nameCheck = validateRequiredText(editCategoryName, 'Category name', 2, 50);
+        if (!nameCheck.isValid || !nameCheck.sanitizedText) {
+            setEditCategoryError(nameCheck.error || 'Please enter a category name.');
             return;
         }
+
+        const currentCat = categories.find(c => c.id === categoryId);
+        const targetParentId = editCategoryParentId || null;
+
+        if (targetParentId && wouldCreateCycle(categories, categoryId, targetParentId)) {
+            setEditCategoryError('Cannot set this parent: it would create a circular dependency loop.');
+            return;
+        }
+
+        const isDuplicate = categories.some(c =>
+            c.id !== categoryId &&
+            c.type === currentCat?.type &&
+            c.name.toLowerCase() === nameCheck.sanitizedText!.toLowerCase() &&
+            (c.parentCategoryId || null) === targetParentId
+        );
+        if (isDuplicate) {
+            setEditCategoryError('A category with this name already exists at this level.');
+            return;
+        }
+
         try {
             await updateCategory(user.uid, categoryId, {
-                name: editCategoryName.trim(),
+                name: nameCheck.sanitizedText,
                 parentCategoryId: targetParentId,
                 color: editCategoryColor
             });
             setEditingCategoryId(null);
             setEditCategoryParentId('');
+            setEditCategoryError(null);
             await refreshCategories();
         } catch (err) {
             console.error('Error updating category:', err);
+            setEditCategoryError('Failed to update category.');
         }
+    };
+
+    const handleStartQuickAddCategory = (parentCategory: Category) => {
+        if (quickAddCategoryParentId === parentCategory.id) {
+            setQuickAddCategoryParentId(null);
+        } else {
+            setQuickAddCategoryParentId(parentCategory.id || null);
+            setQuickAddCategoryName('');
+            setQuickAddCategoryColor(parentCategory.color || (parentCategory.type === 'income' ? '#3FB950' : '#58A6FF'));
+            setQuickAddCategoryError(null);
+        }
+    };
+
+    const handleCancelQuickAddCategory = () => {
+        setQuickAddCategoryParentId(null);
+        setQuickAddCategoryName('');
+        setQuickAddCategoryError(null);
     };
 
     const handleDeleteCategory = async (categoryId: string) => {
@@ -419,7 +677,20 @@ export default function SettingsPage() {
         }
     };
 
-    const potentialAccountParents = accounts.filter(a => !a.parentAccountId);
+    const potentialAccountParents = useMemo(
+        () => accounts.filter(a => !a.parentAccountId && (accounts.some(c => c.parentAccountId === a.id) || !a.balance)),
+        [accounts]
+    );
+
+    const getParentAccountOptions = useCallback(
+        (excludeId?: string) =>
+            buildParentAccountOptions(
+                potentialAccountParents,
+                '── None (Make Standalone) ──',
+                excludeId
+            ),
+        [potentialAccountParents]
+    );
     const assetAccounts = accounts.filter(a => a.type !== 'credit');
     const assetHierarchy = buildAccountHierarchy(assetAccounts, accounts);
     const totalAssetBalance = getLeafAccounts(assetAccounts, accounts).reduce((sum, a) => sum + (a.balance || 0), 0);
@@ -574,7 +845,14 @@ export default function SettingsPage() {
                                 )}
                             </form>
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxHeight: '420px', overflowY: 'auto' }}>
+                            <div style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '1rem',
+                                maxHeight: '420px',
+                                overflowY: 'auto',
+                                paddingBottom: (editingAccountId || quickAddParentId) ? '160px' : undefined
+                            }}>
                                 {/* Hierarchy Group 1: Liquid Assets */}
                                 <div>
                                     <div className="settings-section-header">
@@ -588,10 +866,10 @@ export default function SettingsPage() {
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                                         {/* 1. Parent Account Groups with sub-accounts */}
                                         {assetHierarchy.parentGroups.map(group => (
-                                            <div key={group.account.id} style={{ background: 'rgba(255,255,255,0.02)', borderRadius: '0.6rem', border: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
+                                            <div key={group.account.id} className="settings-group-card">
                                                 {/* Parent Group Header */}
-                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid rgba(255,255,255,0.04)', gap: '0.75rem' }}>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0, flex: 1 }}>
+                                                <div className="settings-group-header">
+                                                    <div className="settings-group-title">
                                                         {getAccountTypeIcon(group.account.type)}
                                                         {editingAccountId === group.account.id ? (
                                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flex: 1 }}>
@@ -600,18 +878,28 @@ export default function SettingsPage() {
                                                                     value={editAccountName}
                                                                     onChange={(e) => setEditAccountName(e.target.value)}
                                                                     autoFocus
+                                                                    onKeyDown={(e) => {
+                                                                        if (e.key === 'Enter') {
+                                                                            e.preventDefault();
+                                                                            if (group.account.id) handleSaveAccountEdit(group.account.id);
+                                                                        } else if (e.key === 'Escape') {
+                                                                            handleCancelAccountEdit();
+                                                                        }
+                                                                    }}
                                                                     style={{ padding: '0.2rem 0.4rem', fontSize: '0.85rem', flex: 1 }}
                                                                 />
                                                                 <button
+                                                                    type="button"
                                                                     onClick={() => group.account.id && handleSaveAccountEdit(group.account.id)}
-                                                                    style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                    className="settings-icon-btn success"
                                                                     title="Save"
                                                                 >
                                                                     <Check size={16} />
                                                                 </button>
                                                                 <button
-                                                                    onClick={() => setEditingAccountId(null)}
-                                                                    style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                    type="button"
+                                                                    onClick={handleCancelAccountEdit}
+                                                                    className="settings-icon-btn"
                                                                     title="Cancel"
                                                                 >
                                                                     <X size={16} />
@@ -619,7 +907,7 @@ export default function SettingsPage() {
                                                             </div>
                                                         ) : (
                                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', minWidth: 0 }}>
-                                                                <span style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--fg-default, #f0f6fc)', wordBreak: 'break-word' }} title={group.account.name}>
+                                                                <span className="settings-group-name" title={group.account.name}>
                                                                     {group.account.name}
                                                                 </span>
                                                                 <span className="settings-chip settings-chip-mono">
@@ -629,26 +917,38 @@ export default function SettingsPage() {
                                                         )}
                                                     </div>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-                                                        <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--fg-default, #f0f6fc)', fontFamily: 'var(--font-mono, monospace)' }}>
+                                                        <span className="settings-group-total">
                                                             {formatCurrency(group.totalBalance)}
                                                         </span>
-                                                        <div style={{ display: 'flex', gap: '0.2rem' }}>
+                                                        <div style={{ display: 'flex', gap: '0.2rem', alignItems: 'center' }}>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    if (quickAddParentId === group.account.id && quickAddSection === 'asset') {
+                                                                        closeQuickAdd();
+                                                                    } else {
+                                                                        handleStartQuickAddAccount(group.account, 'asset');
+                                                                    }
+                                                                }}
+                                                                className="settings-icon-btn success"
+                                                                title="Quickly add sub-account to this group"
+                                                            >
+                                                                <Plus size={14} />
+                                                            </button>
                                                             {editingAccountId !== group.account.id && (
                                                                 <button
-                                                                    onClick={() => {
-                                                                        setEditingAccountId(group.account.id || null);
-                                                                        setEditAccountName(group.account.name);
-                                                                        setEditParentAccountId('');
-                                                                    }}
-                                                                    style={{ color: 'var(--text-muted)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                    type="button"
+                                                                    onClick={() => handleStartAccountEdit(group.account)}
+                                                                    className="settings-icon-btn"
                                                                     title="Rename Account Group"
                                                                 >
                                                                     <Edit2 size={13} />
                                                                 </button>
                                                             )}
                                                             <button
+                                                                type="button"
                                                                 onClick={() => group.account.id && handleDeleteAccount(group.account.id)}
-                                                                style={{ color: 'var(--danger)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                className="settings-icon-btn danger"
                                                                 title="Delete Group and all sub-accounts"
                                                             >
                                                                 <Trash2 size={13} />
@@ -658,170 +958,74 @@ export default function SettingsPage() {
                                                 </div>
 
                                                 {/* Sub-Accounts List */}
-                                                <div style={{ display: 'flex', flexDirection: 'column', padding: '0.25rem 0.5rem 0.4rem 0.5rem', gap: '0.25rem' }}>
+                                                <div className="settings-subaccount-list">
                                                     {group.children.map(child => (
-                                                        <div
+                                                        <AccountRowItem
                                                             key={child.id}
-                                                            style={{
-                                                                display: 'flex',
-                                                                alignItems: 'center',
-                                                                justifyContent: 'space-between',
-                                                                padding: '0.4rem 0.6rem 0.4rem 1.4rem',
-                                                                borderRadius: '0.4rem',
-                                                                background: 'rgba(255,255,255,0.02)',
-                                                                fontSize: '0.85rem',
-                                                                position: 'relative'
-                                                            }}
-                                                        >
-                                                            <div style={{ position: 'absolute', left: '0.45rem', top: '50%', transform: 'translateY(-50%)', color: 'rgba(255,255,255,0.2)' }}>
-                                                                <CornerDownRight size={13} />
-                                                            </div>
-                                                            {editingAccountId === child.id ? (
-                                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', width: '100%' }}>
-                                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                                                        <input
-                                                                            type="text"
-                                                                            value={editAccountName}
-                                                                            onChange={(e) => setEditAccountName(e.target.value)}
-                                                                            autoFocus
-                                                                            style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.8rem' }}
-                                                                        />
-                                                                        <button
-                                                                            onClick={() => child.id && handleSaveAccountEdit(child.id)}
-                                                                            style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                            title="Save"
-                                                                        >
-                                                                            <Check size={16} />
-                                                                        </button>
-                                                                        <button
-                                                                            onClick={() => setEditingAccountId(null)}
-                                                                            style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                            title="Cancel"
-                                                                        >
-                                                                            <X size={16} />
-                                                                        </button>
-                                                                    </div>
-                                                                    <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
-                                                                        <div style={{ flex: 1, minWidth: 0 }}>
-                                                                            <Combobox
-                                                                                value={editParentAccountId}
-                                                                                onChange={(val) => setEditParentAccountId(val)}
-                                                                                options={buildParentAccountOptions(potentialAccountParents, 'None (Make Standalone)', child.id)}
-                                                                                placeholder="None (Make Standalone)"
-                                                                                hasCreateAction={false}
-                                                                            />
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                            ) : (
-                                                                <>
-                                                                    <div>
-                                                                        <span style={{ fontWeight: 500 }}>{child.name}</span>
-                                                                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                                                                            {child.type.toUpperCase()} • {formatCurrency(child.balance || 0)}
-                                                                        </div>
-                                                                    </div>
-                                                                    <div style={{ display: 'flex', gap: '0.2rem' }}>
-                                                                        <button
-                                                                            onClick={() => {
-                                                                                setEditingAccountId(child.id || null);
-                                                                                setEditAccountName(child.name);
-                                                                                setEditParentAccountId(child.parentAccountId || '');
-                                                                            }}
-                                                                            style={{ color: 'var(--text-muted)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                            title="Edit"
-                                                                        >
-                                                                            <Edit2 size={13} />
-                                                                        </button>
-                                                                        <button
-                                                                            onClick={() => child.id && handleDeleteAccount(child.id)}
-                                                                            style={{ color: 'var(--danger)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                            title="Delete"
-                                                                        >
-                                                                            <Trash2 size={13} />
-                                                                        </button>
-                                                                    </div>
-                                                                </>
-                                                            )}
-                                                        </div>
+                                                            account={child}
+                                                            isChild={true}
+                                                            section="asset"
+                                                            isEditing={editingAccountId === child.id}
+                                                            editName={editAccountName}
+                                                            editParentId={editParentAccountId}
+                                                            editBalance={editAccountBalance}
+                                                            editCreditLimit={editAccountCreditLimit}
+                                                            editError={editingAccountId === child.id ? editAccountError : null}
+                                                            parentOptions={getParentAccountOptions(child.id)}
+                                                            onStartEdit={handleStartAccountEdit}
+                                                            onCancelEdit={handleCancelAccountEdit}
+                                                            onSaveEdit={handleSaveAccountEdit}
+                                                            onDelete={handleDeleteAccount}
+                                                            onNameChange={setEditAccountName}
+                                                            onParentChange={setEditParentAccountId}
+                                                            onBalanceChange={setEditAccountBalance}
+                                                            onCreditLimitChange={setEditAccountCreditLimit}
+                                                        />
                                                     ))}
+
+                                                    {/* Quick Add Sub-Account Form in Asset Group */}
+                                                    {quickAddParentId === group.account.id && quickAddSection === 'asset' && (
+                                                        <QuickAddSubAccountForm
+                                                            parentAccount={group.account}
+                                                            section="asset"
+                                                            name={quickAddName}
+                                                            balance={quickAddBalance}
+                                                            creditLimit={quickAddCreditLimit}
+                                                            error={quickAddAccountError}
+                                                            onNameChange={setQuickAddName}
+                                                            onBalanceChange={setQuickAddBalance}
+                                                            onCreditLimitChange={setQuickAddCreditLimit}
+                                                            onSave={handleQuickAddAccount}
+                                                            onCancel={closeQuickAdd}
+                                                        />
+                                                    )}
                                                 </div>
                                             </div>
                                         ))}
 
                                         {/* 2. Standalone Accounts */}
                                         {assetHierarchy.standaloneAccounts.map(acc => (
-                                            <div key={acc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.9rem' }}>
-                                                {editingAccountId === acc.id ? (
-                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', width: '100%' }}>
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                                            <input
-                                                                type="text"
-                                                                value={editAccountName}
-                                                                onChange={(e) => setEditAccountName(e.target.value)}
-                                                                autoFocus
-                                                                style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.8rem' }}
-                                                            />
-                                                            <button
-                                                                onClick={() => acc.id && handleSaveAccountEdit(acc.id)}
-                                                                style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                title="Save"
-                                                            >
-                                                                <Check size={16} />
-                                                            </button>
-                                                            <button
-                                                                onClick={() => setEditingAccountId(null)}
-                                                                style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                title="Cancel"
-                                                            >
-                                                                <X size={16} />
-                                                            </button>
-                                                        </div>
-                                                        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
-                                                            <div style={{ flex: 1, minWidth: 0 }}>
-                                                                <Combobox
-                                                                    value={editParentAccountId}
-                                                                    onChange={(val) => setEditParentAccountId(val)}
-                                                                    options={buildParentAccountOptions(potentialAccountParents, 'None (Standalone)', acc.id)}
-                                                                    placeholder="None (Standalone)"
-                                                                    hasCreateAction={false}
-                                                                />
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                ) : (
-                                                    <>
-                                                        <div>
-                                                            <span style={{ fontWeight: 500 }}>{acc.name}</span>
-                                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                                                {acc.type.toUpperCase()} • {formatCurrency(acc.balance || 0)}
-                                                            </div>
-                                                        </div>
-                                                        <div style={{ display: 'flex', gap: '0.25rem' }}>
-                                                            <button
-                                                                onClick={() => {
-                                                                    setEditingAccountId(acc.id || null);
-                                                                    setEditAccountName(acc.name);
-                                                                    setEditParentAccountId(acc.parentAccountId || '');
-                                                                }}
-                                                                style={{ color: 'var(--text-muted)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                title="Edit"
-                                                            >
-                                                                <Edit2 size={14} />
-                                                            </button>
-                                                            <button
-                                                                onClick={() => acc.id && handleDeleteAccount(acc.id)}
-                                                                style={{ color: 'var(--danger)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                title="Delete account"
-                                                            >
-                                                                <Trash2 size={14} />
-                                                            </button>
-                                                        </div>
-                                                    </>
-                                                )}
-                                            </div>
+                                            <AccountRowItem
+                                                key={acc.id}
+                                                account={acc}
+                                                isChild={false}
+                                                section="asset"
+                                                isEditing={editingAccountId === acc.id}
+                                                editName={editAccountName}
+                                                editParentId={editParentAccountId}
+                                                editBalance={editAccountBalance}
+                                                editCreditLimit={editAccountCreditLimit}
+                                                editError={editingAccountId === acc.id ? editAccountError : null}
+                                                parentOptions={getParentAccountOptions(acc.id)}
+                                                onStartEdit={handleStartAccountEdit}
+                                                onCancelEdit={handleCancelAccountEdit}
+                                                onSaveEdit={handleSaveAccountEdit}
+                                                onDelete={handleDeleteAccount}
+                                                onNameChange={setEditAccountName}
+                                                onParentChange={setEditParentAccountId}
+                                                onBalanceChange={setEditAccountBalance}
+                                                onCreditLimitChange={setEditAccountCreditLimit}
+                                            />
                                         ))}
                                     </div>
                                 </div>
@@ -839,10 +1043,10 @@ export default function SettingsPage() {
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                                         {/* 1. Parent Groups for Liabilities */}
                                         {liabilityHierarchy.parentGroups.map(group => (
-                                            <div key={group.account.id} style={{ background: 'rgba(255,255,255,0.02)', borderRadius: '0.6rem', border: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
+                                            <div key={group.account.id} className="settings-group-card">
                                                 {/* Parent Group Header */}
-                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid rgba(255,255,255,0.04)', gap: '0.75rem' }}>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0, flex: 1 }}>
+                                                <div className="settings-group-header">
+                                                    <div className="settings-group-title">
                                                         <CreditCard size={16} style={{ color: 'var(--danger-fg, #ff7b72)', flexShrink: 0 }} />
                                                         {editingAccountId === group.account.id ? (
                                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flex: 1 }}>
@@ -851,18 +1055,28 @@ export default function SettingsPage() {
                                                                     value={editAccountName}
                                                                     onChange={(e) => setEditAccountName(e.target.value)}
                                                                     autoFocus
+                                                                    onKeyDown={(e) => {
+                                                                        if (e.key === 'Enter') {
+                                                                            e.preventDefault();
+                                                                            if (group.account.id) handleSaveAccountEdit(group.account.id);
+                                                                        } else if (e.key === 'Escape') {
+                                                                            handleCancelAccountEdit();
+                                                                        }
+                                                                    }}
                                                                     style={{ padding: '0.2rem 0.4rem', fontSize: '0.85rem', flex: 1 }}
                                                                 />
                                                                 <button
+                                                                    type="button"
                                                                     onClick={() => group.account.id && handleSaveAccountEdit(group.account.id)}
-                                                                    style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                    className="settings-icon-btn success"
                                                                     title="Save"
                                                                 >
                                                                     <Check size={16} />
                                                                 </button>
                                                                 <button
-                                                                    onClick={() => setEditingAccountId(null)}
-                                                                    style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                    type="button"
+                                                                    onClick={handleCancelAccountEdit}
+                                                                    className="settings-icon-btn"
                                                                     title="Cancel"
                                                                 >
                                                                     <X size={16} />
@@ -870,7 +1084,7 @@ export default function SettingsPage() {
                                                             </div>
                                                         ) : (
                                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', minWidth: 0 }}>
-                                                                <span style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--fg-default, #f0f6fc)', wordBreak: 'break-word' }} title={group.account.name}>
+                                                                <span className="settings-group-name" title={group.account.name}>
                                                                     {group.account.name}
                                                                 </span>
                                                                 <span className="settings-chip settings-chip-mono">
@@ -880,26 +1094,38 @@ export default function SettingsPage() {
                                                         )}
                                                     </div>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-                                                        <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--danger-fg, #ff7b72)', fontFamily: 'var(--font-mono, monospace)' }}>
+                                                        <span className="settings-group-total debt">
                                                             {formatCurrency(group.totalBalance)} Owed
                                                         </span>
-                                                        <div style={{ display: 'flex', gap: '0.2rem' }}>
+                                                        <div style={{ display: 'flex', gap: '0.2rem', alignItems: 'center' }}>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    if (quickAddParentId === group.account.id && quickAddSection === 'liability') {
+                                                                        closeQuickAdd();
+                                                                    } else {
+                                                                        handleStartQuickAddAccount(group.account, 'liability');
+                                                                    }
+                                                                }}
+                                                                className="settings-icon-btn success"
+                                                                title="Quickly add sub-account to this group"
+                                                            >
+                                                                <Plus size={14} />
+                                                            </button>
                                                             {editingAccountId !== group.account.id && (
                                                                 <button
-                                                                    onClick={() => {
-                                                                        setEditingAccountId(group.account.id || null);
-                                                                        setEditAccountName(group.account.name);
-                                                                        setEditParentAccountId('');
-                                                                    }}
-                                                                    style={{ color: 'var(--text-muted)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                    type="button"
+                                                                    onClick={() => handleStartAccountEdit(group.account)}
+                                                                    className="settings-icon-btn"
                                                                     title="Rename Group"
                                                                 >
                                                                     <Edit2 size={13} />
                                                                 </button>
                                                             )}
                                                             <button
+                                                                type="button"
                                                                 onClick={() => group.account.id && handleDeleteAccount(group.account.id)}
-                                                                style={{ color: 'var(--danger)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
+                                                                className="settings-icon-btn danger"
                                                                 title="Delete Group and all sub-accounts"
                                                             >
                                                                 <Trash2 size={13} />
@@ -909,172 +1135,74 @@ export default function SettingsPage() {
                                                 </div>
 
                                                 {/* Sub-Cards List */}
-                                                <div style={{ display: 'flex', flexDirection: 'column', padding: '0.25rem 0.5rem 0.4rem 0.5rem', gap: '0.25rem' }}>
+                                                <div className="settings-subaccount-list">
                                                     {group.children.map(child => (
-                                                        <div
+                                                        <AccountRowItem
                                                             key={child.id}
-                                                            style={{
-                                                                display: 'flex',
-                                                                alignItems: 'center',
-                                                                justifyContent: 'space-between',
-                                                                padding: '0.4rem 0.6rem 0.4rem 1.4rem',
-                                                                borderRadius: '0.4rem',
-                                                                background: 'rgba(255,255,255,0.02)',
-                                                                fontSize: '0.85rem',
-                                                                position: 'relative'
-                                                            }}
-                                                        >
-                                                            <div style={{ position: 'absolute', left: '0.45rem', top: '50%', transform: 'translateY(-50%)', color: 'rgba(255,255,255,0.2)' }}>
-                                                                <CornerDownRight size={13} />
-                                                            </div>
-                                                            {editingAccountId === child.id ? (
-                                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', width: '100%' }}>
-                                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                                                        <input
-                                                                            type="text"
-                                                                            value={editAccountName}
-                                                                            onChange={(e) => setEditAccountName(e.target.value)}
-                                                                            autoFocus
-                                                                            style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.8rem' }}
-                                                                        />
-                                                                        <button
-                                                                            onClick={() => child.id && handleSaveAccountEdit(child.id)}
-                                                                            style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                            title="Save"
-                                                                        >
-                                                                            <Check size={16} />
-                                                                        </button>
-                                                                        <button
-                                                                            onClick={() => setEditingAccountId(null)}
-                                                                            style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                            title="Cancel"
-                                                                        >
-                                                                            <X size={16} />
-                                                                        </button>
-                                                                    </div>
-                                                                    <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
-                                                                        <div style={{ flex: 1, minWidth: 0 }}>
-                                                                            <Combobox
-                                                                                value={editParentAccountId}
-                                                                                onChange={(val) => setEditParentAccountId(val)}
-                                                                                options={buildParentAccountOptions(potentialAccountParents, 'None (Make Standalone)', child.id)}
-                                                                                placeholder="None (Make Standalone)"
-                                                                                hasCreateAction={false}
-                                                                            />
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                            ) : (
-                                                                <>
-                                                                    <div>
-                                                                        <span style={{ fontWeight: 500 }}>{child.name}</span>
-                                                                        <div style={{ fontSize: '0.72rem', color: '#f87171' }}>
-                                                                            CREDIT CARD • {formatCurrency(child.balance || 0)} Owed
-                                                                            {child.creditLimit ? ` • Limit: ${formatCurrency(child.creditLimit, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}` : ''}
-                                                                        </div>
-                                                                    </div>
-                                                                    <div style={{ display: 'flex', gap: '0.2rem' }}>
-                                                                        <button
-                                                                            onClick={() => {
-                                                                                setEditingAccountId(child.id || null);
-                                                                                setEditAccountName(child.name);
-                                                                                setEditParentAccountId(child.parentAccountId || '');
-                                                                            }}
-                                                                            style={{ color: 'var(--text-muted)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                            title="Edit"
-                                                                        >
-                                                                            <Edit2 size={13} />
-                                                                        </button>
-                                                                        <button
-                                                                            onClick={() => child.id && handleDeleteAccount(child.id)}
-                                                                            style={{ color: 'var(--danger)', padding: '3px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                            title="Delete"
-                                                                        >
-                                                                            <Trash2 size={13} />
-                                                                        </button>
-                                                                    </div>
-                                                                </>
-                                                            )}
-                                                        </div>
+                                                            account={child}
+                                                            isChild={true}
+                                                            section="liability"
+                                                            isEditing={editingAccountId === child.id}
+                                                            editName={editAccountName}
+                                                            editParentId={editParentAccountId}
+                                                            editBalance={editAccountBalance}
+                                                            editCreditLimit={editAccountCreditLimit}
+                                                            editError={editingAccountId === child.id ? editAccountError : null}
+                                                            parentOptions={getParentAccountOptions(child.id)}
+                                                            onStartEdit={handleStartAccountEdit}
+                                                            onCancelEdit={handleCancelAccountEdit}
+                                                            onSaveEdit={handleSaveAccountEdit}
+                                                            onDelete={handleDeleteAccount}
+                                                            onNameChange={setEditAccountName}
+                                                            onParentChange={setEditParentAccountId}
+                                                            onBalanceChange={setEditAccountBalance}
+                                                            onCreditLimitChange={setEditAccountCreditLimit}
+                                                        />
                                                     ))}
+
+                                                    {/* Quick Add Sub-Account Form in Liability Group */}
+                                                    {quickAddParentId === group.account.id && quickAddSection === 'liability' && (
+                                                        <QuickAddSubAccountForm
+                                                            parentAccount={group.account}
+                                                            section="liability"
+                                                            name={quickAddName}
+                                                            balance={quickAddBalance}
+                                                            creditLimit={quickAddCreditLimit}
+                                                            error={quickAddAccountError}
+                                                            onNameChange={setQuickAddName}
+                                                            onBalanceChange={setQuickAddBalance}
+                                                            onCreditLimitChange={setQuickAddCreditLimit}
+                                                            onSave={handleQuickAddAccount}
+                                                            onCancel={closeQuickAdd}
+                                                        />
+                                                    )}
                                                 </div>
                                             </div>
                                         ))}
 
                                         {/* 2. Standalone Liabilities */}
                                         {liabilityHierarchy.standaloneAccounts.map(acc => (
-                                            <div key={acc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '0.5rem', fontSize: '0.9rem' }}>
-                                                {editingAccountId === acc.id ? (
-                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', width: '100%' }}>
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                                            <input
-                                                                type="text"
-                                                                value={editAccountName}
-                                                                onChange={(e) => setEditAccountName(e.target.value)}
-                                                                autoFocus
-                                                                style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.8rem' }}
-                                                            />
-                                                            <button
-                                                                onClick={() => acc.id && handleSaveAccountEdit(acc.id)}
-                                                                style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                title="Save"
-                                                            >
-                                                                <Check size={16} />
-                                                            </button>
-                                                            <button
-                                                                onClick={() => setEditingAccountId(null)}
-                                                                style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                title="Cancel"
-                                                            >
-                                                                <X size={16} />
-                                                            </button>
-                                                        </div>
-                                                        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Group:</span>
-                                                            <div style={{ flex: 1, minWidth: 0 }}>
-                                                                <Combobox
-                                                                    value={editParentAccountId}
-                                                                    onChange={(val) => setEditParentAccountId(val)}
-                                                                    options={buildParentAccountOptions(potentialAccountParents, 'None (Standalone)', acc.id)}
-                                                                    placeholder="None (Standalone)"
-                                                                    hasCreateAction={false}
-                                                                />
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                ) : (
-                                                    <>
-                                                        <div>
-                                                            <span style={{ fontWeight: 500 }}>{acc.name}</span>
-                                                            <div style={{ fontSize: '0.75rem', color: '#f87171' }}>
-                                                                CREDIT CARD LIABILITY • {formatCurrency(acc.balance || 0)} Owed
-                                                                {acc.creditLimit ? ` • Limit: ${formatCurrency(acc.creditLimit, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}` : ''}
-                                                            </div>
-                                                        </div>
-                                                        <div style={{ display: 'flex', gap: '0.25rem' }}>
-                                                            <button
-                                                                onClick={() => {
-                                                                    setEditingAccountId(acc.id || null);
-                                                                    setEditAccountName(acc.name);
-                                                                    setEditParentAccountId(acc.parentAccountId || '');
-                                                                }}
-                                                                style={{ color: 'var(--text-muted)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                title="Edit name"
-                                                            >
-                                                                <Edit2 size={14} />
-                                                            </button>
-                                                            <button
-                                                                onClick={() => acc.id && handleDeleteAccount(acc.id)}
-                                                                style={{ color: 'var(--danger)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                title="Delete account"
-                                                            >
-                                                                <Trash2 size={14} />
-                                                            </button>
-                                                        </div>
-                                                    </>
-                                                )}
-                                            </div>
+                                            <AccountRowItem
+                                                key={acc.id}
+                                                account={acc}
+                                                isChild={false}
+                                                section="liability"
+                                                isEditing={editingAccountId === acc.id}
+                                                editName={editAccountName}
+                                                editParentId={editParentAccountId}
+                                                editBalance={editAccountBalance}
+                                                editCreditLimit={editAccountCreditLimit}
+                                                editError={editingAccountId === acc.id ? editAccountError : null}
+                                                parentOptions={getParentAccountOptions(acc.id)}
+                                                onStartEdit={handleStartAccountEdit}
+                                                onCancelEdit={handleCancelAccountEdit}
+                                                onSaveEdit={handleSaveAccountEdit}
+                                                onDelete={handleDeleteAccount}
+                                                onNameChange={setEditAccountName}
+                                                onParentChange={setEditParentAccountId}
+                                                onBalanceChange={setEditAccountBalance}
+                                                onCreditLimitChange={setEditAccountCreditLimit}
+                                            />
                                         ))}
                                     </div>
                                 </div>
@@ -1147,250 +1275,74 @@ export default function SettingsPage() {
                                 />
                             </form>
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxHeight: '380px', overflowY: 'auto', paddingRight: '4px' }}>
+                            <div style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '1rem',
+                                maxHeight: '380px',
+                                overflowY: 'auto',
+                                paddingRight: '4px',
+                                paddingBottom: (editingCategoryId || quickAddCategoryParentId) ? '160px' : undefined
+                            }}>
                                 {/* Expenses Section */}
-                                <div>
-                                    <div className="settings-section-header">
-                                        <span className="settings-section-title">Expenses ({flattenedExpenseCategories.length})</span>
-                                    </div>
-                                    {flattenedExpenseCategories.length > 0 ? (
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                                            {flattenedExpenseCategories.map(catItem => {
-                                                const isEditing = editingCategoryId === catItem.id;
-                                                const validParents = flattenedExpenseCategories.filter(p => !wouldCreateCycle(categories, catItem.id, p.id));
-
-                                                return (
-                                                    <div
-                                                        key={catItem.id}
-                                                        style={{
-                                                            display: 'flex',
-                                                            alignItems: 'center',
-                                                            justifyContent: 'space-between',
-                                                            padding: '0.45rem 0.65rem',
-                                                            background: 'rgba(255,255,255,0.025)',
-                                                            borderRadius: '0.45rem',
-                                                            fontSize: '0.88rem'
-                                                        }}
-                                                    >
-                                                        {isEditing ? (
-                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', width: '100%' }}>
-                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                                                    <input
-                                                                        type="text"
-                                                                        value={editCategoryName}
-                                                                        onChange={(e) => setEditCategoryName(e.target.value)}
-                                                                        autoFocus
-                                                                        style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.85rem' }}
-                                                                    />
-                                                                    <button
-                                                                        onClick={() => catItem.id && handleSaveCategoryEdit(catItem.id)}
-                                                                        style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                        title="Save"
-                                                                    >
-                                                                        <Check size={16} />
-                                                                    </button>
-                                                                    <button
-                                                                        onClick={() => setEditingCategoryId(null)}
-                                                                        style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                        title="Cancel"
-                                                                    >
-                                                                        <X size={16} />
-                                                                    </button>
-                                                                </div>
-                                                                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', flexShrink: 0 }}>Parent:</span>
-                                                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                                                        <Combobox
-                                                                            value={editCategoryParentId}
-                                                                            onChange={(val) => setEditCategoryParentId(val)}
-                                                                            options={buildParentCategoryOptions(validParents)}
-                                                                            placeholder="None (Make Top-Level Root)"
-                                                                            hasCreateAction={false}
-                                                                        />
-                                                                    </div>
-                                                                </div>
-                                                                <CategoryColorPicker
-                                                                    value={editCategoryColor}
-                                                                    onChange={setEditCategoryColor}
-                                                                    size="sm"
-                                                                    label="Color:"
-                                                                />
-                                                            </div>
-                                                        ) : (
-                                                            <>
-                                                                <div style={{ display: 'flex', alignItems: 'center', paddingLeft: catItem.depth > 0 ? `${catItem.depth * 1.15}rem` : '0', gap: '0.45rem' }}>
-                                                                    {catItem.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.3)', fontSize: '0.75rem' }}>↳</span>}
-                                                                    <span
-                                                                        style={{
-                                                                            width: '8px',
-                                                                            height: '8px',
-                                                                            borderRadius: '50%',
-                                                                            backgroundColor: catItem.category.color || '#58A6FF',
-                                                                            display: 'inline-block',
-                                                                            flexShrink: 0
-                                                                        }}
-                                                                        title={catItem.category.color || '#58A6FF'}
-                                                                    />
-                                                                    <span style={{ fontWeight: catItem.depth === 0 ? 600 : 400 }}>{catItem.name}</span>
-                                                                    {catItem.hasChildren && (
-                                                                        <span className="settings-chip">
-                                                                            group
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                <div style={{ display: 'flex', gap: '0.25rem' }}>
-                                                                    <button
-                                                                        onClick={() => {
-                                                                            setEditingCategoryId(catItem.id || null);
-                                                                            setEditCategoryName(catItem.name);
-                                                                            setEditCategoryParentId(catItem.category.parentCategoryId || '');
-                                                                            setEditCategoryColor(catItem.category.color || '#58A6FF');
-                                                                        }}
-                                                                        style={{ color: 'var(--text-muted)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                        title="Edit"
-                                                                    >
-                                                                        <Edit2 size={13} />
-                                                                    </button>
-                                                                    <button
-                                                                        onClick={() => catItem.id && handleDeleteCategory(catItem.id)}
-                                                                        style={{ color: 'var(--danger)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                        title="Delete category"
-                                                                    >
-                                                                        <Trash2 size={13} />
-                                                                    </button>
-                                                                </div>
-                                                            </>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    ) : (
-                                        <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>No expense categories yet.</div>
-                                    )}
-                                </div>
+                                <CategoryTreeSection
+                                    title="Expenses"
+                                    type="expense"
+                                    categories={categories}
+                                    flattenedItems={flattenedExpenseCategories}
+                                    editingCategoryId={editingCategoryId}
+                                    editCategoryName={editCategoryName}
+                                    editCategoryParentId={editCategoryParentId}
+                                    editCategoryColor={editCategoryColor}
+                                    editCategoryError={editCategoryError}
+                                    quickAddCategoryParentId={quickAddCategoryParentId}
+                                    quickAddCategoryName={quickAddCategoryName}
+                                    quickAddCategoryColor={quickAddCategoryColor}
+                                    quickAddCategoryError={quickAddCategoryError}
+                                    buildParentOptions={(validParents) => buildParentCategoryOptions(validParents, '── None (Make Top-Level Root) ──')}
+                                    onStartEdit={handleStartCategoryEdit}
+                                    onCancelEdit={handleCancelCategoryEdit}
+                                    onSaveEdit={handleSaveCategoryEdit}
+                                    onDelete={handleDeleteCategory}
+                                    onEditNameChange={setEditCategoryName}
+                                    onEditParentChange={setEditCategoryParentId}
+                                    onEditColorChange={setEditCategoryColor}
+                                    onStartQuickAdd={handleStartQuickAddCategory}
+                                    onCancelQuickAdd={handleCancelQuickAddCategory}
+                                    onSaveQuickAdd={handleQuickAddCategory}
+                                    onQuickAddNameChange={setQuickAddCategoryName}
+                                    onQuickAddColorChange={setQuickAddCategoryColor}
+                                />
 
                                 {/* Income Section */}
-                                <div>
-                                    <div className="settings-section-header">
-                                        <span className="settings-section-title">Income ({flattenedIncomeCategories.length})</span>
-                                    </div>
-                                    {flattenedIncomeCategories.length > 0 ? (
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                                            {flattenedIncomeCategories.map(catItem => {
-                                                const isEditing = editingCategoryId === catItem.id;
-                                                const validParents = flattenedIncomeCategories.filter(p => !wouldCreateCycle(categories, catItem.id, p.id));
-
-                                                return (
-                                                    <div
-                                                        key={catItem.id}
-                                                        style={{
-                                                            display: 'flex',
-                                                            alignItems: 'center',
-                                                            justifyContent: 'space-between',
-                                                            padding: '0.45rem 0.65rem',
-                                                            background: 'rgba(255,255,255,0.025)',
-                                                            borderRadius: '0.45rem',
-                                                            fontSize: '0.88rem'
-                                                        }}
-                                                    >
-                                                        {isEditing ? (
-                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', width: '100%' }}>
-                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                                                    <input
-                                                                        type="text"
-                                                                        value={editCategoryName}
-                                                                        onChange={(e) => setEditCategoryName(e.target.value)}
-                                                                        autoFocus
-                                                                        style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.85rem' }}
-                                                                    />
-                                                                    <button
-                                                                        onClick={() => catItem.id && handleSaveCategoryEdit(catItem.id)}
-                                                                        style={{ color: 'var(--success)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                        title="Save"
-                                                                    >
-                                                                        <Check size={16} />
-                                                                    </button>
-                                                                    <button
-                                                                        onClick={() => setEditingCategoryId(null)}
-                                                                        style={{ color: 'var(--text-muted)', padding: '0.2rem', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                        title="Cancel"
-                                                                    >
-                                                                        <X size={16} />
-                                                                    </button>
-                                                                </div>
-                                                                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', flexShrink: 0 }}>Parent:</span>
-                                                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                                                        <Combobox
-                                                                            value={editCategoryParentId}
-                                                                            onChange={(val) => setEditCategoryParentId(val)}
-                                                                            options={buildParentCategoryOptions(validParents)}
-                                                                            placeholder="None (Make Top-Level Root)"
-                                                                            hasCreateAction={false}
-                                                                        />
-                                                                    </div>
-                                                                </div>
-                                                                <CategoryColorPicker
-                                                                    value={editCategoryColor}
-                                                                    onChange={setEditCategoryColor}
-                                                                    size="sm"
-                                                                    label="Color:"
-                                                                />
-                                                            </div>
-                                                        ) : (
-                                                            <>
-                                                                <div style={{ display: 'flex', alignItems: 'center', paddingLeft: catItem.depth > 0 ? `${catItem.depth * 1.15}rem` : '0', gap: '0.45rem' }}>
-                                                                    {catItem.depth > 0 && <span style={{ color: 'rgba(255,255,255,0.3)', fontSize: '0.75rem' }}>↳</span>}
-                                                                    <span
-                                                                        style={{
-                                                                            width: '8px',
-                                                                            height: '8px',
-                                                                            borderRadius: '50%',
-                                                                            backgroundColor: catItem.category.color || '#3FB950',
-                                                                            display: 'inline-block',
-                                                                            flexShrink: 0
-                                                                        }}
-                                                                        title={catItem.category.color || '#3FB950'}
-                                                                    />
-                                                                    <span style={{ fontWeight: catItem.depth === 0 ? 600 : 400 }}>{catItem.name}</span>
-                                                                    {catItem.hasChildren && (
-                                                                        <span className="settings-chip">
-                                                                            group
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                <div style={{ display: 'flex', gap: '0.25rem' }}>
-                                                                    <button
-                                                                        onClick={() => {
-                                                                            setEditingCategoryId(catItem.id || null);
-                                                                            setEditCategoryName(catItem.name);
-                                                                            setEditCategoryParentId(catItem.category.parentCategoryId || '');
-                                                                            setEditCategoryColor(catItem.category.color || '#3FB950');
-                                                                        }}
-                                                                        style={{ color: 'var(--text-muted)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                        title="Edit"
-                                                                    >
-                                                                        <Edit2 size={13} />
-                                                                    </button>
-                                                                    <button
-                                                                        onClick={() => catItem.id && handleDeleteCategory(catItem.id)}
-                                                                        style={{ color: 'var(--danger)', padding: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
-                                                                        title="Delete category"
-                                                                    >
-                                                                        <Trash2 size={13} />
-                                                                    </button>
-                                                                </div>
-                                                            </>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    ) : (
-                                        <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>No income categories yet.</div>
-                                    )}
-                                </div>
+                                <CategoryTreeSection
+                                    title="Income"
+                                    type="income"
+                                    categories={categories}
+                                    flattenedItems={flattenedIncomeCategories}
+                                    editingCategoryId={editingCategoryId}
+                                    editCategoryName={editCategoryName}
+                                    editCategoryParentId={editCategoryParentId}
+                                    editCategoryColor={editCategoryColor}
+                                    editCategoryError={editCategoryError}
+                                    quickAddCategoryParentId={quickAddCategoryParentId}
+                                    quickAddCategoryName={quickAddCategoryName}
+                                    quickAddCategoryColor={quickAddCategoryColor}
+                                    quickAddCategoryError={quickAddCategoryError}
+                                    buildParentOptions={(validParents) => buildParentCategoryOptions(validParents, '── None (Make Top-Level Root) ──')}
+                                    onStartEdit={handleStartCategoryEdit}
+                                    onCancelEdit={handleCancelCategoryEdit}
+                                    onSaveEdit={handleSaveCategoryEdit}
+                                    onDelete={handleDeleteCategory}
+                                    onEditNameChange={setEditCategoryName}
+                                    onEditParentChange={setEditCategoryParentId}
+                                    onEditColorChange={setEditCategoryColor}
+                                    onStartQuickAdd={handleStartQuickAddCategory}
+                                    onCancelQuickAdd={handleCancelQuickAddCategory}
+                                    onSaveQuickAdd={handleQuickAddCategory}
+                                    onQuickAddNameChange={setQuickAddCategoryName}
+                                    onQuickAddColorChange={setQuickAddCategoryColor}
+                                />
                             </div>
                         </div>
 

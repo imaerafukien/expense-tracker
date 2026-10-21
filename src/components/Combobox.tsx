@@ -28,10 +28,29 @@ export interface ComboboxProps {
 
     // Creation functionality:
     hasCreateAction?: boolean;
+    allowCustomValueOnBlur?: boolean;
     onCreate?: (newLabel: string) => Promise<string | void> | string | void;
     createPromptPrefix?: string;
     emptyMessage?: string;
     ariaLabel?: string;
+}
+
+function formatCustomWord(word: string): string {
+    if (!word) return word;
+    // If word is all-caps (e.g. "BDO", "IBKR", "HSBC") or has internal uppercase (e.g. "PayPal", "GoTrade"), preserve it
+    if (word === word.toUpperCase() || /[A-Z]/.test(word.slice(1))) {
+        return word;
+    }
+    // Only capitalize the first character if it was lowercase
+    return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+function formatCustomLabel(text: string): string {
+    return text
+        .trim()
+        .split(/\s+/)
+        .map(formatCustomWord)
+        .join(' ');
 }
 
 /**
@@ -60,6 +79,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
     autoFocus = false,
     isClearable = false,
     hasCreateAction = false,
+    allowCustomValueOnBlur = false,
     onCreate,
     createPromptPrefix = 'Create',
     emptyMessage = 'No options found.',
@@ -179,22 +199,73 @@ export const Combobox: React.FC<ComboboxProps> = ({
         document.getElementById(getItemDomId(index))?.scrollIntoView({ block: 'nearest' });
     }, [getItemDomId]);
 
+    const handleSelectOption = useCallback((opt: ComboboxOption) => {
+        if (opt.isDisabled || opt.isHeader) return;
+        onChange(opt.id, opt);
+        setInputValue(opt.label);
+        setIsOpen(false);
+        setHighlightedIndex(-1);
+    }, [onChange]);
+
+    const commitCustomValue = useCallback(async (customText?: string) => {
+        const textToCommit = (customText ?? inputValue).trim();
+        if (!textToCommit) {
+            setInputValue(selectedOption ? selectedOption.label : value || '');
+            setIsOpen(false);
+            setHighlightedIndex(-1);
+            return;
+        }
+
+        // Auto-alias if case-insensitive exact match exists
+        if (exactMatch) {
+            handleSelectOption(exactMatch);
+            return;
+        }
+
+        const formattedName = formatCustomLabel(textToCommit);
+        if (onCreate) {
+            setIsCreating(true);
+            try {
+                const resultId = await onCreate(formattedName);
+                const finalId = typeof resultId === 'string' && resultId ? resultId : formattedName;
+                onChange(finalId, { id: finalId, label: formattedName });
+                setInputValue(formattedName);
+                setIsOpen(false);
+                setHighlightedIndex(-1);
+            } catch (err) {
+                console.error('Combobox failed to create entry:', err);
+                setCreateError(`Couldn't create "${formattedName}". Please try again.`);
+            } finally {
+                setIsCreating(false);
+            }
+        } else {
+            onChange(formattedName, { id: formattedName, label: formattedName });
+            setInputValue(formattedName);
+            setIsOpen(false);
+            setHighlightedIndex(-1);
+        }
+    }, [inputValue, exactMatch, onCreate, onChange, selectedOption, value, handleSelectOption]);
+
     // Handle clicks outside the combobox to safely close and revert unselected text
     useEffect(() => {
         if (!isOpen) return;
 
         const handleClickOutside = (event: MouseEvent) => {
             if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-                setIsOpen(false);
-                setCreateError(null);
-                // Revert input text back to currently selected item
-                setInputValue(selectedOption ? selectedOption.label : value || '');
+                if (allowCustomValueOnBlur && inputValue.trim()) {
+                    void commitCustomValue();
+                } else {
+                    setIsOpen(false);
+                    setCreateError(null);
+                    // Revert input text back to currently selected item
+                    setInputValue(selectedOption ? selectedOption.label : value || '');
+                }
             }
         };
 
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, [isOpen, selectedOption, value]);
+    }, [isOpen, selectedOption, value, allowCustomValueOnBlur, inputValue, commitCustomValue]);
 
     // Clear create error whenever dropdown closes
     useEffect(() => {
@@ -219,52 +290,10 @@ export const Combobox: React.FC<ComboboxProps> = ({
         setCreateError(null);
     };
 
-    const handleSelectOption = (opt: ComboboxOption) => {
-        if (opt.isDisabled || opt.isHeader) return;
-        onChange(opt.id, opt);
-        setInputValue(opt.label);
-        setIsOpen(false);
-        setHighlightedIndex(-1);
-    };
-
     const handleCreateNew = async () => {
         setCreateError(null);
-        const trimmed = inputValue.trim();
-        if (!trimmed || isCreating) return;
-
-        // Auto-alias if case-insensitive exact match exists
-        if (exactMatch) {
-            handleSelectOption(exactMatch);
-            return;
-        }
-
-        // Clean title-casing (e.g. "car insurance" -> "Car Insurance")
-        const formattedName = trimmed
-            .split(/\s+/)
-            .map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-            .join(' ');
-
-        if (onCreate) {
-            setIsCreating(true);
-            try {
-                const resultId = await onCreate(formattedName);
-                const finalId = typeof resultId === 'string' && resultId ? resultId : formattedName;
-                onChange(finalId, { id: finalId, label: formattedName });
-                setInputValue(formattedName);
-                setIsOpen(false);
-                setHighlightedIndex(-1);
-            } catch (err) {
-                console.error('Combobox failed to create entry:', err);
-                setCreateError(`Couldn't create "${formattedName}". Please try again.`);
-            } finally {
-                setIsCreating(false);
-            }
-        } else {
-            onChange(formattedName, { id: formattedName, label: formattedName });
-            setInputValue(formattedName);
-            setIsOpen(false);
-            setHighlightedIndex(-1);
-        }
+        if (!inputValue.trim() || isCreating) return;
+        await commitCustomValue();
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -327,8 +356,13 @@ export const Combobox: React.FC<ComboboxProps> = ({
             setCreateError(null);
             setInputValue(selectedOption ? selectedOption.label : value || '');
         } else if (e.key === 'Tab') {
-            setIsOpen(false);
-            setCreateError(null);
+            if (allowCustomValueOnBlur && inputValue.trim()) {
+                void commitCustomValue();
+            } else {
+                setIsOpen(false);
+                setCreateError(null);
+                setInputValue(selectedOption ? selectedOption.label : value || '');
+            }
         }
     };
 
@@ -437,6 +471,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
                     id={listboxId}
                     className="combobox-dropdown"
                     role="listbox"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={(e) => e.stopPropagation()}
                 >
                     {/* Inline Create Option */}

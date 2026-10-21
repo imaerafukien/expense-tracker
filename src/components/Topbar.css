@@ -78,6 +78,31 @@
     background: var(--canvas-subtle, #161b22);
     border: 1px solid var(--border-default, #30363d);
     border-radius: 6px;
+    cursor: pointer;
+    font: inherit;
+    text-align: left;
+    transition: all 0.15s ease;
+    outline: none;
+}
+
+.user-profile:hover {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.2);
+}
+
+.user-profile:focus-visible {
+    outline: 2px solid var(--accent-fg, #58a6ff);
+    outline-offset: 2px;
+    border-color: var(--accent-fg, #58a6ff);
+}
+
+.user-profile.active {
+    background: rgba(88, 166, 255, 0.12);
+    border-color: var(--accent-fg, #58a6ff);
+}
+
+.user-profile.active .user-name {
+    color: var(--accent-fg, #58a6ff);
 }
 
 .avatar {

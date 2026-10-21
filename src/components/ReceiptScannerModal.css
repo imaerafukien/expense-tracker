@@ -224,6 +224,7 @@
     overflow: hidden;
     backdrop-filter: blur(12px);
     animation: fadeInPop 0.15s ease-out;
+    z-index: 1000;
 }
 
 @keyframes fadeInPop {
@@ -394,7 +395,7 @@
     background: rgba(255, 255, 255, 0.02);
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 0.75rem;
-    overflow: hidden;
+    overflow: visible;
 }
 
 .receipt-items-header {
@@ -403,12 +404,15 @@
     align-items: center;
     padding: 0.75rem 1rem;
     background: rgba(255, 255, 255, 0.04);
+    border-top-left-radius: 0.75rem;
+    border-top-right-radius: 0.75rem;
     font-size: 0.85rem;
     font-weight: 500;
     color: var(--text-secondary);
 }
 
 .receipt-item-row {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -422,9 +426,24 @@
     background: rgba(255, 255, 255, 0.03);
 }
 
+.receipt-item-row:focus-within,
+.receipt-item-row:has(.category-picker-popover) {
+    z-index: 50;
+}
+
+.receipt-items-container > div:has(.category-picker-popover) {
+    position: relative;
+    z-index: 50;
+}
+
 .receipt-item-row.deselected {
     opacity: 0.45;
     text-decoration: line-through;
+}
+
+.receipt-item-row.deselected:focus-within,
+.receipt-item-row.deselected:has(.category-picker-popover) {
+    opacity: 1;
 }
 
 .receipt-item-left {

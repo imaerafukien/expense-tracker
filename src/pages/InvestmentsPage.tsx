@@ -29,7 +29,24 @@ import type { InvestmentCategory, InvestmentHolding } from '../types/accounting'
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
 import { PRIMER_CATEGORY_SWATCHES } from '../utils/categoryColors';
+import { Combobox, type ComboboxOption } from '../components/Combobox';
 import './InvestmentsPage.css';
+
+const DEFAULT_INSTITUTIONS = [
+    'Pag-IBIG Fund',
+    'COL Financial',
+    'One Metro Sec',
+    'Investa',
+    'Coins.ph',
+    'Binance',
+    'Maya',
+    'GCash / GInvest',
+    'BPI Trade',
+    'FirstMetroSec',
+    'DragonFi',
+    'GoTrade',
+    'Interactive Brokers'
+];
 
 const COLOR_PRESETS = PRIMER_CATEGORY_SWATCHES.map(s => s.value);
 
@@ -54,6 +71,7 @@ export default function InvestmentsPage() {
     const [activeHoldingForVal, setActiveHoldingForVal] = useState<InvestmentHolding | null>(null);
 
     const [isCatModalOpen, setIsCatModalOpen] = useState(false);
+    const [returnToHoldingModal, setReturnToHoldingModal] = useState(false);
 
     // Form States - Holding
     const [holdingName, setHoldingName] = useState('');
@@ -78,6 +96,41 @@ export default function InvestmentsPage() {
     // Form States - Category Management
     const [newCatName, setNewCatName] = useState('');
     const [newCatColor, setNewCatColor] = useState(COLOR_PRESETS[0]);
+
+    // Institution Combobox Options
+    const institutionOptions: ComboboxOption[] = useMemo(() => {
+        const seen = new Set<string>();
+        const options: ComboboxOption[] = [];
+
+        for (const name of DEFAULT_INSTITUTIONS) {
+            const lower = name.toLowerCase().trim();
+            if (lower && !seen.has(lower)) {
+                seen.add(lower);
+                options.push({ id: name, label: name });
+            }
+        }
+
+        for (const h of holdings) {
+            if (h.institution) {
+                const trimmed = h.institution.trim();
+                const lower = trimmed.toLowerCase();
+                if (lower && !seen.has(lower)) {
+                    seen.add(lower);
+                    options.push({ id: trimmed, label: trimmed });
+                }
+            }
+        }
+
+        return options;
+    }, [holdings]);
+
+    const handleCloseCatModal = useCallback(() => {
+        setIsCatModalOpen(false);
+        if (returnToHoldingModal) {
+            setIsHoldingModalOpen(true);
+            setReturnToHoldingModal(false);
+        }
+    }, [returnToHoldingModal]);
 
     // Load Data
     const loadAllData = useCallback(async () => {
@@ -273,7 +326,7 @@ export default function InvestmentsPage() {
         if (!user || !newCatName.trim()) return;
 
         try {
-            await addInvestmentCategory({
+            const newCatId = await addInvestmentCategory({
                 userId: user.uid,
                 name: newCatName.trim(),
                 color: newCatColor,
@@ -282,6 +335,13 @@ export default function InvestmentsPage() {
             setNewCatName('');
             const updated = await getInvestmentCategories(user.uid);
             setCategories(updated);
+            setHoldingCategoryId(newCatId);
+
+            if (returnToHoldingModal) {
+                setIsCatModalOpen(false);
+                setIsHoldingModalOpen(true);
+                setReturnToHoldingModal(false);
+            }
         } catch (err) {
             console.error('Error adding category:', err);
         }
@@ -294,6 +354,9 @@ export default function InvestmentsPage() {
             await deleteInvestmentCategory(user.uid, catId);
             const updated = await getInvestmentCategories(user.uid);
             setCategories(updated);
+            if (holdingCategoryId === catId) {
+                setHoldingCategoryId(updated[0]?.id || '');
+            }
         } catch (err) {
             console.error('Error deleting category:', err);
         }
@@ -314,7 +377,10 @@ export default function InvestmentsPage() {
                         <div className="investments-actions">
                             <button
                                 className="btn-secondary"
-                                onClick={() => setIsCatModalOpen(true)}
+                                onClick={() => {
+                                    setReturnToHoldingModal(false);
+                                    setIsCatModalOpen(true);
+                                }}
                                 title="Manage custom asset categories"
                             >
                                 <Tag size={16} />
@@ -547,6 +613,7 @@ export default function InvestmentsPage() {
                                         type="button"
                                         style={{ background: 'none', border: 'none', color: '#818CF8', cursor: 'pointer', fontSize: '0.75rem' }}
                                         onClick={() => {
+                                            setReturnToHoldingModal(true);
                                             setIsHoldingModalOpen(false);
                                             setIsCatModalOpen(true);
                                         }}
@@ -559,35 +626,41 @@ export default function InvestmentsPage() {
                                     onChange={e => setHoldingCategoryId(e.target.value)}
                                     required
                                 >
-                                    {categories.map(c => (
-                                        <option key={c.id} value={c.id}>
-                                            {c.name}
+                                    {categories.length === 0 ? (
+                                        <option value="" disabled>
+                                            No categories yet — click "+ New Category" above
                                         </option>
-                                    ))}
+                                    ) : (
+                                        <>
+                                            {!holdingCategoryId && (
+                                                <option value="" disabled>
+                                                    Select category...
+                                                </option>
+                                            )}
+                                            {categories.map(c => (
+                                                <option key={c.id} value={c.id}>
+                                                    {c.name}
+                                                </option>
+                                            ))}
+                                        </>
+                                    )}
                                 </select>
                             </div>
 
                             <div className="inv-form-row">
                                 <div className="form-group-inv">
                                     <label>Institution / Broker</label>
-                                    <input
-                                        type="text"
+                                    <Combobox
                                         value={holdingInstitution}
-                                        onChange={e => setHoldingInstitution(e.target.value)}
-                                        placeholder="e.g. Pag-IBIG, COL, Coins.ph"
-                                        list="institutions-list"
-                                        required
+                                        onChange={(val) => setHoldingInstitution(val)}
+                                        options={institutionOptions}
+                                        placeholder="Select or type institution (e.g. Pag-IBIG, COL)..."
+                                        hasCreateAction={true}
+                                        allowCustomValueOnBlur={true}
+                                        createPromptPrefix="Use broker"
+                                        onCreate={(newBroker) => setHoldingInstitution(newBroker)}
+                                        isClearable={true}
                                     />
-                                    <datalist id="institutions-list">
-                                        <option value="Pag-IBIG Fund" />
-                                        <option value="COL Financial" />
-                                        <option value="One Metro Sec" />
-                                        <option value="Investa" />
-                                        <option value="Coins.ph" />
-                                        <option value="Binance" />
-                                        <option value="Maya" />
-                                        <option value="GCash / GInvest" />
-                                    </datalist>
                                 </div>
                                 <div className="form-group-inv">
                                     <label>Ticker / Symbol (Optional)</label>
@@ -817,11 +890,24 @@ export default function InvestmentsPage() {
 
             {/* MODAL 4: MANAGE CATEGORIES (FULL DYNAMIC CRUD) */}
             {isCatModalOpen && (
-                <div className="inv-modal-overlay" onClick={() => setIsCatModalOpen(false)}>
+                <div className="inv-modal-overlay" onClick={handleCloseCatModal}>
                     <div className="inv-modal-content" onClick={e => e.stopPropagation()}>
                         <div className="inv-modal-header">
-                            <h2>Manage Investment Categories</h2>
-                            <button className="inv-modal-close" onClick={() => setIsCatModalOpen(false)}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                                {returnToHoldingModal && (
+                                    <button
+                                        type="button"
+                                        className="btn-secondary"
+                                        onClick={handleCloseCatModal}
+                                        title="Back to Holding form"
+                                        style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.25rem 0.6rem', fontSize: '0.78rem' }}
+                                    >
+                                        ← Back to Holding
+                                    </button>
+                                )}
+                                <h2>Manage Investment Categories</h2>
+                            </div>
+                            <button className="inv-modal-close" onClick={handleCloseCatModal}>
                                 <X size={20} />
                             </button>
                         </div>

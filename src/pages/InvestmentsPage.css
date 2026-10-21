@@ -459,6 +459,11 @@
     transition: border-color 0.15s;
 }
 
+.form-group-inv select option {
+    background-color: #161b22;
+    color: #f0f6fc;
+}
+
 .form-group-inv input:focus,
 .form-group-inv select:focus,
 .form-group-inv textarea:focus {
