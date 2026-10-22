@@ -180,7 +180,10 @@ export function validateTransactionForm(data: TransactionFormData): ValidationRe
         const toAccountCheck = validateRequiredText(data.toAccount, 'Destination account');
         if (!toAccountCheck.isValid) {
             errors.toAccount = toAccountCheck.error!;
-        } else if (data.account && data.toAccount && data.account.trim() === data.toAccount.trim()) {
+        } else if (
+            (data.accountId && data.toAccountId && data.accountId.trim() === data.toAccountId.trim()) ||
+            (data.account && data.toAccount && data.account.trim().toLowerCase() === data.toAccount.trim().toLowerCase())
+        ) {
             errors.toAccount = 'Source and destination accounts must be different.';
         }
     }

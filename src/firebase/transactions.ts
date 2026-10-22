@@ -47,58 +47,129 @@ export interface Transaction {
     createdAt?: Date;
 }
 
-export const addTransaction = async (transaction: Transaction): Promise<string> => {
+/**
+ * Atomically adds multiple transactions in a single Firestore transaction.
+ * Deduplicates account reads and aggregates balance deltas per account to avoid
+ * document contention when batch-adding multiple rows referencing the same wallet/account.
+ */
+export const addTransactionsBatch = async (transactions: Transaction[]): Promise<string[]> => {
+    if (!transactions || transactions.length === 0) {
+        return [];
+    }
+
+    if (transactions.length > 200) {
+        throw new Error(`Batch size of ${transactions.length} exceeds the maximum allowed limit of 200 transactions.`);
+    }
+
+    for (const tx of transactions) {
+        if (!tx.userId || typeof tx.userId !== 'string' || !tx.userId.trim()) {
+            throw new Error('Cannot add transaction: userId is required for every transaction in the batch.');
+        }
+    }
+
     try {
         return await runTransaction(db, async (txn) => {
-            let sourceAccountType: Account['type'] | undefined;
-            let destAccountType: Account['type'] | undefined;
+            // Phase 1: All Reads First
+            // Firestore transactions strictly require all reads (txn.get) to precede all writes (txn.set / txn.update).
+            // We collect all unique accounts touched across all transactions to deduplicate reads.
+            const uniqueAccountRefs = new Map<string, DocumentReference>();
 
-            // 1. All Reads First
-            let sourceAccRef: DocumentReference | undefined;
-            if (transaction.accountId && transaction.userId) {
-                sourceAccRef = doc(db, 'users', transaction.userId, 'accounts', transaction.accountId);
-                const snap = await txn.get(sourceAccRef);
-                if (snap.exists()) {
-                    sourceAccountType = snap.data().type as Account['type'];
+            for (const tx of transactions) {
+                if (tx.userId && tx.accountId) {
+                    const key = `${tx.userId}:::${tx.accountId}`;
+                    if (!uniqueAccountRefs.has(key)) {
+                        uniqueAccountRefs.set(key, doc(db, 'users', tx.userId, 'accounts', tx.accountId));
+                    }
+                }
+                if (tx.type === 'transfer' && tx.userId && tx.toAccountId) {
+                    const destKey = `${tx.userId}:::${tx.toAccountId}`;
+                    if (!uniqueAccountRefs.has(destKey)) {
+                        uniqueAccountRefs.set(destKey, doc(db, 'users', tx.userId, 'accounts', tx.toAccountId));
+                    }
                 }
             }
 
-            let destAccRef: DocumentReference | undefined;
-            if (transaction.type === 'transfer' && transaction.toAccountId && transaction.userId) {
-                destAccRef = doc(db, 'users', transaction.userId, 'accounts', transaction.toAccountId);
-                const destSnap = await txn.get(destAccRef);
-                if (destSnap.exists()) {
-                    destAccountType = destSnap.data().type as Account['type'];
-                }
+            // Read all account snapshots inside the transaction
+            const accountSnapshots = new Map<string, { exists: boolean; type?: Account['type']; ref: DocumentReference }>();
+            for (const [key, accRef] of uniqueAccountRefs.entries()) {
+                const snap = await txn.get(accRef);
+                accountSnapshots.set(key, {
+                    exists: snap.exists(),
+                    type: snap.exists() ? (snap.data()?.type as Account['type'] | undefined) : undefined,
+                    ref: accRef
+                });
             }
 
-            // 2. All Writes
-            const newDocRef = doc(collection(db, 'users', transaction.userId, 'transactions'));
-            const rawPayload: Record<string, unknown> = {
-                ...transaction,
-                date: Timestamp.fromDate(transaction.date),
-                createdAt: Timestamp.now()
+            // Phase 2: All Writes & Balance Delta Aggregation
+            const createdIds: string[] = [];
+            const accountDeltas = new Map<string, { ref: DocumentReference; delta: number }>();
+
+            const accumulateDelta = (key: string, ref: DocumentReference, delta: number) => {
+                const existing = accountDeltas.get(key);
+                if (existing) {
+                    existing.delta += delta;
+                } else {
+                    accountDeltas.set(key, { ref, delta });
+                }
             };
-            const payload = cleanFirestoreData(rawPayload);
-            txn.set(newDocRef, payload);
 
-            if (sourceAccRef && typeof transaction.amount === 'number') {
-                const delta = calculateAccountBalanceDelta(sourceAccountType, transaction.type, transaction.amount, false);
-                txn.update(sourceAccRef, { balance: increment(delta) });
+            for (const tx of transactions) {
+                const newDocRef = doc(collection(db, 'users', tx.userId, 'transactions'));
+                const rawPayload: Record<string, unknown> = {
+                    ...tx,
+                    date: Timestamp.fromDate(tx.date),
+                    createdAt: Timestamp.now()
+                };
+                delete rawPayload.id;
+                const payload = cleanFirestoreData(rawPayload);
+                txn.set(newDocRef, payload);
+                createdIds.push(newDocRef.id);
+
+                if (tx.userId && tx.accountId && typeof tx.amount === 'number') {
+                    const key = `${tx.userId}:::${tx.accountId}`;
+                    const accountInfo = accountSnapshots.get(key);
+                    if (accountInfo && accountInfo.exists) {
+                        const delta = calculateAccountBalanceDelta(accountInfo.type, tx.type, tx.amount, false);
+                        accumulateDelta(key, accountInfo.ref, delta);
+                    }
+                }
+
+                if (tx.type === 'transfer' && tx.userId && tx.toAccountId && typeof tx.amount === 'number') {
+                    const destKey = `${tx.userId}:::${tx.toAccountId}`;
+                    const destAccountInfo = accountSnapshots.get(destKey);
+                    if (destAccountInfo && destAccountInfo.exists) {
+                        const destDelta = calculateAccountBalanceDelta(destAccountInfo.type, tx.type, tx.amount, true);
+                        accumulateDelta(destKey, destAccountInfo.ref, destDelta);
+                    }
+                }
             }
 
-            if (destAccRef && typeof transaction.amount === 'number') {
-                const destDelta = calculateAccountBalanceDelta(destAccountType, transaction.type, transaction.amount, true);
-                txn.update(destAccRef, { balance: increment(destDelta) });
+            // Apply accumulated balance updates per account
+            for (const { ref, delta } of accountDeltas.values()) {
+                const roundedDelta = Math.round(delta * 100) / 100;
+                if (roundedDelta !== 0) {
+                    txn.update(ref, { balance: increment(roundedDelta) });
+                }
             }
 
-            return newDocRef.id;
+            return createdIds;
         });
+    } catch (error) {
+        console.error("Error adding transactions batch: ", error);
+        throw error;
+    }
+};
+
+export const addTransaction = async (transaction: Transaction): Promise<string> => {
+    try {
+        const [createdId] = await addTransactionsBatch([transaction]);
+        return createdId;
     } catch (error) {
         console.error("Error adding transaction: ", error);
         throw error;
     }
 };
+
 
 export async function updateTransaction(
     userIdOrTxId: string,

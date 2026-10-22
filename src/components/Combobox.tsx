@@ -351,10 +351,12 @@ export const Combobox: React.FC<ComboboxProps> = ({
                 }
             }
         } else if (e.key === 'Escape') {
-            e.preventDefault();
-            setIsOpen(false);
-            setCreateError(null);
-            setInputValue(selectedOption ? selectedOption.label : value || '');
+            if (isOpen) {
+                e.preventDefault();
+                setIsOpen(false);
+                setCreateError(null);
+                setInputValue(selectedOption ? selectedOption.label : value || '');
+            }
         } else if (e.key === 'Tab') {
             if (allowCustomValueOnBlur && inputValue.trim()) {
                 void commitCustomValue();
