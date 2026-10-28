@@ -1,5 +1,5 @@
 import React from 'react';
-import { CornerDownRight, Edit2, Trash2, Check, X } from 'lucide-react';
+import { CornerDownRight, Edit2, Trash2, Check, X, Star } from 'lucide-react';
 import type { Account } from '../../firebase/accounts';
 import { Combobox, type ComboboxOption } from '../Combobox';
 import { formatCurrency } from '../../utils/formatters';
@@ -19,6 +19,7 @@ export interface AccountRowItemProps {
     onCancelEdit: () => void;
     onSaveEdit: (accountId: string) => void;
     onDelete: (accountId: string) => void;
+    onSetDefault?: (accountId: string) => void;
     onNameChange: (val: string) => void;
     onParentChange: (val: string) => void;
     onBalanceChange: (val: string) => void;
@@ -40,6 +41,7 @@ export const AccountRowItem: React.FC<AccountRowItemProps> = ({
     onCancelEdit,
     onSaveEdit,
     onDelete,
+    onSetDefault,
     onNameChange,
     onParentChange,
     onBalanceChange,
@@ -146,13 +148,43 @@ export const AccountRowItem: React.FC<AccountRowItemProps> = ({
             ) : (
                 <>
                     <div>
-                        <span style={{ fontWeight: 500 }}>{account.name}</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                            <span style={{ fontWeight: 500 }}>{account.name}</span>
+                            {account.isDefault && (
+                                <span
+                                    style={{
+                                        fontSize: '0.65rem',
+                                        fontWeight: 700,
+                                        padding: '1px 6px',
+                                        borderRadius: '999px',
+                                        background: 'rgba(245, 158, 11, 0.16)',
+                                        border: '1px solid rgba(245, 158, 11, 0.45)',
+                                        color: '#fbbf24',
+                                        letterSpacing: '0.04em'
+                                    }}
+                                >
+                                    DEFAULT
+                                </span>
+                            )}
+                        </div>
                         <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                             {account.type.toUpperCase()} • {formatCurrency(account.balance || 0)}
                             {isCredit && account.creditLimit ? ` • Limit: ${formatCurrency(account.creditLimit)}` : ''}
                         </div>
                     </div>
                     <div style={{ display: 'flex', gap: '0.2rem', alignItems: 'center' }}>
+                        {onSetDefault && account.id && (
+                            <button
+                                type="button"
+                                onClick={() => account.id && onSetDefault(account.id)}
+                                className="settings-icon-btn"
+                                title={account.isDefault ? 'Default payment account' : 'Set as default payment account'}
+                                aria-label={account.isDefault ? 'Default payment account' : `Set ${account.name} as default payment account`}
+                                style={{ color: account.isDefault ? '#fbbf24' : undefined }}
+                            >
+                                <Star size={13} fill={account.isDefault ? '#fbbf24' : 'none'} />
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={() => onStartEdit(account)}
