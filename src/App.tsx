@@ -4,6 +4,7 @@ import { useAuth } from './context/AuthContext';
 import { PeriodProvider } from './context/PeriodContext';
 import { FinancialDataProvider } from './context/FinancialDataContext';
 import ErrorBoundary from './components/ErrorBoundary';
+import MobileBottomNav from './components/MobileBottomNav';
 
 const Login = lazy(() => import('./pages/Login'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -25,7 +26,10 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
   return (
     <FinancialDataProvider>
-      <PeriodProvider>{children}</PeriodProvider>
+      <PeriodProvider>
+        {children}
+        <MobileBottomNav />
+      </PeriodProvider>
     </FinancialDataProvider>
   );
 }

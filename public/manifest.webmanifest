@@ -1,0 +1,18 @@
+{
+  "name": "Expense Tracker & Financial Copilot",
+  "short_name": "Expenses",
+  "description": "Personal expense tracker and voice-enabled AI financial assistant",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "/vite.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

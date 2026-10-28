@@ -17,6 +17,8 @@ export default function Topbar() {
     const location = useLocation();
     const [isAiOpen, setIsAiOpen] = useState(false);
     const [initialAiPrompt, setInitialAiPrompt] = useState<string | undefined>(undefined);
+    const [autoRecordVoice, setAutoRecordVoice] = useState(false);
+    const [autoSubmitVoice, setAutoSubmitVoice] = useState(false);
     const [isSeeding, setIsSeeding] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
@@ -26,7 +28,13 @@ export default function Topbar() {
     // Global listener so any component (e.g. FormulaBar) can open the copilot with a prompt
     useEffect(() => {
         const handleOpenCopilot = (e: Event) => {
-            const customEvent = e as CustomEvent<{ prompt?: string }>;
+            const customEvent = e as CustomEvent<{ prompt?: string; autoRecordVoice?: boolean; autoSubmitVoice?: boolean }>;
+            if (customEvent.detail?.autoRecordVoice) {
+                setAutoRecordVoice(true);
+            }
+            if (customEvent.detail?.autoSubmitVoice !== undefined) {
+                setAutoSubmitVoice(Boolean(customEvent.detail.autoSubmitVoice));
+            }
             if (customEvent.detail?.prompt) {
                 setInitialAiPrompt(customEvent.detail.prompt);
             }
@@ -187,6 +195,9 @@ export default function Topbar() {
                 }}
                 initialPrompt={initialAiPrompt}
                 onPromptConsumed={() => setInitialAiPrompt(undefined)}
+                autoRecordVoice={autoRecordVoice}
+                onAutoRecordConsumed={() => setAutoRecordVoice(false)}
+                autoSubmitVoice={autoSubmitVoice}
             />
         </>
     );

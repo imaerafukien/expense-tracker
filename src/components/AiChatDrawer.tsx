@@ -47,6 +47,9 @@ interface AiChatDrawerProps {
     onClose: () => void;
     initialPrompt?: string;
     onPromptConsumed?: () => void;
+    autoRecordVoice?: boolean;
+    onAutoRecordConsumed?: () => void;
+    autoSubmitVoice?: boolean;
 }
 
 const INITIAL_MESSAGE: Message = {
@@ -98,7 +101,15 @@ function getAccountDisplayName(account: Account, accounts: Account[]): string {
     return account.name;
 }
 
-export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptConsumed }: AiChatDrawerProps) {
+export default function AiChatDrawer({
+    isOpen,
+    onClose,
+    initialPrompt,
+    onPromptConsumed,
+    autoRecordVoice = false,
+    onAutoRecordConsumed,
+    autoSubmitVoice = true
+}: AiChatDrawerProps) {
     const { user } = useAuth();
     const { accounts, categories } = useFinancialData();
     const storageKey = `expense_copilot_chat_${user?.uid || 'guest'}`;
@@ -390,6 +401,12 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
     }, [user]);
 
     const handleVoiceTranscribed = (text: string) => {
+        const trimmed = text.trim();
+        if (!trimmed) return;
+        if (autoSubmitVoice && !input.trim() && !pendingReceipt) {
+            sendUserMessage(trimmed);
+            return;
+        }
         if (!text.trim()) return;
         setInput(prev => (prev ? `${prev} ${text}` : text));
         setTimeout(() => {
@@ -880,6 +897,8 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                             onTranscribed={handleVoiceTranscribed}
                             hints={hints}
                             title="Dictate to Copilot (Voice input)"
+                            autoStart={autoRecordVoice}
+                            onAutoStartConsumed={onAutoRecordConsumed}
                             disabled={isLoading || isProcessingReceipt}
                         />
                         <textarea
