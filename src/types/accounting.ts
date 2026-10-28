@@ -28,6 +28,7 @@ export interface AccountEntity {
     accountNumber?: string;
     institution?: string; // e.g. BPI, CIMB, Tonik, GCash
     parentAccountId?: string;
+    isDefault?: boolean;
     createdAt?: Date;
     updatedAt?: Date;
 }

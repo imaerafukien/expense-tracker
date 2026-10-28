@@ -24,6 +24,12 @@ import {
     resetFirestoreDbForTesting as resetStagingDbForTesting
 } from '../services/staging.js';
 import { roundCentavos } from '../tools/contacts.js';
+import {
+    enrichAccountsWithHierarchy,
+    getDefaultLeafAccount,
+    resolveAccountFromList,
+    type AccountDoc
+} from '../tools/accounts.js';
 
 interface TestResult {
     name: string;
@@ -1050,6 +1056,47 @@ async function runTransactionsLifecycleTests() {
     // -------------------------------------------------------------------------
     // SCORECARD DISPLAY
     // -------------------------------------------------------------------------
+    try {
+        const rawAccounts: AccountDoc[] = [
+            { id: 'acc_bpi_group', name: 'BPI', type: 'bank', isDefault: true },
+            { id: 'acc_bpi_personal', name: 'Personal', type: 'bank', parentAccountId: 'acc_bpi_group' },
+            { id: 'acc_maya', name: 'Maya Wallet', type: 'wallet', isDefault: true },
+            { id: 'acc_gcash', name: 'GCash', type: 'wallet' }
+        ];
+        const enriched = enrichAccountsWithHierarchy(rawAccounts);
+        const parentGroup = enriched.find(a => a.id === 'acc_bpi_group');
+        const defaultLeaf = getDefaultLeafAccount(enriched);
+        const resolvedEmpty = resolveAccountFromList(enriched, '');
+        const resolvedDefault = resolveAccountFromList(enriched, 'default');
+
+        const noDefaultEnriched = enrichAccountsWithHierarchy([
+            { id: 'acc_gcash', name: 'GCash', type: 'wallet' }
+        ]);
+        const resolvedNoDefault = resolveAccountFromList(noDefaultEnriched, '');
+
+        const passed = parentGroup?.isParent === true &&
+                       parentGroup?.isDefault === undefined &&
+                       defaultLeaf?.id === 'acc_maya' &&
+                       resolvedEmpty.account?.id === 'acc_maya' &&
+                       resolvedDefault.account?.id === 'acc_maya' &&
+                       !resolvedNoDefault.account &&
+                       Boolean(resolvedNoDefault.error);
+
+        results.push({
+            name: 'Default leaf account enrichment & resolution (Issue #10)',
+            passed,
+            details: passed
+                ? 'Correctly stripped isDefault from parent groups, resolved default leaf account for empty/default queries, and rejected when no default exists'
+                : `Default resolution failed: defaultLeaf=${defaultLeaf?.id}, resolvedEmpty=${resolvedEmpty.account?.id}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'Default leaf account enrichment & resolution (Issue #10)',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    }
+
     console.table(results.map((r, idx) => ({
         '#': idx + 1,
         'Test Case': r.name,

@@ -80,7 +80,7 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
 
     const getAccountsTool = new FunctionTool({
         name: 'get_accounts',
-        description: 'Retrieve all bank accounts, digital wallets, cash on hand, and credit cards with their running balances for the user.',
+        description: 'Retrieve all bank accounts, digital wallets, cash on hand, and credit cards with their running balances, hierarchy, and default account flag (isDefault) for the user.',
         parameters: GetAccountsSchema as unknown as ToolParams,
         execute: async (_args, toolContext?: Context) => {
             const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;
@@ -100,7 +100,7 @@ export function createCopilotTools(userId: string, policyCapPhp?: number): Funct
 
     const addTransactionTool = new FunctionTool({
         name: 'add_transaction',
-        description: 'Persist a verified financial transaction to the user\'s database. Supports both existing categories and new custom categories (which will be automatically registered for the user). For unconfirmed high-value requests (>= ₱25,000), invoke with confirmed: false (or omit confirmed) so the safety policy can intercept and stage an interactive confirmation card for the user. When explicitly confirmed by the user, invoke with confirmed: true.',
+        description: 'Persist a verified financial transaction to the user\'s database. Supports both existing categories and new custom categories (which will be automatically registered for the user). For unconfirmed high-value requests (>= ₱25,000) or when proposing a transaction using an inferred category or default account, invoke with confirmed: false so the safety policy can intercept and stage an interactive confirmation card for the user. When explicitly confirmed by the user or when all fields were explicitly specified below the threshold, invoke with confirmed: true.',
         parameters: AddTransactionSchema as unknown as ToolParams,
         execute: async (args, toolContext?: Context) => {
             const effectiveUserId = (toolContext?.state?.get('userId') as string) || userId;

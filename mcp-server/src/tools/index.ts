@@ -7,6 +7,7 @@ import type { AccountDoc } from './accounts.js';
 import {
     GetAccountsSchema,
     enrichAccountsWithHierarchy,
+    getDefaultLeafAccount,
     resolveAccountFromList,
     handleGetAccounts
 } from './accounts.js';
@@ -15,6 +16,7 @@ export type { AccountDoc };
 export {
     GetAccountsSchema,
     enrichAccountsWithHierarchy,
+    getDefaultLeafAccount,
     resolveAccountFromList,
     handleGetAccounts
 };
@@ -74,7 +76,7 @@ export const AddTransactionSchema = z.object({
         })
     ).optional().describe("Optional list of itemized receipt line items."),
     confirmed: z.boolean().optional()
-        .describe("Set to true if user has explicitly confirmed this high-value transaction in the conversation.")
+        .describe("Set to false when proposing a transaction that uses an inferred category or the user's default account so it stages for confirmation. Set to true when the user has explicitly confirmed the transaction or provided all fields explicitly.")
 });
 
 // -----------------------------------------------------------------------------
@@ -230,6 +232,9 @@ export async function handleCreateCategory(userId: string, args: z.infer<typeof 
 
 
 export async function handleAddTransaction(userId: string, args: z.infer<typeof AddTransactionSchema>) {
+    if (args.confirmed === false) {
+        throw new Error('Transaction requires explicit user confirmation before execution. Ask the user to confirm.');
+    }
     if (!Number.isFinite(args.amount) || args.amount <= 0 || args.amount > 1_000_000_000) {
         throw new Error('Transaction amount must be a positive, finite number greater than 0 and under 1,000,000,000.');
     }
@@ -278,7 +283,9 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
         const enrichedAccounts = enrichAccountsWithHierarchy(rawAccounts);
 
         // --- Resolve source account ---
-        const sourceQuery = args.accountId || args.account || 'Cash on Hand';
+        const defaultLeaf = getDefaultLeafAccount(enrichedAccounts);
+        const explicitAccount = args.accountId || (args.account && args.account.trim().toLowerCase() !== 'default' ? args.account : undefined);
+        const sourceQuery = explicitAccount || defaultLeaf?.id || 'Cash on Hand';
         const sourceMatch = resolveAccountFromList(enrichedAccounts, sourceQuery);
         if (!sourceMatch.account) {
             throw new Error(sourceMatch.error || `Source account '${sourceQuery}' not found.`);

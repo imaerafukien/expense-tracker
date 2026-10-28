@@ -9,7 +9,8 @@ import {
     getDocs,
     Timestamp,
     onSnapshot,
-    deleteField
+    deleteField,
+    runTransaction
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData } from './helpers';
@@ -25,6 +26,7 @@ export interface Account {
     statementClosingDay?: number;
     paymentDueDay?: number;
     parentAccountId?: string | null;
+    isDefault?: boolean;
     createdAt?: Date;
 }
 
@@ -83,6 +85,30 @@ export const deleteAccount = async (userId: string, accountId: string) => {
         console.error("Error deleting account: ", error);
         throw error;
     }
+};
+
+export const setDefaultAccount = async (userId: string, targetAccountId: string): Promise<void> => {
+    const accountsCol = collection(db, 'users', userId, 'accounts');
+    const snapshot = await getDocs(accountsCol);
+    await runTransaction(db, async (txn) => {
+        const docs = await Promise.all(snapshot.docs.map(d => txn.get(d.ref)));
+        const existingDocs = docs.filter(d => d.exists());
+        const targetDoc = existingDocs.find(d => d.id === targetAccountId);
+        if (!targetDoc) {
+            throw new Error(`Account '${targetAccountId}' not found.`);
+        }
+        const hasChildren = existingDocs.some(d => d.data()?.parentAccountId === targetAccountId);
+        if (hasChildren) {
+            throw new Error('Only leaf accounts can be set as the default account.');
+        }
+        for (const docSnap of existingDocs) {
+            if (docSnap.id === targetAccountId) {
+                txn.update(docSnap.ref, { isDefault: true });
+            } else if (docSnap.data()?.isDefault) {
+                txn.update(docSnap.ref, { isDefault: false });
+            }
+        }
+    });
 };
 
 export const subscribeToAccounts = (

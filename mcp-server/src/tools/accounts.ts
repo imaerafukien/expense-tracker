@@ -11,6 +11,7 @@ export interface AccountDoc {
     parentAccountName?: string;
     fullName?: string;
     isParent?: boolean;
+    isDefault?: boolean;
 }
 
 export const GetAccountsSchema = z.object({});
@@ -47,9 +48,14 @@ export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountD
             ...acc,
             parentAccountName,
             fullName,
-            isParent: isParent || undefined
+            isParent: isParent || undefined,
+            isDefault: !isParent && acc.isDefault ? true : undefined
         };
     });
+}
+
+export function getDefaultLeafAccount(enrichedAccounts: AccountDoc[]): AccountDoc | undefined {
+    return enrichedAccounts.find(a => !a.isParent && a.isDefault === true);
 }
 
 /**
@@ -61,8 +67,12 @@ export function resolveAccountFromList(
     query: string
 ): { account?: AccountDoc; error?: string } {
     const q = query.trim().toLowerCase();
-    if (!q) {
-        return { error: 'No account specified.' };
+    if (!q || q === 'default') {
+        const defaultAcc = getDefaultLeafAccount(enrichedAccounts);
+        if (defaultAcc) {
+            return { account: defaultAcc };
+        }
+        return { error: 'No account specified and no default account is configured.' };
     }
 
     // 1. Direct ID match
