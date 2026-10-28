@@ -25,6 +25,11 @@ import {
 } from '../services/staging.js';
 import { roundCentavos } from '../tools/contacts.js';
 import {
+    handleAddTransaction,
+    setIndexFirestoreDbForTesting,
+    resetIndexFirestoreDbForTesting
+} from '../tools/index.js';
+import {
     enrichAccountsWithHierarchy,
     getDefaultLeafAccount,
     resolveAccountFromList,
@@ -1095,6 +1100,84 @@ async function runTransactionsLifecycleTests() {
             passed: false,
             details: `Exception: ${String(err)}`
         });
+    }
+
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setIndexFirestoreDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        await accountsCol.doc('acc_cash').set({ name: 'Cash on Hand', type: 'cash', balance: 1000 });
+        await accountsCol.doc('acc_gcash').set({ name: 'GCash', type: 'wallet', balance: 2000 });
+
+        const categoriesCol = mockDb.getCollection(`users/${userId}/categories`);
+        await categoriesCol.doc('cat_transpo').set({ name: 'Transportation', type: 'expense' });
+
+        let unconfirmedRejected = false;
+        try {
+            await handleAddTransaction(userId, {
+                type: 'expense',
+                amount: 180,
+                category: 'Transportation',
+                account: 'GCash',
+                date: '2026-10-29',
+                confirmed: false
+            });
+        } catch (err) {
+            unconfirmedRejected = String(err).includes('requires explicit user confirmation');
+        }
+
+        let noDefaultRejected = false;
+        let noDefaultError = '';
+        try {
+            await handleAddTransaction(userId, {
+                type: 'expense',
+                amount: 180,
+                category: 'Transportation',
+                date: '2026-10-29',
+                confirmed: true
+            });
+        } catch (err) {
+            noDefaultRejected = true;
+            noDefaultError = String(err);
+        }
+
+        const cashSnapBeforeDefault = await accountsCol.doc('acc_cash').get();
+        const cashUntouched = cashSnapBeforeDefault.data()?.balance === 1000;
+
+        await accountsCol.doc('acc_gcash').update({ isDefault: true });
+        const defaultAddRes = await handleAddTransaction(userId, {
+            type: 'expense',
+            amount: 180,
+            category: 'Transportation',
+            date: '2026-10-29',
+            confirmed: true
+        });
+        const gcashSnapAfter = await accountsCol.doc('acc_gcash').get();
+
+        const passed = unconfirmedRejected &&
+                       noDefaultRejected &&
+                       noDefaultError.includes('No account specified and no default account is configured') &&
+                       cashUntouched &&
+                       defaultAddRes.success === true &&
+                       defaultAddRes.account === 'GCash' &&
+                       gcashSnapAfter.data()?.balance === 1820;
+
+        results.push({
+            name: 'handleAddTransaction confirmed:false guard & default leaf account resolution (Issue #10)',
+            passed,
+            details: passed
+                ? 'Rejected confirmed:false, rejected missing account without default (leaving Cash on Hand untouched), and charged default leaf account when isDefault:true'
+                : `unconfirmedRejected=${unconfirmedRejected}, noDefaultRejected=${noDefaultRejected} (${noDefaultError}), cashUntouched=${cashUntouched}, account=${defaultAddRes?.account}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'handleAddTransaction confirmed:false guard & default leaf account resolution (Issue #10)',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetIndexFirestoreDbForTesting();
     }
 
     console.table(results.map((r, idx) => ({

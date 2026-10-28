@@ -55,6 +55,48 @@ function getSupportedAudioMimeType(): string {
  * Custom hook managing microphone capture via Web MediaRecorder API,
  * base64 audio serialization, and seamless Gemini Flash transcription.
  */
+let primedStreamPromise: Promise<MediaStream | null> | null = null;
+let primedStreamCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function primeMicrophoneStream(): void {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        return;
+    }
+    if (primedStreamCleanupTimer) {
+        clearTimeout(primedStreamCleanupTimer);
+        primedStreamCleanupTimer = null;
+    }
+    const requestPromise = navigator.mediaDevices
+        .getUserMedia({
+            audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true
+            }
+        })
+        .catch(() => null);
+    primedStreamPromise = requestPromise;
+    primedStreamCleanupTimer = setTimeout(() => {
+        if (primedStreamPromise === requestPromise) {
+            primedStreamPromise = null;
+            void requestPromise.then(stream => {
+                stream?.getTracks().forEach(track => track.stop());
+            });
+        }
+    }, 5000);
+}
+
+async function consumePrimedMicrophoneStream(): Promise<MediaStream | null> {
+    if (!primedStreamPromise) return null;
+    const pending = primedStreamPromise;
+    primedStreamPromise = null;
+    if (primedStreamCleanupTimer) {
+        clearTimeout(primedStreamCleanupTimer);
+        primedStreamCleanupTimer = null;
+    }
+    return pending;
+}
+
 export function useAudioTranscription({
     onTranscribed,
     hints
@@ -150,7 +192,8 @@ export function useAudioTranscription({
 
             try {
                 // Request user microphone access
-                const stream = await navigator.mediaDevices.getUserMedia({
+                const primed = await consumePrimedMicrophoneStream();
+                const stream = primed ?? await navigator.mediaDevices.getUserMedia({
                     audio: {
                         echoCancellation: true,
                         noiseSuppression: true,

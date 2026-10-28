@@ -178,8 +178,8 @@ export const AccountRowItem: React.FC<AccountRowItemProps> = ({
                                 type="button"
                                 onClick={() => account.id && onSetDefault(account.id)}
                                 className="settings-icon-btn"
-                                title={account.isDefault ? 'Default payment account' : 'Set as default payment account'}
-                                aria-label={account.isDefault ? 'Default payment account' : `Set ${account.name} as default payment account`}
+                                title={account.isDefault ? 'Unset default payment account' : 'Set as default payment account'}
+                                aria-label={account.isDefault ? `Unset ${account.name} as default payment account` : `Set ${account.name} as default payment account`}
                                 style={{ color: account.isDefault ? '#fbbf24' : undefined }}
                             >
                                 <Star size={13} fill={account.isDefault ? '#fbbf24' : 'none'} />

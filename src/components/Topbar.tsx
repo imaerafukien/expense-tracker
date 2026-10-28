@@ -192,12 +192,15 @@ export default function Topbar() {
                 onClose={() => {
                     setIsAiOpen(false);
                     setInitialAiPrompt(undefined);
+                    setAutoRecordVoice(false);
+                    setAutoSubmitVoice(false);
                 }}
                 initialPrompt={initialAiPrompt}
                 onPromptConsumed={() => setInitialAiPrompt(undefined)}
                 autoRecordVoice={autoRecordVoice}
                 onAutoRecordConsumed={() => setAutoRecordVoice(false)}
                 autoSubmitVoice={autoSubmitVoice}
+                onAutoSubmitConsumed={() => setAutoSubmitVoice(false)}
             />
         </>
     );

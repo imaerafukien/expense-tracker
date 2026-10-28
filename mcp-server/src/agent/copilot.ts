@@ -143,7 +143,7 @@ Contacts & Debt Management Grounding:
                     return { error: 'Transaction amounts must be greater than zero.' };
                 }
                 if (args?.confirmed === false) {
-                    return { error: 'Transaction requires explicit user confirmation before calling add_transaction.' };
+                    return { error: `Action requires explicit user confirmation before calling ${tool.name}.` };
                 }
                 if (amount >= cap && !args?.confirmed) {
                     return { error: `Transaction of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling add_transaction.` };
@@ -155,7 +155,7 @@ Contacts & Debt Management Grounding:
                     return { error: 'Debt amounts must be greater than zero.' };
                 }
                 if (args?.confirmed === false) {
-                    return { error: 'Transaction requires explicit user confirmation before calling add_transaction.' };
+                    return { error: `Action requires explicit user confirmation before calling ${tool.name}.` };
                 }
                 if (amount >= cap && !args?.confirmed) {
                     return { error: `Debt transaction of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling record_debt.` };
@@ -173,7 +173,7 @@ Contacts & Debt Management Grounding:
                         return { error: 'Transaction amounts must be greater than zero.' };
                     }
                     if (args?.confirmed === false) {
-                    return { error: 'Transaction requires explicit user confirmation before calling add_transaction.' };
+                    return { error: `Action requires explicit user confirmation before calling ${tool.name}.` };
                 }
                 if (amount >= cap && !args?.confirmed) {
                         return { error: `Transaction update of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling update_transaction.` };
@@ -186,7 +186,7 @@ Contacts & Debt Management Grounding:
                     return { error: 'Payment amounts must be greater than zero.' };
                 }
                 if (args?.confirmed === false) {
-                    return { error: 'Transaction requires explicit user confirmation before calling add_transaction.' };
+                    return { error: `Action requires explicit user confirmation before calling ${tool.name}.` };
                 }
                 if (amount >= cap && !args?.confirmed) {
                     return { error: `Debt payment of ₱${amount.toLocaleString()} exceeds the policy confirmation threshold (${thresholdPhp}). You must ask the user for explicit confirmation before calling record_debt_payment.` };

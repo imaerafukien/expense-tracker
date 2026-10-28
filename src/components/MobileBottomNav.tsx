@@ -1,9 +1,11 @@
 import { NavLink } from 'react-router-dom';
 import { Home, LineChart, Mic, HandCoins, Settings } from 'lucide-react';
+import { primeMicrophoneStream } from '../hooks/useAudioTranscription';
 import './MobileBottomNav.css';
 
 export default function MobileBottomNav() {
     const handleQuickRecord = () => {
+        primeMicrophoneStream();
         window.dispatchEvent(
             new CustomEvent('open-ai-copilot', {
                 detail: {
