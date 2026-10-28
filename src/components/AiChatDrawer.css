@@ -787,3 +787,31 @@
     outline: none;
     cursor: pointer;
 }
+
+
+/* =========================================================================
+   MOBILE DYNAMIC VIEWPORT HEIGHT & COMPACT PADDING (< 640px)
+   ========================================================================= */
+
+@media (max-width: 640px) {
+    .ai-drawer-container {
+        max-width: 100%;
+        height: 100dvh;
+    }
+
+    .ai-drawer-header {
+        padding: 0.75rem 1rem;
+    }
+
+    .ai-drawer-messages {
+        padding: 1rem;
+    }
+
+    .ai-drawer-input-form {
+        padding: 0.65rem 0.85rem;
+    }
+
+    .ai-receipt-preview-banner {
+        flex-wrap: wrap;
+    }
+}

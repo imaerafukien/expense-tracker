@@ -195,7 +195,7 @@ export default function Dashboard() {
                             <h1>Home</h1>
                             <p className="text-muted">Continuous double-entry financial ledger and operating cash flow metrics.</p>
                         </div>
-                        <div style={{ display: 'flex', gap: '0.65rem' }}>
+                        <div className="page-header-actions">
                             <button
                                 className="btn-secondary flex-center"
                                 onClick={() => setShowTrendChart(!showTrendChart)}

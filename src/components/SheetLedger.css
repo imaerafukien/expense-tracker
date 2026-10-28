@@ -12,11 +12,14 @@
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
     display: flex;
     flex-direction: column;
+    max-width: 100%;
 }
 
 .sheet-grid-wrapper {
     overflow-x: auto;
     width: 100%;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
     scrollbar-width: thin;
 }
 
@@ -87,6 +90,7 @@
     font-family: var(--font-mono, monospace);
     font-weight: 700;
     padding-right: 1rem !important;
+    white-space: nowrap;
 }
 
 .col-actions {
@@ -395,13 +399,15 @@
    ========================================================================= */
 
 .sheet-status-bar {
-    height: 28px;
+    min-height: 28px;
     background: var(--canvas-inset, #010409);
     border-top: 1px solid var(--border-default, #30363d);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 0.75rem;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.75rem;
+    padding: 0.25rem 0.75rem;
     font-size: 0.68rem;
     color: var(--fg-muted, #8b949e);
     user-select: none;
@@ -430,7 +436,8 @@
 .status-bar-right {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.5rem;
 }
 
 .status-divider {
@@ -456,6 +463,7 @@
     margin-bottom: 0.75rem;
     gap: 0.5rem;
     flex-wrap: wrap;
+    max-width: 100%;
 }
 
 .sheet-type-tabs {
@@ -465,6 +473,13 @@
     border-radius: 6px;
     padding: 2px;
     gap: 2px;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.sheet-type-tabs::-webkit-scrollbar {
+    display: none;
 }
 
 .sheet-type-tab {
@@ -479,6 +494,8 @@
     display: flex;
     align-items: center;
     gap: 0.4rem;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: all 0.15s ease;
 }
 
@@ -560,3 +577,26 @@
     background: rgba(255, 255, 255, 0.08);
 }
 
+/* =========================================================================
+   MOBILE CONTRAINED SPREADSHEET ADAPTATIONS (< 768px)
+   ========================================================================= */
+
+@media (max-width: 768px) {
+    .col-index {
+        display: none;
+    }
+
+    .col-desc {
+        min-width: 160px;
+    }
+
+    .sheet-action-trigger {
+        opacity: 1;
+        padding: 6px;
+    }
+
+    .sheet-type-tab {
+        padding: 0.3rem 0.55rem;
+        font-size: 0.74rem;
+    }
+}

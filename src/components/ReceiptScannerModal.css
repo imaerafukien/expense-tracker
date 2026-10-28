@@ -606,3 +606,38 @@
     outline: none;
 }
 
+
+/* =========================================================================
+   MOBILE RESPONSIVE ADAPTATIONS (< 640px)
+   ========================================================================= */
+
+@media (max-width: 640px) {
+    .receipt-modal-backdrop {
+        padding: 0.5rem;
+    }
+
+    .receipt-modal-header {
+        padding: 1rem;
+    }
+
+    .receipt-modal-content {
+        padding: 1rem;
+        gap: 1rem;
+    }
+
+    .receipt-item-row {
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        padding: 0.65rem 0.75rem;
+    }
+
+    .receipt-item-assign-row {
+        flex-wrap: wrap;
+        padding-left: 1rem;
+    }
+
+    .receipt-modal-footer {
+        flex-wrap: wrap;
+        padding: 1rem;
+    }
+}

@@ -113,6 +113,7 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   min-height: 100vh;
+  overflow-x: hidden;
 }
 
 /* Base Components */
@@ -217,6 +218,7 @@ h6 {
 .app-container {
   display: flex;
   min-height: 100vh;
+  width: 100%;
 }
 
 .main-wrapper {
@@ -224,7 +226,9 @@ h6 {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  /* fixes text overflow issues */
+  width: 100%;
+  overflow-x: hidden;
+  /* fixes text & table overflow issues */
 }
 
 /* ================================
@@ -235,6 +239,7 @@ h6 {
   padding: var(--space-6) var(--space-8);
   max-width: 1600px;
   width: 100%;
+  min-width: 0;
 }
 
 .page-header {
@@ -244,7 +249,16 @@ h6 {
 .page-header.header-with-action {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.page-header-actions {
+  display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
 }
 
 .flex-center {
@@ -274,7 +288,7 @@ h6 {
 
 .summary-cards-container {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: var(--space-6);
 }
 
@@ -288,6 +302,45 @@ h6 {
 @media (max-width: 1200px) {
   .main-content-row {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .dashboard-content {
+    padding: var(--space-4);
+  }
+
+  .page-header {
+    margin-bottom: var(--space-4);
+  }
+
+  .page-header h1 {
+    font-size: 1.4rem;
+  }
+
+  .page-header.header-with-action {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .page-header-actions {
+    width: 100%;
+    gap: 0.5rem;
+  }
+
+  .summary-cards-container {
+    gap: var(--space-4);
+  }
+}
+
+@media (max-width: 480px) {
+  .dashboard-content {
+    padding: 0.75rem;
+  }
+
+  .page-header-actions > button {
+    flex: 1 1 auto;
   }
 }
 
@@ -316,6 +369,7 @@ h6 {
   border: 1px solid #ffffff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   transition: all 0.15s ease-in-out;
+  white-space: nowrap;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -345,6 +399,7 @@ h6 {
   border: 1px solid var(--border-default);
   box-shadow: 0 1px 0 rgba(27, 31, 36, 0.04);
   transition: all 0.15s ease-in-out;
+  white-space: nowrap;
 }
 
 .btn-secondary:hover:not(:disabled) {
@@ -371,6 +426,7 @@ h6 {
   font-size: 0.82rem;
   cursor: pointer;
   transition: all 0.15s;
+  white-space: nowrap;
 }
 
 .btn-danger:hover {
@@ -379,10 +435,8 @@ h6 {
   border-color: rgba(240, 246, 252, 0.1);
 }
 
-/* Global Form Controls (Solid Inset Dark) */
-input:not(.combobox-input),
-select,
-textarea {
+/* Global Form Controls (Solid Inset Dark) - :where() keeps specificity low so component classes always win */
+:where(input:not(.combobox-input), select, textarea) {
   min-width: 0;
   background: var(--canvas-inset, #010409);
   border: 1px solid var(--border-default, #30363d);
@@ -395,9 +449,7 @@ textarea {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
-input:not(.combobox-input):focus,
-select:focus,
-textarea:focus {
+:where(input:not(.combobox-input), select, textarea):focus {
   border-color: var(--accent-fg, #58a6ff);
   box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.25);
 }

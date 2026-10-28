@@ -16,7 +16,7 @@
     border: 1px solid var(--border-default, #30363d);
     border-radius: 8px;
     padding: 0.25rem 0.5rem;
-    height: 42px;
+    min-height: 42px;
     transition: all 0.2s ease;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
@@ -103,16 +103,20 @@
     color: var(--fg-muted, #8b949e);
     font-style: italic;
     user-select: none;
+    flex-shrink: 0;
 }
 
-.formula-input {
+.formula-bar .formula-input {
     width: 100%;
     background: transparent;
     border: none;
+    padding: 0;
     outline: none;
+    box-shadow: none;
     color: var(--fg-default, #f0f6fc);
     font-size: 0.88rem;
     font-family: inherit;
+    text-overflow: ellipsis;
 }
 
 .formula-input::placeholder {
@@ -140,6 +144,7 @@
     font-size: 0.72rem;
     font-family: var(--font-mono, monospace);
     font-weight: 600;
+    white-space: nowrap;
 }
 
 .clear-btn {
@@ -171,6 +176,7 @@
     font-weight: 600;
     cursor: pointer;
     transition: all 0.15s ease;
+    white-space: nowrap;
 }
 
 .copilot-submit-btn:hover {
@@ -195,7 +201,7 @@
 
 .copilot-action-card {
     position: absolute;
-    top: 48px;
+    top: calc(100% + 6px);
     left: 0;
     right: 0;
     z-index: 50;
@@ -290,6 +296,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
     padding-top: 0.4rem;
     border-top: 1px solid var(--border-default, #30363d);
 }
@@ -348,7 +356,7 @@
 
 .formula-receipt-strip {
     position: absolute;
-    top: 48px;
+    top: calc(100% + 6px);
     left: 0;
     right: 0;
     z-index: 50;
@@ -367,7 +375,7 @@
 }
 
 .formula-receipt-strip ~ .copilot-action-card {
-    top: 112px;
+    top: calc(100% + 70px);
 }
 
 .formula-receipt-thumb {
@@ -468,4 +476,44 @@
 .formula-receipt-remove-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+}
+
+/* =========================================================================
+   MOBILE 2-TIER FORMULA BAR (< 640px)
+   ========================================================================= */
+
+@media (max-width: 640px) {
+    .formula-bar {
+        flex-wrap: wrap;
+        justify-content: space-between;
+        padding: 0.45rem 0.6rem;
+        gap: 0.45rem;
+    }
+
+    .formula-mode-switch {
+        order: 1;
+    }
+
+    .formula-divider,
+    .kbd-shortcut {
+        display: none;
+    }
+
+    .formula-trailing {
+        order: 2;
+        margin-left: auto;
+        gap: 0.35rem;
+    }
+
+    .formula-input-wrapper {
+        order: 3;
+        flex: 1 1 100%;
+        width: 100%;
+        border-top: 1px solid var(--border-muted, #21262d);
+        padding-top: 0.45rem;
+    }
+
+    .formula-input {
+        font-size: 0.85rem;
+    }
 }

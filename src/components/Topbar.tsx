@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 
 import { useNavigate, useLocation } from 'react-router-dom';
-import { LogOut, Bell, Sparkles, Search, CheckCircle2 } from 'lucide-react';
+import { LogOut, Bell, Sparkles, Search, CheckCircle2, Menu } from 'lucide-react';
 
 import { useAuth } from '../context/AuthContext';
 
@@ -56,6 +56,10 @@ export default function Topbar() {
         }
     };
 
+    const handleToggleMobileSidebar = () => {
+        window.dispatchEvent(new CustomEvent('toggle-mobile-sidebar'));
+    };
+
     const toggleNotifications = () => {
         setIsNotificationsOpen(!isNotificationsOpen);
         if (hasUnreadNotifications) {
@@ -82,6 +86,16 @@ export default function Topbar() {
     return (
         <>
             <header className="topbar">
+                <button
+                    type="button"
+                    className="mobile-menu-btn"
+                    onClick={handleToggleMobileSidebar}
+                    aria-label="Open navigation menu"
+                    title="Menu"
+                >
+                    <Menu size={20} />
+                </button>
+
                 <form className="topbar-search" onSubmit={handleSearch}>
                     <Search size={16} className="topbar-search-icon" />
                     <input
@@ -101,7 +115,7 @@ export default function Topbar() {
                         title="Open Financial Copilot"
                     >
                         <Sparkles size={15} className="topbar-copilot-icon" />
-                        <span>AI Co-Pilot</span>
+                        <span className="topbar-copilot-label">AI Co-Pilot</span>
                     </button>
 
                     <div className="notification-wrapper" ref={notificationRef}>
@@ -141,22 +155,8 @@ export default function Topbar() {
                             type="button"
                             onClick={handleSeedEmulator}
                             disabled={isSeeding}
+                            className="topbar-seed-btn"
                             title="Click to seed multi-year sample transactions & accounts into Firestore Emulator"
-                            style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                padding: '0.3rem 0.65rem',
-                                borderRadius: '9999px',
-                                background: 'rgba(56, 189, 248, 0.15)',
-                                border: '1px solid rgba(56, 189, 248, 0.45)',
-                                color: '#38bdf8',
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                letterSpacing: '0.04em',
-                                cursor: isSeeding ? 'wait' : 'pointer',
-                                transition: 'all 0.2s ease'
-                            }}
                         >
                             {isSeeding ? '⏳ SEEDING...' : '⚡ SEED EMULATOR'}
                         </button>

@@ -278,6 +278,22 @@ The copilot agent must enforce these rules at all times:
 
 ---
 
+### F13: Mobile Responsive Layout
+
+**Status**: ✅ Completed
+
+**Description**: Responsive layout adaptations across the App Shell, Home SheetLedger, and all 5 pages/modals so the application works seamlessly on mobile viewports (`≤ 768px` and `≤ 640px`) without horizontal viewport overflow. Related to GitHub Issue [#9](https://github.com/imaerafukien/expense-tracker/issues/9).
+
+**Acceptance Criteria**:
+- [x] Below `768px`, `Sidebar` collapses into a fixed slide-out drawer with backdrop overlay, triggered by a Hamburger menu button in `Topbar` and auto-closing on route selection, backdrop click, or `Escape`
+- [x] `Topbar` compacts on mobile (`≤ 768px` / `≤ 640px`): `AI Co-Pilot` button never wraps vertically, user display name hides to preserve search bar space, and notification dropdown stays within viewport bounds
+- [x] Page headers (`.page-header.header-with-action`, `.investments-header`) and action button bars (`.page-header-actions`) wrap cleanly on narrow viewports without crushing title/subtitle text
+- [x] Below `640px`, `FormulaBar` adapts into a 2-tier layout (mode switch + trailing controls on row 1; full-width `fx` input on row 2) and hides desktop-only `⌘K` badge
+- [x] `SheetLedger` scrolls horizontally within `.sheet-grid-wrapper` without stretching the page width; on `< 768px`, the `#` index column is hidden and the row `⋮` action button is always visible (`opacity: 1`)
+- [x] Responsive grid tracks across `SettingsPage`, `InvestmentsPage`, `DebtTrackerPage`, and `InsightsPage` use `minmax(min(100%, ...), 1fr)` and scrollable tab bars to prevent horizontal overflow on `375px` mobile screens
+
+---
+
 ## Evaluation & Testing Spec
 
 ### Copilot Evals

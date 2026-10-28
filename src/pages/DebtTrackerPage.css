@@ -6,7 +6,7 @@
 
 .debt-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
     gap: 1rem;
     margin-bottom: 1.5rem;
 }
@@ -16,6 +16,12 @@
     gap: 0.25rem;
     border-bottom: 1px solid var(--border-default, #30363d);
     margin-bottom: 1.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.debt-nav-tabs::-webkit-scrollbar {
+    display: none;
 }
 
 .debt-nav-btn {
@@ -31,6 +37,8 @@
     display: flex;
     align-items: center;
     gap: 0.4rem;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .debt-nav-btn:hover {
@@ -44,7 +52,7 @@
 
 .contacts-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
     gap: 1rem;
 }
 
@@ -153,6 +161,8 @@
     border: 1px solid var(--border-default, #30363d);
     border-radius: 8px;
     overflow-x: auto;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
 }
 
 .debt-table {
@@ -171,6 +181,7 @@
     text-transform: uppercase;
     font-size: 0.7rem;
     letter-spacing: 0.07em;
+    white-space: nowrap;
 }
 
 .debt-table td {
@@ -220,6 +231,7 @@
     font-weight: 500;
     cursor: pointer;
     transition: all 0.15s ease;
+    white-space: nowrap;
 }
 
 .btn-settle-mini:hover {
@@ -245,7 +257,8 @@
     border-radius: 8px;
     width: 100%;
     max-width: 480px;
-    overflow: hidden;
+    max-height: 90vh;
+    overflow-y: auto;
     box-shadow: 0 16px 32px rgba(0, 0, 0, 0.5);
 }
 

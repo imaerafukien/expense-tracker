@@ -272,7 +272,7 @@ export default function DebtTrackerPage() {
                                 Track who owes you money for shared bills, manage loans, and record settlements.
                             </p>
                         </div>
-                        <div style={{ display: 'flex', gap: '0.75rem' }}>
+                        <div className="page-header-actions">
                             <button
                                 className="btn-secondary flex-center"
                                 onClick={() => setIsAddContactOpen(true)}

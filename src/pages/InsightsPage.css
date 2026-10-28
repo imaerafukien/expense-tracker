@@ -9,6 +9,12 @@
     gap: 0.25rem;
     border-bottom: 1px solid var(--border-default, #30363d);
     margin-bottom: 1.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.insights-tabs-nav::-webkit-scrollbar {
+    display: none;
 }
 
 .insights-tab-btn {
@@ -23,6 +29,8 @@
     display: flex;
     align-items: center;
     gap: 0.4rem;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: all 0.15s ease;
 }
 
@@ -41,12 +49,15 @@
     border-radius: 8px;
     padding: 1.25rem;
     margin-bottom: 1.25rem;
+    overflow-x: auto;
 }
 
 .statement-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
     border-bottom: 1px solid var(--border-default, #30363d);
     padding-bottom: 0.75rem;
     margin-bottom: 1rem;
@@ -68,6 +79,7 @@
     border-radius: 4px;
     font-weight: 500;
     font-family: var(--font-mono, monospace);
+    white-space: nowrap;
 }
 
 .statement-section-title {
@@ -79,6 +91,7 @@
     margin-bottom: 0.5rem;
     display: flex;
     justify-content: space-between;
+    gap: 0.5rem;
 }
 
 .statement-table {
@@ -102,6 +115,7 @@
     font-family: var(--font-mono, monospace);
     font-variant-numeric: tabular-nums;
     font-weight: 600;
+    white-space: nowrap;
 }
 
 .statement-table td.pct-col {
@@ -110,6 +124,7 @@
     color: var(--fg-muted, #8b949e);
     font-size: 0.78rem;
     font-family: var(--font-mono, monospace);
+    white-space: nowrap;
 }
 
 .statement-total-row {
@@ -153,12 +168,15 @@
     border: 1px solid var(--border-default, #30363d);
     border-radius: 6px;
     padding: 1.15rem;
+    min-width: 0;
 }
 
 .invariant-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     padding: 0.75rem 1rem;
     border-radius: 6px;
     margin-top: 1.25rem;
@@ -170,6 +188,7 @@
 
 .invariant-banner svg {
     color: var(--success-fg, #3fb950);
+    flex-shrink: 0;
 }
 
 .invariant-banner.unbalanced svg {
@@ -179,7 +198,9 @@
 /* 12-Month Annual Matrix Styles */
 .annual-matrix-container {
     width: 100%;
+    max-width: 100%;
     overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
     margin-top: 0.75rem;
     border-radius: 6px;
     border: 1px solid var(--border-default, #30363d);
@@ -265,4 +286,21 @@
     color: #ff7b72;
     font-family: var(--font-mono, monospace);
     font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+    .invariant-banner {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .statement-card {
+        padding: 0.85rem;
+    }
+
+    .annual-matrix-table th:first-child,
+    .annual-matrix-table td:first-child {
+        min-width: 130px;
+        max-width: 150px;
+    }
 }
