@@ -10,7 +10,8 @@ import {
     getDocs,
     Timestamp,
     increment,
-    runTransaction
+    runTransaction,
+    writeBatch
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
@@ -57,6 +58,44 @@ export const updateInvestmentCategory = async (userId: string, categoryId: strin
         await updateDoc(ref, cleanFirestoreData(updates));
     } catch (err) {
         console.error('Error updating investment category:', err);
+        throw err;
+    }
+};
+
+/**
+ * Atomic batch category update with holding denormalization cascade
+ */
+export const updateInvestmentCategoryWithCascade = async (
+    userId: string,
+    categoryId: string,
+    updates: Partial<InvestmentCategory>
+): Promise<void> => {
+    try {
+        const batch = writeBatch(db);
+
+        // 1. Update the category document
+        const catRef = doc(db, 'users', userId, 'investment_categories', categoryId);
+        batch.update(catRef, cleanFirestoreData(updates));
+
+        // 2. If name changed, cascade to all holdings
+        if (updates.name && updates.name.trim()) {
+            const newName = updates.name.trim();
+            const q = query(
+                collection(db, 'users', userId, 'investments'),
+                where('categoryId', '==', categoryId)
+            );
+            const snap = await getDocs(q);
+            snap.forEach(d => {
+                batch.update(d.ref, {
+                    categoryName: newName,
+                    updatedAt: Timestamp.now()
+                });
+            });
+        }
+
+        await batch.commit();
+    } catch (err) {
+        console.error('Error updating investment category with cascade:', err);
         throw err;
     }
 };
@@ -178,7 +217,11 @@ export const recordInvestmentLog = async (
                 accRef = doc(db, 'users', userId, 'accounts', log.sourceAccountId);
                 const accSnap = await txn.get(accRef);
                 if (accSnap.exists()) {
-                    const accData = accSnap.data() as Account;
+                    const accData = accSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
+                    // Invariant check: Reject group headers
+                    if (accData.isGroupHeader || (accData.children && accData.children.length > 0)) {
+                        throw new Error('Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.');
+                    }
                     accountType = accData.type;
                     accountName = accData.name || accountName;
                 }

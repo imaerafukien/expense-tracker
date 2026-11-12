@@ -198,24 +198,32 @@ export interface BalanceSheetData {
 export interface InvestmentCategory {
     id: string;
     userId: string;
-    name: string;             // e.g. "Stocks & Equities", "Pag-IBIG MP2", "Real Estate", "Crypto"
-    color?: string;           // Custom badge color
+    name: string;             // e.g. "Stocks & Equities", "Pag-IBIG MP2", "Crypto"
+    color?: string;           // Custom badge hex color (e.g. "#6366F1")
     icon?: string;            // Icon identifier
     isDefault?: boolean;
     createdAt?: Date;
 }
 
+export interface BrokerAllocation {
+    institution: string;     // e.g. "Coins.ph", "Direct", "COL Financial", "Binance"
+    investedAmount: number;  // PHP amount invested in this institution
+    shares?: number;         // Automatically or manually set shares/units
+    notes?: string;          // Optional notes (e.g. "Payroll auto-debit")
+}
+
 export interface InvestmentHolding {
     id?: string;
     userId: string;
-    name: string;             // e.g. "Pag-IBIG MP2", "COL Financial - TEL", "Bitcoin (BTC)"
+    name: string;             // e.g. "Pag-IBIG MP2", "COL Financial - TEL", "Bitcoin"
     categoryId: string;       // Foreign key to dynamic InvestmentCategory
     categoryName: string;     // Cached name for fast filtering & display
-    institution: string;      // e.g. "Pag-IBIG Fund", "COL Financial", "Binance / Coins.ph"
+    institution: string;      // Primary broker or "Multi-Broker"
+    brokerAllocations?: BrokerAllocation[]; // Sub-lot allocations across institutions
     symbol?: string;          // e.g. "MP2", "BTC", "TEL"
-    quantity?: number;        // e.g. 0.05 BTC or 100 shares
-    totalInvested: number;    // Cost basis / capital contributed
-    currentValue: number;     // Current market / book value
+    quantity?: number;        // Total units / shares across all brokers
+    totalInvested: number;    // Cost basis / capital contributed (PHP)
+    currentValue: number;     // Current market / book value (PHP)
     notes?: string;
     updatedAt?: Date;
     createdAt?: Date;
@@ -227,12 +235,27 @@ export interface InvestmentLog {
     holdingId: string;
     holdingName: string;
     type: 'contribution' | 'withdrawal' | 'dividend' | 'valuation_update';
-    amount: number;           // Monetary value change
-    sourceAccountId?: string; // If contribution came from a bank/wallet
+    amount: number;           // Monetary value change (PHP)
+    sourceAccountId?: string; // Leaf account ID
     sourceAccountName?: string;
     date: Date;
     note?: string;
     createdAt?: Date;
+}
+
+export interface CashFlow {
+    amount: number; // Negative for capital outflows (cost basis), positive for inflows (dividends/valuation)
+    date: Date;
+}
+
+export interface HoldingRoiMetrics {
+    simpleRoiAmount: number;          // currentValue - totalInvested
+    simpleRoiPct: number;             // (currentValue - totalInvested) / totalInvested * 100
+    annualizedXirrPct: number | null; // null if holding history < 30 days or non-convergent
+    isXirrUnlocked: boolean;          // holdingAgeDays >= 30
+    holdingAgeDays: number;
+    trailing12mDividendYield: number; // sum(dividends last 365.25d) / currentValue * 100
+    totalDividends: number;           // All-time dividends received (PHP)
 }
 
 // -----------------------------------------------------------------------------
