@@ -10,7 +10,9 @@ import {
     getDocs,
     Timestamp,
     increment,
-    runTransaction
+    runTransaction,
+    writeBatch,
+    deleteField
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
@@ -57,6 +59,44 @@ export const updateInvestmentCategory = async (userId: string, categoryId: strin
         await updateDoc(ref, cleanFirestoreData(updates));
     } catch (err) {
         console.error('Error updating investment category:', err);
+        throw err;
+    }
+};
+
+/**
+ * Atomic batch category update with holding denormalization cascade
+ */
+export const updateInvestmentCategoryWithCascade = async (
+    userId: string,
+    categoryId: string,
+    updates: Partial<InvestmentCategory>
+): Promise<void> => {
+    try {
+        const batch = writeBatch(db);
+
+        // 1. Update the category document
+        const catRef = doc(db, 'users', userId, 'investment_categories', categoryId);
+        batch.update(catRef, cleanFirestoreData(updates));
+
+        // 2. If name changed, cascade to all holdings
+        if (updates.name && updates.name.trim()) {
+            const newName = updates.name.trim();
+            const q = query(
+                collection(db, 'users', userId, 'investments'),
+                where('categoryId', '==', categoryId)
+            );
+            const snap = await getDocs(q);
+            snap.forEach(d => {
+                batch.update(d.ref, {
+                    categoryName: newName,
+                    updatedAt: Timestamp.now()
+                });
+            });
+        }
+
+        await batch.commit();
+    } catch (err) {
+        console.error('Error updating investment category with cascade:', err);
         throw err;
     }
 };
@@ -111,7 +151,27 @@ export const addInvestmentHolding = async (holding: Omit<InvestmentHolding, 'id'
 export const updateInvestmentHolding = async (userId: string, holdingId: string, updates: Partial<InvestmentHolding>): Promise<void> => {
     try {
         const ref = doc(db, 'users', userId, 'investments', holdingId);
-        await updateDoc(ref, cleanFirestoreData({ ...updates, updatedAt: Timestamp.now() }));
+        const payload: Record<string, unknown> = { ...updates, updatedAt: Timestamp.now() };
+
+        // Handle field deletions for optional holding fields
+        if (updates.symbol === '' || (updates.symbol === undefined && 'symbol' in updates) || updates.symbol === null) {
+            payload.symbol = deleteField();
+        }
+        if (updates.notes === '' || (updates.notes === undefined && 'notes' in updates) || updates.notes === null) {
+            payload.notes = deleteField();
+        }
+        if (updates.quantity === null || (updates.quantity === undefined && 'quantity' in updates)) {
+            payload.quantity = deleteField();
+        }
+        if (
+            updates.brokerAllocations === null ||
+            (updates.brokerAllocations === undefined && 'brokerAllocations' in updates) ||
+            (Array.isArray(updates.brokerAllocations) && updates.brokerAllocations.length === 0)
+        ) {
+            payload.brokerAllocations = deleteField();
+        }
+
+        await updateDoc(ref, cleanFirestoreData(payload));
     } catch (err) {
         console.error('Error updating investment holding:', err);
         throw err;
@@ -178,7 +238,11 @@ export const recordInvestmentLog = async (
                 accRef = doc(db, 'users', userId, 'accounts', log.sourceAccountId);
                 const accSnap = await txn.get(accRef);
                 if (accSnap.exists()) {
-                    const accData = accSnap.data() as Account;
+                    const accData = accSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
+                    // Invariant check: Reject group headers
+                    if (accData.isGroupHeader || (accData.children && accData.children.length > 0)) {
+                        throw new Error('Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.');
+                    }
                     accountType = accData.type;
                     accountName = accData.name || accountName;
                 }

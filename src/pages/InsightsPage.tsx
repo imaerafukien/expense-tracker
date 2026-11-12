@@ -71,8 +71,8 @@ export default function InsightsPage() {
         let financingOutflows = 0;
 
         periodTransactions.forEach(t => {
-            // GAAP Treatment: Debt principal settlements are Balance Sheet financing flows, not operating P&L
-            if (t.category === 'Debt Repayment') {
+            // GAAP Treatment: Debt principal settlements and Investment Capital Transfers are Balance Sheet financing flows, not operating P&L
+            if (t.category === 'Debt Repayment' || t.category === 'Investments') {
                 if (t.type === 'income') {
                     financingInflows += t.amount;
                 } else if (t.type === 'expense') {
@@ -229,8 +229,8 @@ export default function InsightsPage() {
             const d = tx.date instanceof Date ? tx.date : new Date(tx.date);
             const m = d.getMonth();
             if (m >= 0 && m < 12) {
-                // Debt repayments are financing / balance sheet flows, not operating revenue or expense
-                if (tx.category === 'Debt Repayment') return;
+                // Debt repayments and Investment capital transfers are financing / balance sheet flows, not operating revenue or expense
+                if (tx.category === 'Debt Repayment' || tx.category === 'Investments') return;
 
                 if (tx.type === 'income') {
                     monthlyStats[m].income += tx.amount;
