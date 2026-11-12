@@ -35,4 +35,6 @@ mcp-server/backups/
 
 # Local agent scratch & visualizer outputs
 .show-me/
+.verify-runtime/
+artifacts/
 

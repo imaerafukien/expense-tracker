@@ -47,6 +47,10 @@ interface AiChatDrawerProps {
     onClose: () => void;
     initialPrompt?: string;
     onPromptConsumed?: () => void;
+    autoRecordVoice?: boolean;
+    onAutoRecordConsumed?: () => void;
+    autoSubmitVoice?: boolean;
+    onAutoSubmitConsumed?: () => void;
 }
 
 const INITIAL_MESSAGE: Message = {
@@ -98,7 +102,16 @@ function getAccountDisplayName(account: Account, accounts: Account[]): string {
     return account.name;
 }
 
-export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptConsumed }: AiChatDrawerProps) {
+export default function AiChatDrawer({
+    isOpen,
+    onClose,
+    initialPrompt,
+    onPromptConsumed,
+    autoRecordVoice = false,
+    onAutoRecordConsumed,
+    autoSubmitVoice = false,
+    onAutoSubmitConsumed
+}: AiChatDrawerProps) {
     const { user } = useAuth();
     const { accounts, categories } = useFinancialData();
     const storageKey = `expense_copilot_chat_${user?.uid || 'guest'}`;
@@ -108,6 +121,8 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
 
     const [receiptAccountId, setReceiptAccountId] = useState<string>('');
     const leafAccounts = useMemo(() => getLeafAccounts(accounts), [accounts]);
+    const defaultLeafAccountId = useMemo(() => leafAccounts.find(a => a.isDefault)?.id || '', [leafAccounts]);
+    const effectiveReceiptAccountId = receiptAccountId || defaultLeafAccountId;
 
     const pendingPreviewUrlRef = useRef<string | null>(null);
 
@@ -390,7 +405,14 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
     }, [user]);
 
     const handleVoiceTranscribed = (text: string) => {
-        if (!text.trim()) return;
+        const trimmed = text.trim();
+        if (!trimmed) return;
+        if (autoSubmitVoice && !input.trim() && !pendingReceipt) {
+            onAutoSubmitConsumed?.();
+            sendUserMessage(trimmed);
+            return;
+        }
+
         setInput(prev => (prev ? `${prev} ${text}` : text));
         setTimeout(() => {
             if (textareaRef.current) {
@@ -428,7 +450,7 @@ export default function AiChatDrawer({ isOpen, onClose, initialPrompt, onPromptC
         const target = targetReceiptParam || pendingReceipt;
         if (!target || isLoadingRef.current || isProcessingReceipt) return;
 
-        const selectedAccount = leafAccounts.find(a => a.id === receiptAccountId);
+        const selectedAccount = leafAccounts.find(a => a.id === effectiveReceiptAccountId);
         if (!selectedAccount) return;
 
         setIsProcessingReceipt(true);
@@ -552,7 +574,7 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
     const handleFormSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         if (pendingReceipt) {
-            if (!receiptAccountId) return;
+            if (!effectiveReceiptAccountId) return;
             handleProcessReceipt();
         } else {
             sendUserMessage(input);
@@ -563,7 +585,7 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             if (pendingReceipt) {
-                if (!receiptAccountId) return;
+                if (!effectiveReceiptAccountId) return;
                 handleProcessReceipt();
             } else {
                 sendUserMessage(input);
@@ -826,14 +848,14 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                             <div className="ai-receipt-info">
                                 <span className="ai-receipt-name">{pendingReceipt.file.name}</span>
                                 <span className="ai-receipt-size">
-                                    {(pendingReceipt.file.size / 1024).toFixed(1)} KB • {receiptAccountId ? 'Ready to analyze' : 'Select the account you paid with'}
+                                    {(pendingReceipt.file.size / 1024).toFixed(1)} KB • {effectiveReceiptAccountId ? 'Ready to analyze' : 'Select the account you paid with'}
                                 </span>
                                 <label className="ai-receipt-account-label">
                                     Paid with{' '}
                                     <select
                                         className="ai-receipt-account-select"
                                         aria-label="Account used to pay this receipt"
-                                        value={receiptAccountId}
+                                        value={effectiveReceiptAccountId}
                                         onChange={e => setReceiptAccountId(e.target.value)}
                                         disabled={isLoading || isProcessingReceipt}
                                     >
@@ -851,8 +873,8 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                                     type="button"
                                     className="ai-receipt-scan-btn"
                                     onClick={() => handleProcessReceipt()}
-                                    disabled={isLoading || isProcessingReceipt || !receiptAccountId}
-                                    title={!receiptAccountId ? 'Select the account you paid with first' : 'Scan and stage receipt'}
+                                    disabled={isLoading || isProcessingReceipt || !effectiveReceiptAccountId}
+                                    title={!effectiveReceiptAccountId ? 'Select the account you paid with first' : 'Scan and stage receipt'}
                                 >
                                     <Sparkles size={13} />
                                     <span>Scan & Stage</span>
@@ -880,6 +902,8 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                             onTranscribed={handleVoiceTranscribed}
                             hints={hints}
                             title="Dictate to Copilot (Voice input)"
+                            autoStart={autoRecordVoice}
+                            onAutoStartConsumed={onAutoRecordConsumed}
                             disabled={isLoading || isProcessingReceipt}
                         />
                         <textarea
@@ -895,8 +919,8 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                         <button
                             type="submit"
                             className="ai-drawer-send-btn"
-                            disabled={isLoading || (!input.trim() && !pendingReceipt) || Boolean(pendingReceipt && !receiptAccountId)}
-                            title={pendingReceipt && !receiptAccountId ? 'Select the account you paid with first' : (pendingReceipt ? 'Parse and stage receipt (Enter)' : 'Send message (Enter)')}
+                            disabled={isLoading || (!input.trim() && !pendingReceipt) || Boolean(pendingReceipt && !effectiveReceiptAccountId)}
+                            title={pendingReceipt && !effectiveReceiptAccountId ? 'Select the account you paid with first' : (pendingReceipt ? 'Parse and stage receipt (Enter)' : 'Send message (Enter)')}
                         >
                             <Send size={15} />
                         </button>

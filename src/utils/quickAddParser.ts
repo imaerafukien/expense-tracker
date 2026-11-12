@@ -56,7 +56,7 @@ export function parseQuickAddCommand(text: string): ParsedActionPreview | null {
  * Resolves an account name/hint strictly to a single leaf account.
  *
  * Rules:
- * - Empty or whitespace hints return empty string ('').
+ * - Empty or 'default' hints return the user's configured default leaf account name if one exists, otherwise empty string ('').
  * - Matches against leaf accounts only (using getLeafAccounts) so parent groups cannot be charged.
  * - If the hint matches a parent group header, returns empty string ('').
  * - Prefers an exact match (case-insensitive, trimmed).
@@ -67,10 +67,12 @@ export function resolveLeafAccountName(
     hint: string | undefined | null,
     accounts: Account[]
 ): string {
-    if (!hint || !hint.trim()) return '';
-    const normalizedHint = hint.trim().toLowerCase();
-
     const leafAccounts = getLeafAccounts(accounts);
+    if (!hint || !hint.trim() || hint.trim().toLowerCase() === 'default') {
+        const defaultLeaf = leafAccounts.find(acc => acc.isDefault);
+        return defaultLeaf ? defaultLeaf.name : '';
+    }
+    const normalizedHint = hint.trim().toLowerCase();
 
     // Guardrail: Never charge parent group headers (e.g. "BPI")
     const isParentGroup = accounts.some(

@@ -89,6 +89,15 @@ class FinancialPolicyEngine implements BasePolicyEngine {
             const hasAmount = toolArgs.amount !== undefined;
             const amount = hasAmount ? Number(toolArgs.amount) : undefined;
 
+
+            if (toolArgs.confirmed === false) {
+                return {
+                    outcome: PolicyOutcome.DENY,
+                    reason: `Explicit user confirmation required before calling ${tool.name}.`
+                };
+            }
+
+
             // Policy: Enforce strictly positive amounts
             if (config.policy.enforcePositiveAmounts && amount !== undefined && (!amount || amount <= 0)) {
                 const label = tool.name === 'record_debt' ? 'Debt'

@@ -15,7 +15,10 @@ Never record a transaction with incomplete or assumed information. You must have
 - `date`: ISO date YYYY-MM-DD.
 - `type`: 'income', 'expense', or 'transfer'.
 
-If any parameter is missing or ambiguous, ask the user for clarification before calling `add_transaction`.
+If any parameter is missing or ambiguous:
+- First call `get_accounts` and `get_categories`.
+- **Scenario A (Category match + Default account `isDefault: true` exists)**: If the user omitted the account (or category) and a clearly matching existing category AND a default leaf account (`isDefault: true`) both exist, invoke `add_transaction` with the matched category, the default leaf account, and `confirmed: false` so it stages for confirmation, and ask: *"I can add that to your transactions, in the [Category] category, expense paid via your default account - [Account], please confirm"*. When the user confirms (e.g., *"Sure!"*, *"Yes"*), call `add_transaction` with `confirmed: true`.
+- **Scenario B (Missing category match or no default account)**: If no relevant category exists in `get_categories`, or if the user omitted the account and no account has `isDefault: true` in `get_accounts`, do **not** call `add_transaction`. Ask the user which category to use (or if they want to create a new one) and which account to charge. Once they reply with the category and account, call `add_transaction` with `confirmed: true`.
 
 ## 2. Category Matching, Disambiguation & Custom Categories
 Before recording a transaction, always check existing categories to ensure clean accounting:

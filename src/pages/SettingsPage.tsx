@@ -22,6 +22,7 @@ import {
     addAccount,
     updateAccount,
     deleteAccount,
+    setDefaultAccount,
     addCategory,
     updateCategory,
     deleteCategory,
@@ -336,6 +337,17 @@ export default function SettingsPage() {
         } catch (err) {
             console.error('Error updating account:', err);
             setEditAccountError('Failed to save account changes.');
+        }
+    };
+
+    const handleSetDefaultAccount = async (accountId: string) => {
+        if (!user) return;
+        try {
+            await setDefaultAccount(user.uid, accountId);
+            await refreshAccounts();
+        } catch (err) {
+            console.error('Error setting default account:', err);
+            setAccountError(err instanceof Error ? err.message : 'Failed to set default account.');
         }
     };
 
@@ -976,6 +988,7 @@ export default function SettingsPage() {
                                                             onCancelEdit={handleCancelAccountEdit}
                                                             onSaveEdit={handleSaveAccountEdit}
                                                             onDelete={handleDeleteAccount}
+                                                            onSetDefault={handleSetDefaultAccount}
                                                             onNameChange={setEditAccountName}
                                                             onParentChange={setEditParentAccountId}
                                                             onBalanceChange={setEditAccountBalance}
@@ -1021,6 +1034,7 @@ export default function SettingsPage() {
                                                 onCancelEdit={handleCancelAccountEdit}
                                                 onSaveEdit={handleSaveAccountEdit}
                                                 onDelete={handleDeleteAccount}
+                                                onSetDefault={handleSetDefaultAccount}
                                                 onNameChange={setEditAccountName}
                                                 onParentChange={setEditParentAccountId}
                                                 onBalanceChange={setEditAccountBalance}
@@ -1153,6 +1167,7 @@ export default function SettingsPage() {
                                                             onCancelEdit={handleCancelAccountEdit}
                                                             onSaveEdit={handleSaveAccountEdit}
                                                             onDelete={handleDeleteAccount}
+                                                            onSetDefault={handleSetDefaultAccount}
                                                             onNameChange={setEditAccountName}
                                                             onParentChange={setEditParentAccountId}
                                                             onBalanceChange={setEditAccountBalance}
@@ -1198,6 +1213,7 @@ export default function SettingsPage() {
                                                 onCancelEdit={handleCancelAccountEdit}
                                                 onSaveEdit={handleSaveAccountEdit}
                                                 onDelete={handleDeleteAccount}
+                                                onSetDefault={handleSetDefaultAccount}
                                                 onNameChange={setEditAccountName}
                                                 onParentChange={setEditParentAccountId}
                                                 onBalanceChange={setEditAccountBalance}

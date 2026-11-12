@@ -1,0 +1,78 @@
+.mobile-bottom-nav {
+    display: none;
+}
+
+@media (max-width: 768px) {
+    .mobile-bottom-nav {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        align-items: center;
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: calc(64px + env(safe-area-inset-bottom, 0px));
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        background: rgba(13, 17, 23, 0.94);
+        backdrop-filter: blur(12px);
+        border-top: 1px solid var(--border-default, #30363d);
+        z-index: 950;
+    }
+
+    .mobile-bottom-nav-item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        height: 100%;
+        color: var(--fg-muted, #8b949e);
+        text-decoration: none;
+        font-size: 0.68rem;
+        font-weight: 500;
+        transition: color 0.15s ease;
+    }
+
+    .mobile-bottom-nav-item.active {
+        color: var(--accent-fg, #58a6ff);
+        font-weight: 600;
+    }
+
+    .mobile-bottom-nav-record-btn {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        background: transparent;
+        border: none;
+        cursor: pointer;
+        padding: 0;
+        color: var(--fg-default, #f0f6fc);
+        transform: translateY(-10px);
+    }
+
+    .mobile-bottom-nav-record-circle {
+        width: 46px;
+        height: 46px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+        color: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 6px 18px rgba(37, 99, 235, 0.45), 0 0 0 3px var(--canvas-default, #0d1117);
+        transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .mobile-bottom-nav-record-btn:active .mobile-bottom-nav-record-circle {
+        transform: scale(0.95);
+    }
+
+    .mobile-bottom-nav-record-label {
+        font-size: 0.68rem;
+        font-weight: 700;
+        color: var(--accent-fg, #58a6ff);
+        letter-spacing: 0.01em;
+    }
+}

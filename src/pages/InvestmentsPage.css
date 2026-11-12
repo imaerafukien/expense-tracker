@@ -540,6 +540,7 @@
 @media (max-width: 768px) {
     .investments-content {
         padding: 1rem;
+        padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
     }
 
     .investments-title h1 {
@@ -550,6 +551,7 @@
 @media (max-width: 540px) {
     .investments-content {
         padding: 0.75rem;
+        padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
     }
 
     .inv-form-row {

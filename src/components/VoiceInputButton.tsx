@@ -16,6 +16,8 @@ export interface VoiceInputButtonProps {
     className?: string;
     /** Optional tooltip title */
     title?: string;
+    autoStart?: boolean;
+    onAutoStartConsumed?: () => void;
 }
 
 /**
@@ -29,7 +31,7 @@ function formatDuration(seconds: number): string {
 
 /**
  * Reusable Voice Input Button
- * 
+ *
  * Provides one-tap speech-to-text recording with animated recording indicators,
  * live duration timer, loading spinner during Gemini transcription, and
  * keyboard accessibility.
@@ -40,7 +42,9 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
     compact = true,
     disabled = false,
     className = '',
-    title
+    title,
+    autoStart = false,
+    onAutoStartConsumed
 }) => {
     const {
         isRecording,
@@ -54,6 +58,13 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
         onTranscribed,
         hints
     });
+
+    useEffect(() => {
+        if (autoStart && !isRecording && !isTranscribing && !disabled) {
+            startRecording();
+            onAutoStartConsumed?.();
+        }
+    }, [autoStart, isRecording, isTranscribing, disabled, startRecording, onAutoStartConsumed]);
 
     // Listen for Escape key to cancel recording
     useEffect(() => {
