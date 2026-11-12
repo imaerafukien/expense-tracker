@@ -662,3 +662,183 @@
         padding: 1rem;
     }
 }
+
+/* ==========================================================================
+   Split Expense & Debt Linking Extensions
+   ========================================================================== */
+
+.btn-split-toggle {
+    margin-top: 0.35rem;
+    background: transparent;
+    border: 1px dashed var(--border-subtle, rgba(240, 246, 252, 0.2));
+    color: var(--fg-muted, #8b949e);
+    border-radius: 0.375rem;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.72rem;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.btn-split-toggle:hover,
+.btn-split-toggle.active {
+    background: rgba(99, 102, 241, 0.12);
+    border-color: rgba(99, 102, 241, 0.4);
+    color: #a5b4fc;
+}
+
+.split-panel {
+    grid-column: 1 / -1;
+    background: rgba(15, 23, 42, 0.5);
+    border: 1px solid rgba(99, 102, 241, 0.25);
+    border-radius: 0.5rem;
+    padding: 0.75rem;
+    margin-top: 0.4rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.split-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #cbd5e1;
+}
+
+.split-summary-badge {
+    font-size: 0.72rem;
+    font-family: var(--font-mono, monospace);
+    color: var(--fg-muted, #8b949e);
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.split-diff-alert {
+    color: #f87171;
+    font-weight: 600;
+}
+
+.split-error-text {
+    font-size: 0.75rem;
+    color: #f87171;
+    background: rgba(248, 113, 113, 0.1);
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.25rem;
+}
+
+.split-items-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.split-item-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    padding: 0.35rem;
+    background: rgba(30, 41, 59, 0.4);
+    border-radius: 0.375rem;
+}
+
+.split-col-cat {
+    flex: 2;
+    min-width: 140px;
+}
+
+.split-col-amount {
+    flex: 1.2;
+    min-width: 100px;
+}
+
+.split-col-receivable {
+    display: flex;
+    align-items: center;
+}
+
+.split-receivable-checkbox {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.75rem;
+    color: #cbd5e1;
+    cursor: pointer;
+    user-select: none;
+}
+
+.split-receivable-checkbox input[type="checkbox"] {
+    accent-color: #6366f1;
+    cursor: pointer;
+}
+
+.split-col-contact {
+    flex: 2;
+    min-width: 140px;
+}
+
+.btn-remove-split {
+    background: transparent;
+    border: none;
+    color: var(--fg-muted, #8b949e);
+    cursor: pointer;
+    padding: 0.25rem;
+    border-radius: 0.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.btn-remove-split:hover {
+    color: #f87171;
+    background: rgba(248, 113, 113, 0.1);
+}
+
+.btn-add-split-item {
+    align-self: flex-start;
+    background: transparent;
+    border: 1px dashed rgba(255, 255, 255, 0.2);
+    color: #94a3b8;
+    border-radius: 0.25rem;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.72rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin-top: 0.25rem;
+}
+
+.btn-add-split-item:hover {
+    color: #f1f5f9;
+    border-color: rgba(255, 255, 255, 0.4);
+}
+
+.receivable-pill {
+    display: inline-block;
+    padding: 0.25rem 0.5rem;
+    background: rgba(99, 102, 241, 0.2);
+    border: 1px solid rgba(99, 102, 241, 0.4);
+    color: #a5b4fc;
+    border-radius: 0.25rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+}
+
+.debt-direction-select {
+    width: 100%;
+    padding: 0.3rem 0.5rem;
+    font-size: 0.72rem;
+    background: rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(99, 102, 241, 0.3);
+    border-radius: 0.25rem;
+    color: #cbd5e1;
+    cursor: pointer;
+}
+

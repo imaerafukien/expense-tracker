@@ -74,3 +74,25 @@ export function calculateAccountBalanceDelta(
 
     return 0;
 }
+
+/**
+ * Calculates the balance delta for an account handling debt creation or settlement.
+ *
+ * Rules:
+ * - Debt Creation:
+ *   - 'receivable' (lending money): Outflow from account -> Expense delta (-asset / +credit debt)
+ *   - 'payable' (borrowing money): Inflow to account -> Income delta (+asset / -credit debt)
+ * - Debt Settlement:
+ *   - 'receivable' settlement (collecting payment): Inflow to account -> Income delta (+asset / -credit debt)
+ *   - 'payable' settlement (paying off debt): Outflow from account -> Expense delta (-asset / +credit debt)
+ */
+export function calculateDebtBalanceDelta(
+    accountType: 'bank' | 'wallet' | 'cash' | 'credit' | undefined,
+    debtType: 'receivable' | 'payable',
+    amount: number,
+    isSettlement: boolean = false
+): number {
+    const isOutflow = isSettlement ? debtType === 'payable' : debtType === 'receivable';
+    return calculateAccountBalanceDelta(accountType, isOutflow ? 'expense' : 'income', amount, false);
+}
+

@@ -8,7 +8,7 @@ import PeriodSelector from '../components/PeriodSelector';
 import { formatCurrency } from '../utils/formatters';
 import { getInvestments } from '../firebase/db';
 import type { InvestmentHolding } from '../firebase/db';
-import { getCategoryAmounts } from '../utils/categoryAggregation';
+import { getCategoryAmounts, getReceivableSplitAmount } from '../utils/categoryAggregation';
 import { getLeafAccounts } from '../utils/accountHierarchy';
 import {
     buildHierarchicalCategoryBreakdown,
@@ -69,16 +69,26 @@ export default function InsightsPage() {
         let totalExpense = 0;
         let debtCollectionsInflows = 0;
         let debtRepaymentsOutflows = 0;
+        let debtBorrowingsInflows = 0;
+        let debtAdvancesOutflows = 0;
         let investmentWithdrawalsInflows = 0;
         let investmentContributionsOutflows = 0;
 
         periodTransactions.forEach(t => {
-            // GAAP Treatment: Debt principal settlements and Investment Capital Transfers are Balance Sheet financing flows, not operating P&L
+            // GAAP Treatment: Debt principal settlements, Debt/Receivable advances/borrowings, and Investment Capital Transfers are Balance Sheet financing flows, not operating P&L
             if (t.category === 'Debt Repayment') {
                 if (t.type === 'income') {
                     debtCollectionsInflows += t.amount;
                 } else if (t.type === 'expense') {
                     debtRepaymentsOutflows += t.amount;
+                }
+                return;
+            }
+            if (t.category === 'Debt / Receivable' || t.debtType) {
+                if (t.type === 'expense' || t.debtType === 'receivable') {
+                    debtAdvancesOutflows += t.amount;
+                } else if (t.type === 'income' || t.debtType === 'payable') {
+                    debtBorrowingsInflows += t.amount;
                 }
                 return;
             }
@@ -99,7 +109,13 @@ export default function InsightsPage() {
                     amount: t.amount
                 });
             } else if (t.type === 'expense') {
-                totalExpense += t.amount;
+                const splitReceivables = getReceivableSplitAmount(t);
+                const operatingAmount = Math.max(0, t.amount - splitReceivables);
+                totalExpense += operatingAmount;
+                if (splitReceivables > 0) {
+                    debtAdvancesOutflows += splitReceivables;
+                }
+
                 const categoryBreakdown = getCategoryAmounts(t);
                 categoryBreakdown.forEach(({ category, categoryId, amount }) => {
                     expenseEntries.push({
@@ -123,8 +139,8 @@ export default function InsightsPage() {
 
         const netIncome = totalRevenue - totalExpense;
         const savingsRate = totalRevenue > 0 ? (netIncome / totalRevenue) * 100 : 0;
-        const financingInflows = debtCollectionsInflows + investmentWithdrawalsInflows;
-        const financingOutflows = debtRepaymentsOutflows + investmentContributionsOutflows;
+        const financingInflows = debtCollectionsInflows + investmentWithdrawalsInflows + debtBorrowingsInflows;
+        const financingOutflows = debtRepaymentsOutflows + investmentContributionsOutflows + debtAdvancesOutflows;
         const netCashFlow = netIncome + financingInflows - financingOutflows;
 
         return {
@@ -138,6 +154,8 @@ export default function InsightsPage() {
             financingOutflows,
             debtCollectionsInflows,
             debtRepaymentsOutflows,
+            debtBorrowingsInflows,
+            debtAdvancesOutflows,
             investmentWithdrawalsInflows,
             investmentContributionsOutflows,
             netCashFlow
@@ -245,8 +263,8 @@ export default function InsightsPage() {
             const d = tx.date instanceof Date ? tx.date : new Date(tx.date);
             const m = d.getMonth();
             if (m >= 0 && m < 12) {
-                // Debt repayments and Investment capital transfers are financing / balance sheet flows, not operating revenue or expense
-                if (tx.category === 'Debt Repayment' || tx.category === 'Investments') return;
+                // Debt repayments, Debt/Receivable advances/borrowings, and Investment capital transfers are financing / balance sheet flows, not operating revenue or expense
+                if (tx.category === 'Debt Repayment' || tx.category === 'Debt / Receivable' || tx.debtType || tx.category === 'Investments') return;
 
                 if (tx.type === 'income') {
                     monthlyStats[m].income += tx.amount;
@@ -257,7 +275,9 @@ export default function InsightsPage() {
                         amount: tx.amount
                     });
                 } else if (tx.type === 'expense') {
-                    monthlyStats[m].expense += tx.amount;
+                    const splitReceivables = getReceivableSplitAmount(tx);
+                    const operatingAmount = Math.max(0, tx.amount - splitReceivables);
+                    monthlyStats[m].expense += operatingAmount;
                     const categoryBreakdown = getCategoryAmounts(tx);
                     categoryBreakdown.forEach(({ category, categoryId, amount }) => {
                         expenseEntries.push({
@@ -490,6 +510,20 @@ export default function InsightsPage() {
                                         </div>
                                         <table className="statement-table">
                                             <tbody>
+                                                {incomeStatement.debtAdvancesOutflows > 0 && (
+                                                    <tr>
+                                                        <td>Debt Advances / Lending (Asset Outflow)</td>
+                                                        <td className="pct-col">-</td>
+                                                        <td className="amount-col" style={{ color: '#f87171' }}>-{formatCurrency(incomeStatement.debtAdvancesOutflows)}</td>
+                                                    </tr>
+                                                )}
+                                                {incomeStatement.debtBorrowingsInflows > 0 && (
+                                                    <tr>
+                                                        <td>Debt Borrowings / Loans Received (Liability Inflow)</td>
+                                                        <td className="pct-col">-</td>
+                                                        <td className="amount-col" style={{ color: '#34d399' }}>+{formatCurrency(incomeStatement.debtBorrowingsInflows)}</td>
+                                                    </tr>
+                                                )}
                                                 {incomeStatement.debtCollectionsInflows > 0 && (
                                                     <tr>
                                                         <td>Debt Principal Collections (A/R Settled)</td>

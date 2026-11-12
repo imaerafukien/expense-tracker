@@ -68,12 +68,30 @@ export interface Contact {
 export type DebtType = 'receivable' | 'payable';
 export type DebtStatus = 'pending' | 'partial' | 'settled';
 
+// -----------------------------------------------------------------------------
+// CategorySplit: Itemized breakdown line with Accounts Receivable attribution
+// -----------------------------------------------------------------------------
+export interface CategorySplit {
+    id?: string;
+    category: string;
+    categoryId?: string;
+    amount: number;
+    notes?: string;
+    isReceivable?: boolean;        // True if this line item was paid for someone else
+    contactId?: string;           // Target contact who owes the user money
+    contactName?: string;         // Cached display name
+    debtRecordId?: string;        // Linked debt_records document ID
+}
+
 export interface DebtRecord {
     id?: string;
     userId: string;
     contactId: string;
     contactName: string;
     transactionId?: string; // Linked source expense/receipt transaction
+    accountId?: string; // Linked leaf account ID (null if unlinked IOU)
+    accountName?: string; // Cached leaf account name
+    isSplitItem?: boolean; // True if created from a split expense line item
     type: DebtType;
     amount: number;
     amountSettled: number;
@@ -92,10 +110,11 @@ export interface DebtPayment {
     debtRecordId: string;
     contactId: string;
     amount: number;
-    paymentAccountId: string; // Account where money was received or paid from
+    paymentAccountId?: string; // Account where money was received or paid from
+    paymentAccountName?: string;
     date: Date;
     note?: string;
-    createdAt: Date;
+    createdAt?: Date;
 }
 
 // -----------------------------------------------------------------------------

@@ -294,6 +294,23 @@ The copilot agent must enforce these rules at all times:
 
 ---
 
+### F15: Linked Debt & Account Flow
+
+**Status**: ✅ Completed
+
+**Description**: Full bidirectional double-entry integration connecting debts and accounts receivable/payable with leaf cash/bank/wallet/credit accounts, the main transactions ledger, and GAAP financial statements. Related to GitHub Issue [#19](https://github.com/imaerafukien/expense-tracker/issues/19) / Linear `AGE-13`.
+
+**Acceptance Criteria**:
+- [x] Direct Lending / Borrowing: Users can record whole-transaction loans/borrowings from `AddTransactionModal` ("Debt / Receivable" type) or `DebtTrackerPage`, immediately adjusting leaf account balance and contact balance while keeping personal living expenses unpolluted
+- [x] Split-Expense Receivables: When an expense transaction is split across multiple categories, individual rows can be marked as `"Paid for someone else (Receivable)"` with a chosen contact; leaf account is charged the grand total, personal expenses reflect only personal consumption, and a linked `DebtRecord` is created for the contact
+- [x] Leaf Account Default: Add Debt modal on `/debts` defaults to user's default leaf account (wallet/bank/cash) with an explicit `"Unlinked / Historical IOU"` option, preventing parent group headers from receiving direct balance writes
+- [x] Dynamic Settlement Copy: Debt settlement modal dynamically renders symmetric copy: `"Collect Payment (Receivable) -> Deposit into Account (+Balance)"` vs `"Pay Debt (Payable) -> Pay from Account (-Balance)"`
+- [x] Bidirectional Atomic Reversal: Deleting a transaction or debt record atomically rolls back account balances, contact balances, and linked opposite documents in `transactions` or `debt_records` with zero orphan records
+- [x] GAAP Financial Statements: Both whole-transaction debts and itemized receivable split amounts are strictly excluded from Operating Expenses on `/insights` (P&L and 12-Month Annual Overview), routing into Non-Operating Financing cash flows
+
+
+---
+
 ## Evaluation & Testing Spec
 
 ### Copilot Evals

@@ -14,6 +14,9 @@ import {
 import { db } from './config';
 import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
 import type { Account } from './accounts';
+import type { DebtRecord, CategorySplit } from '../types/accounting';
+
+export type { CategorySplit };
 
 export interface TransactionItem {
     name: string;
@@ -23,6 +26,8 @@ export interface TransactionItem {
     categoryId?: string;
     assignedContactId?: string;
     assignedContactName?: string;
+    isReceivable?: boolean;
+    debtRecordId?: string;
 }
 
 export interface Transaction {
@@ -44,6 +49,14 @@ export interface Transaction {
     receiptPurged?: boolean;
     receiptPurgedAt?: Date;
     itemizedBreakdown?: TransactionItem[];
+    categorySplits?: CategorySplit[];
+
+    // Linked Debt Metadata
+    contactId?: string;
+    contactName?: string;
+    debtType?: 'receivable' | 'payable';
+    debtRecordId?: string;
+    linkedDebtRecordIds?: string[];
     createdAt?: Date;
 }
 
@@ -51,6 +64,7 @@ export interface Transaction {
  * Atomically adds multiple transactions in a single Firestore transaction.
  * Deduplicates account reads and aggregates balance deltas per account to avoid
  * document contention when batch-adding multiple rows referencing the same wallet/account.
+ * Also handles receivable split line items linking to debt_records and contacts.
  */
 export const addTransactionsBatch = async (transactions: Transaction[]): Promise<string[]> => {
     if (!transactions || transactions.length === 0) {
@@ -71,8 +85,9 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
         return await runTransaction(db, async (txn) => {
             // Phase 1: All Reads First
             // Firestore transactions strictly require all reads (txn.get) to precede all writes (txn.set / txn.update).
-            // We collect all unique accounts touched across all transactions to deduplicate reads.
+            // We collect all unique accounts and contacts touched across all transactions.
             const uniqueAccountRefs = new Map<string, DocumentReference>();
+            const uniqueContactRefs = new Map<string, DocumentReference>();
 
             for (const tx of transactions) {
                 if (tx.userId && tx.accountId) {
@@ -87,6 +102,16 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                         uniqueAccountRefs.set(destKey, doc(db, 'users', tx.userId, 'accounts', tx.toAccountId));
                     }
                 }
+                if (tx.categorySplits) {
+                    for (const split of tx.categorySplits) {
+                        if (split.isReceivable && split.contactId && tx.userId) {
+                            const contactKey = `${tx.userId}:::${split.contactId}`;
+                            if (!uniqueContactRefs.has(contactKey)) {
+                                uniqueContactRefs.set(contactKey, doc(db, 'users', tx.userId, 'contacts', split.contactId));
+                            }
+                        }
+                    }
+                }
             }
 
             // Read all account snapshots inside the transaction
@@ -98,6 +123,13 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                     type: snap.exists() ? (snap.data()?.type as Account['type'] | undefined) : undefined,
                     ref: accRef
                 });
+            }
+
+            // Read all contact snapshots inside the transaction
+            const contactSnapshots = new Map<string, { exists: boolean; ref: DocumentReference }>();
+            for (const [key, cRef] of uniqueContactRefs.entries()) {
+                const snap = await txn.get(cRef);
+                contactSnapshots.set(key, { exists: snap.exists(), ref: cRef });
             }
 
             // Phase 2: All Writes & Balance Delta Aggregation
@@ -115,8 +147,50 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
 
             for (const tx of transactions) {
                 const newDocRef = doc(collection(db, 'users', tx.userId, 'transactions'));
+                const linkedDebtRecordIds: string[] = [];
+
+                // Create linked debt_records for receivable split rows
+                if (tx.categorySplits && tx.categorySplits.length > 0) {
+                    for (const split of tx.categorySplits) {
+                        if (split.isReceivable && split.contactId && split.amount > 0) {
+                            const debtRef = doc(collection(db, 'users', tx.userId, 'debt_records'));
+                            split.debtRecordId = debtRef.id;
+                            linkedDebtRecordIds.push(debtRef.id);
+
+                            const debtPayload = cleanFirestoreData({
+                                userId: tx.userId,
+                                contactId: split.contactId,
+                                contactName: split.contactName || 'Contact',
+                                transactionId: newDocRef.id,
+                                accountId: tx.accountId,
+                                accountName: tx.account,
+                                isSplitItem: true,
+                                type: 'receivable',
+                                amount: split.amount,
+                                amountSettled: 0,
+                                remainingAmount: split.amount,
+                                status: 'pending',
+                                notes: split.notes || `Split expense: ${tx.merchant || tx.category || 'Receipt'}`,
+                                createdAt: Timestamp.now(),
+                                updatedAt: Timestamp.now()
+                            });
+                            txn.set(debtRef, debtPayload);
+
+                            const contactKey = `${tx.userId}:::${split.contactId}`;
+                            const cSnap = contactSnapshots.get(contactKey);
+                            if (cSnap && cSnap.exists) {
+                                txn.update(cSnap.ref, {
+                                    currentBalance: increment(split.amount),
+                                    updatedAt: Timestamp.now()
+                                });
+                            }
+                        }
+                    }
+                }
+
                 const rawPayload: Record<string, unknown> = {
                     ...tx,
+                    ...(linkedDebtRecordIds.length > 0 ? { linkedDebtRecordIds } : {}),
                     date: Timestamp.fromDate(tx.date),
                     createdAt: Timestamp.now()
                 };
@@ -170,7 +244,6 @@ export const addTransaction = async (transaction: Transaction): Promise<string> 
     }
 };
 
-
 export async function updateTransaction(
     userIdOrTxId: string,
     txIdOrUpdates: string | Partial<Transaction>,
@@ -215,6 +288,23 @@ export async function updateTransaction(
                     const accRef = doc(db, 'users', userId, 'accounts', accId);
                     const snap = await txn.get(accRef);
                     accountSnaps.set(accId, snap);
+                }
+            }
+
+            // Linked debt doc read if present
+            let linkedDebtRef: DocumentReference | undefined;
+            let linkedDebtData: DebtRecord | undefined;
+            let linkedDebtContactRef: DocumentReference | undefined;
+            if (oldTx.debtRecordId) {
+                linkedDebtRef = doc(db, 'users', userId, 'debt_records', oldTx.debtRecordId);
+                const lSnap = await txn.get(linkedDebtRef);
+                if (lSnap.exists()) {
+                    linkedDebtData = lSnap.data() as DebtRecord;
+                    const cId = linkedDebtData.contactId || oldTx.contactId;
+                    if (cId) {
+                        linkedDebtContactRef = doc(db, 'users', userId, 'contacts', cId);
+                        await txn.get(linkedDebtContactRef);
+                    }
                 }
             }
 
@@ -265,6 +355,26 @@ export async function updateTransaction(
                     txn.update(accRef, { balance: increment(delta) });
                 }
             }
+
+            // Update linked debt record if amount changed
+            if (linkedDebtRef && linkedDebtData && typeof newAmount === 'number' && newAmount !== oldTx.amount) {
+                if (oldTx.category === 'Debt / Receivable') {
+                    const diff = newAmount - oldTx.amount;
+                    const newRem = Math.max(0, (linkedDebtData.remainingAmount ?? linkedDebtData.amount) + diff);
+                    txn.update(linkedDebtRef, {
+                        amount: newAmount,
+                        remainingAmount: newRem,
+                        updatedAt: Timestamp.now()
+                    });
+                    if (linkedDebtContactRef) {
+                        const contactDelta = linkedDebtData.type === 'receivable' ? diff : -diff;
+                        txn.update(linkedDebtContactRef, {
+                            currentBalance: increment(contactDelta),
+                            updatedAt: Timestamp.now()
+                        });
+                    }
+                }
+            }
         });
     } catch (error) {
         console.error("Error updating transaction: ", error);
@@ -283,6 +393,7 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
 
             const data = snap.data() as Transaction;
 
+            // Phase 1: Reads
             let sourceAccRef: DocumentReference | undefined;
             let sourceAccountType: Account['type'] | undefined;
             if (data.accountId && userId) {
@@ -303,7 +414,46 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                 }
             }
 
-            // --- Writes ---
+            // Linked whole debt record
+            let debtRef: DocumentReference | undefined;
+            let debtData: DebtRecord | undefined;
+            let debtContactRef: DocumentReference | undefined;
+            if (data.debtRecordId) {
+                debtRef = doc(db, 'users', userId, 'debt_records', data.debtRecordId);
+                const debtSnap = await txn.get(debtRef);
+                if (debtSnap.exists()) {
+                    debtData = debtSnap.data() as DebtRecord;
+                    const cId = debtData.contactId || data.contactId;
+                    if (cId) {
+                        debtContactRef = doc(db, 'users', userId, 'contacts', cId);
+                        await txn.get(debtContactRef);
+                    }
+                }
+            }
+
+            // Linked split receivables
+            const linkedDebtItems: Array<{
+                debtRef: DocumentReference;
+                debtData: DebtRecord;
+                contactRef?: DocumentReference;
+            }> = [];
+            if (data.linkedDebtRecordIds && data.linkedDebtRecordIds.length > 0) {
+                for (const lId of data.linkedDebtRecordIds) {
+                    const lRef = doc(db, 'users', userId, 'debt_records', lId);
+                    const lSnap = await txn.get(lRef);
+                    if (lSnap.exists()) {
+                        const lData = lSnap.data() as DebtRecord;
+                        let lContactRef: DocumentReference | undefined;
+                        if (lData.contactId) {
+                            lContactRef = doc(db, 'users', userId, 'contacts', lData.contactId);
+                            await txn.get(lContactRef);
+                        }
+                        linkedDebtItems.push({ debtRef: lRef, debtData: lData, contactRef: lContactRef });
+                    }
+                }
+            }
+
+            // Phase 2: Writes
             txn.delete(docRef);
 
             if (sourceAccRef && typeof data.amount === 'number') {
@@ -314,6 +464,50 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             if (destAccRef && typeof data.amount === 'number') {
                 const reverseDestDelta = -calculateAccountBalanceDelta(destAccountType, data.type, data.amount, true);
                 txn.update(destAccRef, { balance: increment(reverseDestDelta) });
+            }
+
+            if (debtRef && debtData) {
+                if (data.category === 'Debt Repayment') {
+                    // Revert settlement
+                    const newSettled = Math.max(0, (debtData.amountSettled || 0) - data.amount);
+                    const newRemaining = Math.min(debtData.amount, (debtData.remainingAmount ?? 0) + data.amount);
+                    const newStatus = newSettled <= 0.001 ? 'pending' : 'partial';
+                    txn.update(debtRef, {
+                        amountSettled: newSettled,
+                        remainingAmount: newRemaining,
+                        status: newStatus,
+                        settledAt: null,
+                        updatedAt: Timestamp.now()
+                    });
+                    if (debtContactRef) {
+                        const revDelta = debtData.type === 'receivable' ? data.amount : -data.amount;
+                        txn.update(debtContactRef, {
+                            currentBalance: increment(revDelta),
+                            updatedAt: Timestamp.now()
+                        });
+                    }
+                } else {
+                    // Whole transaction debt creation (category === 'Debt / Receivable')
+                    txn.delete(debtRef);
+                    if (debtContactRef) {
+                        const revDelta = debtData.type === 'receivable' ? -debtData.amount : debtData.amount;
+                        txn.update(debtContactRef, {
+                            currentBalance: increment(revDelta),
+                            updatedAt: Timestamp.now()
+                        });
+                    }
+                }
+            }
+
+            for (const item of linkedDebtItems) {
+                txn.delete(item.debtRef);
+                if (item.contactRef) {
+                    const revDelta = item.debtData.type === 'receivable' ? -item.debtData.amount : item.debtData.amount;
+                    txn.update(item.contactRef, {
+                        currentBalance: increment(revDelta),
+                        updatedAt: Timestamp.now()
+                    });
+                }
             }
         });
     } catch (error) {
