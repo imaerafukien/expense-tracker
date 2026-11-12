@@ -11,6 +11,7 @@ import { useReceiptDropZone } from '../hooks/useReceiptDropZone';
 import { deleteTransaction, type Transaction } from '../firebase/db';
 
 import { resolveLeafAccountName, resolveCategoryName } from '../utils/quickAddParser';
+import { getReceivableSplitAmount } from '../utils/categoryAggregation';
 
 import AddTransactionModal from '../components/AddTransactionModal';
 import BalanceChart from '../components/BalanceChart';
@@ -109,10 +110,16 @@ export default function Dashboard() {
         let income = 0;
         let expense = 0;
         periodTransactions.forEach(tx => {
-            // GAAP Alignment: Debt settlements are financing flows, not operating revenue/expense
-            if (tx.category === 'Debt Repayment') return;
-            if (tx.type === 'income') income += tx.amount;
-            if (tx.type === 'expense') expense += tx.amount;
+            // GAAP Alignment: Debt repayments, Debt/Receivable advances/borrowings, and Investment capital transfers are financing / balance sheet flows, not operating revenue or expense
+            if (tx.category === 'Debt Repayment' || tx.category === 'Debt / Receivable' || tx.debtType || tx.category === 'Investments') return;
+
+            if (tx.type === 'income') {
+                income += tx.amount;
+            } else if (tx.type === 'expense') {
+                const splitReceivables = getReceivableSplitAmount(tx);
+                const operatingAmount = Math.max(0, tx.amount - splitReceivables);
+                expense += operatingAmount;
+            }
         });
         return {
             periodIncome: income,

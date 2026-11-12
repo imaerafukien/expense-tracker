@@ -308,6 +308,47 @@ export async function updateTransaction(
                 }
             }
 
+            let newContactRef: DocumentReference | undefined;
+            const effectiveOldContactId = linkedDebtData?.contactId || oldTx.contactId;
+            if (updates.contactId && updates.contactId !== effectiveOldContactId) {
+                newContactRef = doc(db, 'users', userId, 'contacts', updates.contactId);
+                await txn.get(newContactRef);
+            }
+
+            const oldSplitDebtItems: Array<{
+                debtRef: DocumentReference;
+                debtData: DebtRecord;
+                contactRef?: DocumentReference;
+            }> = [];
+            if (oldTx.linkedDebtRecordIds && oldTx.linkedDebtRecordIds.length > 0 && updates.categorySplits) {
+                for (const lId of oldTx.linkedDebtRecordIds) {
+                    const lRef = doc(db, 'users', userId, 'debt_records', lId);
+                    const lSnap = await txn.get(lRef);
+                    if (lSnap.exists()) {
+                        const lData = lSnap.data() as DebtRecord;
+                        let lContactRef: DocumentReference | undefined;
+                        if (lData.contactId) {
+                            lContactRef = doc(db, 'users', userId, 'contacts', lData.contactId);
+                            await txn.get(lContactRef);
+                        }
+                        oldSplitDebtItems.push({ debtRef: lRef, debtData: lData, contactRef: lContactRef });
+                    }
+                }
+            }
+
+            const newSplitContactRefs = new Map<string, DocumentReference>();
+            if (updates.categorySplits) {
+                for (const split of updates.categorySplits) {
+                    if (split.isReceivable && split.contactId) {
+                        if (!newSplitContactRefs.has(split.contactId)) {
+                            const cRef = doc(db, 'users', userId, 'contacts', split.contactId);
+                            await txn.get(cRef);
+                            newSplitContactRefs.set(split.contactId, cRef);
+                        }
+                    }
+                }
+            }
+
             // Calculate balance deltas for all touched accounts
             const deltas = new Map<string, number>();
             const applyDelta = (accId: string, delta: number) => {
@@ -345,6 +386,58 @@ export async function updateTransaction(
             }
             delete rawPayload.id;
             delete rawPayload.userId; // Enforce immutable userId for security rules
+
+            // Synchronize split expense receivable lines if categorySplits updated
+            if (updates.categorySplits) {
+                for (const item of oldSplitDebtItems) {
+                    txn.delete(item.debtRef);
+                    if (item.contactRef) {
+                        const revDelta = item.debtData.type === 'receivable' ? -item.debtData.amount : item.debtData.amount;
+                        txn.update(item.contactRef, {
+                            currentBalance: increment(revDelta),
+                            updatedAt: Timestamp.now()
+                        });
+                    }
+                }
+
+                const updatedLinkedDebtIds: string[] = [];
+                for (const split of updates.categorySplits) {
+                    if (split.isReceivable && split.contactId && split.amount > 0) {
+                        const newDebtRef = doc(collection(db, 'users', userId, 'debt_records'));
+                        split.debtRecordId = newDebtRef.id;
+                        updatedLinkedDebtIds.push(newDebtRef.id);
+
+                        const debtPayload = cleanFirestoreData({
+                            userId,
+                            contactId: split.contactId,
+                            contactName: split.contactName || 'Contact',
+                            transactionId,
+                            accountId: newAccountId,
+                            accountName: updates.account || oldTx.account,
+                            isSplitItem: true,
+                            type: 'receivable',
+                            amount: split.amount,
+                            amountSettled: 0,
+                            remainingAmount: split.amount,
+                            status: 'pending',
+                            notes: split.notes || `Split expense: ${updates.merchant || oldTx.merchant || updates.category || 'Receipt'}`,
+                            createdAt: Timestamp.now(),
+                            updatedAt: Timestamp.now()
+                        });
+                        txn.set(newDebtRef, debtPayload);
+
+                        const cRef = newSplitContactRefs.get(split.contactId);
+                        if (cRef) {
+                            txn.update(cRef, {
+                                currentBalance: increment(split.amount),
+                                updatedAt: Timestamp.now()
+                            });
+                        }
+                    }
+                }
+                rawPayload.linkedDebtRecordIds = updatedLinkedDebtIds;
+            }
+
             const payload = cleanFirestoreData(rawPayload);
             txn.update(txRef, payload);
 
@@ -356,20 +449,53 @@ export async function updateTransaction(
                 }
             }
 
-            // Update linked debt record if amount changed
-            if (linkedDebtRef && linkedDebtData && typeof newAmount === 'number' && newAmount !== oldTx.amount) {
-                if (oldTx.category === 'Debt / Receivable') {
-                    const diff = newAmount - oldTx.amount;
-                    const newRem = Math.max(0, (linkedDebtData.remainingAmount ?? linkedDebtData.amount) + diff);
-                    txn.update(linkedDebtRef, {
-                        amount: newAmount,
-                        remainingAmount: newRem,
-                        updatedAt: Timestamp.now()
-                    });
-                    if (linkedDebtContactRef) {
+            // Update linked debt record if amount, contact, or metadata changed
+            if (linkedDebtRef && linkedDebtData && oldTx.category === 'Debt / Receivable') {
+                const effectiveNewAmount = typeof newAmount === 'number' ? newAmount : oldTx.amount;
+                const diff = effectiveNewAmount - oldTx.amount;
+                const newRem = Math.max(0, (linkedDebtData.remainingAmount ?? linkedDebtData.amount) + diff);
+                const debtUpdates: Record<string, unknown> = {
+                    amount: effectiveNewAmount,
+                    remainingAmount: newRem,
+                    updatedAt: Timestamp.now()
+                };
+                if (updates.contactId) {
+                    debtUpdates.contactId = updates.contactId;
+                    debtUpdates.contactName = updates.contactName || linkedDebtData.contactName;
+                }
+                if (newAccountId) {
+                    debtUpdates.accountId = newAccountId;
+                    debtUpdates.accountName = updates.account || oldTx.account;
+                }
+                if (updates.note !== undefined) {
+                    debtUpdates.notes = updates.note;
+                }
+                if (updates.debtType) {
+                    debtUpdates.type = updates.debtType;
+                }
+                txn.update(linkedDebtRef, debtUpdates);
+
+                if (!updates.contactId || updates.contactId === effectiveOldContactId) {
+                    if (linkedDebtContactRef && diff !== 0) {
                         const contactDelta = linkedDebtData.type === 'receivable' ? diff : -diff;
                         txn.update(linkedDebtContactRef, {
                             currentBalance: increment(contactDelta),
+                            updatedAt: Timestamp.now()
+                        });
+                    }
+                } else {
+                    if (linkedDebtContactRef) {
+                        const oldRevDelta = linkedDebtData.type === 'receivable' ? -oldTx.amount : oldTx.amount;
+                        txn.update(linkedDebtContactRef, {
+                            currentBalance: increment(oldRevDelta),
+                            updatedAt: Timestamp.now()
+                        });
+                    }
+                    if (newContactRef) {
+                        const targetType = updates.debtType || linkedDebtData.type;
+                        const newFwdDelta = targetType === 'receivable' ? effectiveNewAmount : -effectiveNewAmount;
+                        txn.update(newContactRef, {
+                            currentBalance: increment(newFwdDelta),
                             updatedAt: Timestamp.now()
                         });
                     }
@@ -488,6 +614,9 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                     }
                 } else {
                     // Whole transaction debt creation (category === 'Debt / Receivable')
+                    if ((debtData.amountSettled || 0) > 0.001) {
+                        throw new Error('Cannot delete a debt transaction that has existing settlement payments. Please delete or revert the settlement payments first.');
+                    }
                     txn.delete(debtRef);
                     if (debtContactRef) {
                         const revDelta = debtData.type === 'receivable' ? -debtData.amount : debtData.amount;
@@ -500,6 +629,9 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             }
 
             for (const item of linkedDebtItems) {
+                if ((item.debtData.amountSettled || 0) > 0.001) {
+                    throw new Error(`Cannot delete split transaction: linked debt for ${item.debtData.contactName || 'contact'} has existing settlement payments. Please delete the settlements first.`);
+                }
                 txn.delete(item.debtRef);
                 if (item.contactRef) {
                     const revDelta = item.debtData.type === 'receivable' ? -item.debtData.amount : item.debtData.amount;

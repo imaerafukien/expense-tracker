@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Transaction } from '../firebase/db';
 import { formatCurrency } from '../utils/formatters';
+import { getReceivableSplitAmount } from '../utils/categoryAggregation';
 import { useFinancialData } from '../context/FinancialDataContext';
 import './SheetLedger.css';
 
@@ -94,13 +95,13 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
         return 'status-expense';
     };
 
-    // Summary calculations for the bottom status bar
+    // Summary calculations for the bottom status bar (GAAP operating cash flows)
     const totalOutflow = transactions
-        .filter(t => t.type === 'expense' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable')
-        .reduce((sum, t) => sum + t.amount, 0);
+        .filter(t => t.type === 'expense' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments')
+        .reduce((sum, t) => sum + Math.max(0, t.amount - getReceivableSplitAmount(t)), 0);
 
     const totalInflow = transactions
-        .filter(t => t.type === 'income' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable')
+        .filter(t => t.type === 'income' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments')
         .reduce((sum, t) => sum + t.amount, 0);
 
     return (

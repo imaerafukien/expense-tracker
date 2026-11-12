@@ -554,20 +554,39 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                         isValid: true,
                         errors: {}
                     });
-                    debtActions.push({
-                        userId: user.uid,
-                        contactId: row.contactId!,
-                        contactName: row.contactName || contactsList.find(c => c.id === row.contactId)?.name || 'Contact',
-                        accountId: selectedAcc?.id || row.accountId || undefined,
-                        accountName: selectedAcc?.name || row.account || undefined,
-                        type: row.debtType || 'receivable',
-                        amount: amountCheck.parsedAmount!,
-                        amountSettled: 0,
-                        remainingAmount: amountCheck.parsedAmount!,
-                        status: 'pending',
-                        notes: row.note || row.merchant || (row.debtType === 'payable' ? `Borrowed from ${row.contactName}` : `Lent to ${row.contactName}`),
-                        createdAt: dateCheck.parsedDate!
-                    });
+                    if (isEditMode) {
+                        const isReceivable = (row.debtType || 'receivable') === 'receivable';
+                        regularTxPayloads.push({
+                            userId: user.uid,
+                            type: isReceivable ? 'expense' : 'income',
+                            amount: amountCheck.parsedAmount!,
+                            category: 'Debt / Receivable',
+                            debtType: row.debtType || 'receivable',
+                            contactId: row.contactId,
+                            contactName: row.contactName || contactsList.find(c => c.id === row.contactId)?.name || 'Contact',
+                            account: selectedAcc?.name || row.account,
+                            accountId: selectedAcc?.id || row.accountId,
+                            merchant: row.merchant,
+                            note: row.note || (row.debtType === 'payable' ? `Borrowed from ${row.contactName}` : `Lent to ${row.contactName}`),
+                            date: dateCheck.parsedDate!,
+                            debtRecordId: transactionToEdit?.debtRecordId
+                        });
+                    } else {
+                        debtActions.push({
+                            userId: user.uid,
+                            contactId: row.contactId!,
+                            contactName: row.contactName || contactsList.find(c => c.id === row.contactId)?.name || 'Contact',
+                            accountId: selectedAcc?.id || row.accountId || undefined,
+                            accountName: selectedAcc?.name || row.account || undefined,
+                            type: row.debtType || 'receivable',
+                            amount: amountCheck.parsedAmount!,
+                            amountSettled: 0,
+                            remainingAmount: amountCheck.parsedAmount!,
+                            status: 'pending',
+                            notes: row.note || row.merchant || (row.debtType === 'payable' ? `Borrowed from ${row.contactName}` : `Lent to ${row.contactName}`),
+                            createdAt: dateCheck.parsedDate!
+                        });
+                    }
                 }
                 continue;
             }

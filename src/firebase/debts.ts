@@ -294,6 +294,10 @@ export const deleteDebtRecord = async (userId: string, debtRecordId: string): Pr
 
             const debtData = debtSnap.data() as DebtRecord;
 
+            if ((debtData.amountSettled || 0) > 0.001) {
+                throw new Error('Cannot delete a debt record that has recorded settlements. Please delete or revert the settlement payments first.');
+            }
+
             // Phase 1: Reads
             const contactRef = doc(db, 'users', userId, 'contacts', debtData.contactId);
             const contactSnap = await txn.get(contactRef);
@@ -308,7 +312,7 @@ export const deleteDebtRecord = async (userId: string, debtRecordId: string): Pr
                 const txSnap = await txn.get(txRef);
                 if (txSnap.exists()) {
                     txData = txSnap.data() as Transaction;
-                    if (txData.accountId) {
+                    if (txData.accountId && !debtData.isSplitItem) {
                         accRef = doc(db, 'users', userId, 'accounts', txData.accountId);
                         const accSnap = await txn.get(accRef);
                         if (accSnap.exists()) {
@@ -316,7 +320,7 @@ export const deleteDebtRecord = async (userId: string, debtRecordId: string): Pr
                         }
                     }
                 }
-            } else if (debtData.accountId) {
+            } else if (debtData.accountId && !debtData.isSplitItem) {
                 accRef = doc(db, 'users', userId, 'accounts', debtData.accountId);
                 const accSnap = await txn.get(accRef);
                 if (accSnap.exists()) {
@@ -336,10 +340,28 @@ export const deleteDebtRecord = async (userId: string, debtRecordId: string): Pr
             }
 
             if (txRef && txData) {
-                txn.delete(txRef);
+                if (debtData.isSplitItem) {
+                    const updatedLinkedIds = (txData.linkedDebtRecordIds || []).filter(id => id !== debtRecordId);
+                    const updatedSplits = (txData.categorySplits || []).map(split => {
+                        if (split.debtRecordId === debtRecordId) {
+                            return {
+                                ...split,
+                                isReceivable: false,
+                                debtRecordId: undefined
+                            };
+                        }
+                        return split;
+                    });
+                    txn.update(txRef, cleanFirestoreData({
+                        linkedDebtRecordIds: updatedLinkedIds,
+                        categorySplits: updatedSplits
+                    }));
+                } else {
+                    txn.delete(txRef);
+                }
             }
 
-            if (accRef) {
+            if (accRef && !debtData.isSplitItem) {
                 const revAccDelta = -calculateDebtBalanceDelta(accType, debtData.type, debtData.amount, false);
                 txn.update(accRef, { balance: increment(revAccDelta) });
             }

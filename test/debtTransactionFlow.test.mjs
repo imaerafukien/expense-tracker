@@ -93,3 +93,132 @@ test('10. Whole-Transaction Debt: Category Debt / Receivable returns empty opera
     const operatingTotal = amounts.filter(a => a.category !== 'Debt / Receivable').reduce((sum, a) => sum + a.amount, 0);
     assert.strictEqual(operatingTotal, 0);
 });
+
+test('11. Home Dashboard KPI: Excludes whole-transaction debt and split receivables from operating metrics', () => {
+    const transactions = [
+        // Operating income
+        { type: 'income', amount: 50000, category: 'Salary' },
+        // Operating expense
+        { type: 'expense', amount: 2000, category: 'Utilities' },
+        // Whole debt loan (should be excluded from operating expense)
+        { type: 'expense', amount: 5000, category: 'Debt / Receivable', debtType: 'receivable' },
+        // Whole debt borrowing (should be excluded from operating income)
+        { type: 'income', amount: 3000, category: 'Debt / Receivable', debtType: 'payable' },
+        // Debt settlement (should be excluded)
+        { type: 'income', amount: 1000, category: 'Debt Repayment' },
+        // Split expense with ₱1,000 receivable (Shopwise)
+        {
+            type: 'expense',
+            amount: 8723.98,
+            category: 'Groceries',
+            categorySplits: [
+                { category: 'Food & Drinks', amount: 7723.98 },
+                { category: 'Account Receivable', amount: 1000.00, isReceivable: true, contactId: 'c1' }
+            ]
+        }
+    ];
+
+    let income = 0;
+    let expense = 0;
+    transactions.forEach(tx => {
+        if (tx.category === 'Debt Repayment' || tx.category === 'Debt / Receivable' || tx.debtType || tx.category === 'Investments') return;
+        if (tx.type === 'income') {
+            income += tx.amount;
+        } else if (tx.type === 'expense') {
+            const splitReceivables = getReceivableSplitAmount(tx);
+            expense += Math.max(0, tx.amount - splitReceivables);
+        }
+    });
+
+    assert.strictEqual(income, 50000);
+    assert.strictEqual(Math.round(expense * 100) / 100, 9723.98); // 2000 utilities + 7723.98 Shopwise operating
+    assert.strictEqual(Math.round((income - expense) * 100) / 100, 40276.02);
+});
+
+test('12. SheetLedger Status Bar: Computes operating outflow subtracting split receivables', () => {
+    const transactions = [
+        { type: 'expense', amount: 2000, category: 'Utilities' },
+        { type: 'expense', amount: 5000, category: 'Debt / Receivable', debtType: 'receivable' },
+        {
+            type: 'expense',
+            amount: 8723.98,
+            category: 'Groceries',
+            categorySplits: [
+                { category: 'Food & Drinks', amount: 7723.98 },
+                { category: 'Account Receivable', amount: 1000.00, isReceivable: true }
+            ]
+        }
+    ];
+
+    const totalOutflow = transactions
+        .filter(t => t.type === 'expense' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments')
+        .reduce((sum, t) => sum + Math.max(0, t.amount - getReceivableSplitAmount(t)), 0);
+
+    assert.strictEqual(Math.round(totalOutflow * 100) / 100, 9723.98);
+});
+
+test('13. Debt Settlement Reversal: Restores remaining amount and updates status to pending', () => {
+    const originalDebt = {
+        amount: 1000,
+        amountSettled: 1000,
+        remainingAmount: 0,
+        status: 'settled'
+    };
+    const settlementTxAmount = 1000;
+
+    const newSettled = Math.max(0, (originalDebt.amountSettled || 0) - settlementTxAmount);
+    const newRemaining = Math.min(originalDebt.amount, (originalDebt.remainingAmount ?? 0) + settlementTxAmount);
+    const newStatus = newSettled <= 0.001 ? 'pending' : 'partial';
+
+    assert.strictEqual(newSettled, 0);
+    assert.strictEqual(newRemaining, 1000);
+    assert.strictEqual(newStatus, 'pending');
+});
+
+test('14. Partial Settlement Reversal: Decrements settled amount and restores partial status', () => {
+    const partiallySettledDebt = {
+        amount: 1000,
+        amountSettled: 600,
+        remainingAmount: 400,
+        status: 'partial'
+    };
+    const settlementTxAmount = 200; // Deleted payment of 200
+
+    const newSettled = Math.max(0, (partiallySettledDebt.amountSettled || 0) - settlementTxAmount);
+    const newRemaining = Math.min(partiallySettledDebt.amount, (partiallySettledDebt.remainingAmount ?? 0) + settlementTxAmount);
+    const newStatus = newSettled <= 0.001 ? 'pending' : 'partial';
+
+    assert.strictEqual(newSettled, 400);
+    assert.strictEqual(newRemaining, 600);
+    assert.strictEqual(newStatus, 'partial');
+});
+
+test('15. Split Item Deletion Invariant: Preserves parent transaction and updates category splits', () => {
+    const parentTx = {
+        id: 'tx_shopwise',
+        amount: 8723.98,
+        linkedDebtRecordIds: ['debt_1', 'debt_2'],
+        categorySplits: [
+            { category: 'Food & Drinks', amount: 7723.98 },
+            { category: 'Account Receivable', amount: 1000.00, isReceivable: true, debtRecordId: 'debt_1' }
+        ]
+    };
+    const targetDebtId = 'debt_1';
+
+    const updatedLinkedIds = (parentTx.linkedDebtRecordIds || []).filter(id => id !== targetDebtId);
+    const updatedSplits = (parentTx.categorySplits || []).map(split => {
+        if (split.debtRecordId === targetDebtId) {
+            return {
+                ...split,
+                isReceivable: false,
+                debtRecordId: undefined
+            };
+        }
+        return split;
+    });
+
+    assert.deepStrictEqual(updatedLinkedIds, ['debt_2']);
+    assert.strictEqual(updatedSplits[1].isReceivable, false);
+    assert.strictEqual(updatedSplits[1].debtRecordId, undefined);
+    assert.strictEqual(parentTx.amount, 8723.98); // Parent transaction amount untouched
+});
