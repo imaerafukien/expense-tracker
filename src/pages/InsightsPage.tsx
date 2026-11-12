@@ -67,16 +67,26 @@ export default function InsightsPage() {
         const expenseEntries: CategoryAmountEntry[] = [];
         let totalRevenue = 0;
         let totalExpense = 0;
-        let financingInflows = 0;
-        let financingOutflows = 0;
+        let debtCollectionsInflows = 0;
+        let debtRepaymentsOutflows = 0;
+        let investmentWithdrawalsInflows = 0;
+        let investmentContributionsOutflows = 0;
 
         periodTransactions.forEach(t => {
             // GAAP Treatment: Debt principal settlements and Investment Capital Transfers are Balance Sheet financing flows, not operating P&L
-            if (t.category === 'Debt Repayment' || t.category === 'Investments') {
+            if (t.category === 'Debt Repayment') {
                 if (t.type === 'income') {
-                    financingInflows += t.amount;
+                    debtCollectionsInflows += t.amount;
                 } else if (t.type === 'expense') {
-                    financingOutflows += t.amount;
+                    debtRepaymentsOutflows += t.amount;
+                }
+                return;
+            }
+            if (t.category === 'Investments') {
+                if (t.type === 'income') {
+                    investmentWithdrawalsInflows += t.amount;
+                } else if (t.type === 'expense') {
+                    investmentContributionsOutflows += t.amount;
                 }
                 return;
             }
@@ -113,6 +123,8 @@ export default function InsightsPage() {
 
         const netIncome = totalRevenue - totalExpense;
         const savingsRate = totalRevenue > 0 ? (netIncome / totalRevenue) * 100 : 0;
+        const financingInflows = debtCollectionsInflows + investmentWithdrawalsInflows;
+        const financingOutflows = debtRepaymentsOutflows + investmentContributionsOutflows;
         const netCashFlow = netIncome + financingInflows - financingOutflows;
 
         return {
@@ -124,6 +136,10 @@ export default function InsightsPage() {
             savingsRate,
             financingInflows,
             financingOutflows,
+            debtCollectionsInflows,
+            debtRepaymentsOutflows,
+            investmentWithdrawalsInflows,
+            investmentContributionsOutflows,
             netCashFlow
         };
     }, [periodTransactions, categories]);
@@ -474,18 +490,32 @@ export default function InsightsPage() {
                                         </div>
                                         <table className="statement-table">
                                             <tbody>
-                                                {incomeStatement.financingInflows > 0 && (
+                                                {incomeStatement.debtCollectionsInflows > 0 && (
                                                     <tr>
                                                         <td>Debt Principal Collections (A/R Settled)</td>
                                                         <td className="pct-col">-</td>
-                                                        <td className="amount-col" style={{ color: '#34d399' }}>+{formatCurrency(incomeStatement.financingInflows)}</td>
+                                                        <td className="amount-col" style={{ color: '#34d399' }}>+{formatCurrency(incomeStatement.debtCollectionsInflows)}</td>
                                                     </tr>
                                                 )}
-                                                {incomeStatement.financingOutflows > 0 && (
+                                                {incomeStatement.debtRepaymentsOutflows > 0 && (
                                                     <tr>
                                                         <td>Debt Principal Repayments (A/P Settled)</td>
                                                         <td className="pct-col">-</td>
-                                                        <td className="amount-col" style={{ color: '#f87171' }}>-{formatCurrency(incomeStatement.financingOutflows)}</td>
+                                                        <td className="amount-col" style={{ color: '#f87171' }}>-{formatCurrency(incomeStatement.debtRepaymentsOutflows)}</td>
+                                                    </tr>
+                                                )}
+                                                {incomeStatement.investmentWithdrawalsInflows > 0 && (
+                                                    <tr>
+                                                        <td>Investment Capital Withdrawals & Redemptions (Asset Transfer In)</td>
+                                                        <td className="pct-col">-</td>
+                                                        <td className="amount-col" style={{ color: '#34d399' }}>+{formatCurrency(incomeStatement.investmentWithdrawalsInflows)}</td>
+                                                    </tr>
+                                                )}
+                                                {incomeStatement.investmentContributionsOutflows > 0 && (
+                                                    <tr>
+                                                        <td>Investment Capital Contributions (Asset Transfer Out)</td>
+                                                        <td className="pct-col">-</td>
+                                                        <td className="amount-col" style={{ color: '#f87171' }}>-{formatCurrency(incomeStatement.investmentContributionsOutflows)}</td>
                                                     </tr>
                                                 )}
                                                 <tr className="statement-total-row">
