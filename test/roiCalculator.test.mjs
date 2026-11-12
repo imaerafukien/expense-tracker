@@ -118,3 +118,63 @@ test('8. calculateHoldingMetrics: Aggregates simple ROI, dividends, and XIRR unl
     assert.strictEqual(metrics.isXirrUnlocked, true);
     assert.ok(metrics.annualizedXirrPct !== null && metrics.annualizedXirrPct > 0);
 });
+
+test('9. XIRR Engine: Accurately converges on negative returns / capital losses (up to -96%)', () => {
+    // 50% loss over 1 year
+    const flowsLoss50 = [
+        { amount: -10000, date: new Date('2023-01-01') },
+        { amount: 5000,   date: new Date('2024-01-01') }
+    ];
+    const xirr50 = calculateXIRR(flowsLoss50);
+    assert.ok(xirr50 !== null);
+    const xirrPct50 = xirr50 * 100;
+    assert.ok(xirrPct50 < -49 && xirrPct50 > -51, `Expected ~ -50%, got ${xirrPct50}%`);
+
+    // Severe 96% loss over 1 year (e.g. crypto crash)
+    const flowsLoss96 = [
+        { amount: -10000, date: new Date('2023-01-01') },
+        { amount: 400,    date: new Date('2024-01-01') }
+    ];
+    const xirr96 = calculateXIRR(flowsLoss96);
+    assert.ok(xirr96 !== null);
+    const xirrPct96 = xirr96 * 100;
+    assert.ok(xirrPct96 < -95 && xirrPct96 > -97, `Expected ~ -96%, got ${xirrPct96}%`);
+});
+
+test('10. calculateHoldingMetrics: Preserves initial capital basis when subsequent contributions are logged', () => {
+    // Initial capital: ₱100,000 on 2023-01-01
+    // Logged contribution: ₱10,000 on 2023-07-01 -> totalInvested = ₱110,000
+    // Current valuation: ₱120,000 on 2024-01-01
+    const holding = {
+        id: 'h2',
+        userId: 'u1',
+        name: 'Growth Stock',
+        categoryId: 'cat1',
+        categoryName: 'Equities',
+        institution: 'COL Financial',
+        totalInvested: 110000,
+        currentValue: 120000,
+        createdAt: new Date('2023-01-01')
+    };
+
+    const logs = [
+        {
+            id: 'l2',
+            userId: 'u1',
+            holdingId: 'h2',
+            holdingName: 'Growth Stock',
+            type: 'contribution',
+            amount: 10000,
+            date: new Date('2023-07-01')
+        }
+    ];
+
+    const today = new Date('2024-01-01');
+    const metrics = calculateHoldingMetrics(holding, logs, today);
+
+    assert.strictEqual(metrics.holdingAgeDays, 365, 'Holding age must reflect original creation date (365 days)');
+    assert.strictEqual(metrics.isXirrUnlocked, true);
+    assert.ok(metrics.annualizedXirrPct !== null, 'XIRR must not diverge or be null');
+    // Expected annualized return is ~9.5%
+    assert.ok(metrics.annualizedXirrPct > 8 && metrics.annualizedXirrPct < 11, `Expected ~9.5%, got ${metrics.annualizedXirrPct}%`);
+});

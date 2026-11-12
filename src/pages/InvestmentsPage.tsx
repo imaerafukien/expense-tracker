@@ -192,29 +192,35 @@ export default function InvestmentsPage() {
     // Portfolio Extended ROI & Dividend Yield
     const portfolioRoi = useMemo(() => {
         const totalValue = holdings.reduce((sum, h) => sum + (h.currentValue || 0), 0);
-        const totalInvested = holdings.reduce((sum, h) => sum + (h.totalInvested || 0), 0);
         const now = new Date();
 
         const cashFlows: CashFlow[] = [];
-        if (logs.length > 0) {
-            for (const log of logs) {
-                if (log.type === 'contribution') {
-                    cashFlows.push({ amount: -Math.abs(log.amount), date: log.date });
-                } else if (log.type === 'withdrawal') {
-                    cashFlows.push({ amount: Math.abs(log.amount), date: log.date });
-                } else if (log.type === 'dividend') {
-                    cashFlows.push({ amount: Math.abs(log.amount), date: log.date });
-                }
+
+        // 1. Initial capital for each holding (totalInvested minus subsequent contribution logs)
+        for (const h of holdings) {
+            const hLogs = logs.filter(l => !h.id || l.holdingId === h.id);
+            const loggedContribs = hLogs
+                .filter(l => l.type === 'contribution')
+                .reduce((sum, l) => sum + (l.amount || 0), 0);
+            const initInvested = Math.max(0, (h.totalInvested || 0) - loggedContribs);
+            if (initInvested > 0) {
+                const hDate = h.createdAt
+                    ? (h.createdAt instanceof Date ? h.createdAt : new Date(h.createdAt))
+                    : new Date(now.getTime() - 30 * 24 * 3600 * 1000);
+                cashFlows.push({ amount: -initInvested, date: hDate });
             }
         }
 
-        if (cashFlows.filter(f => f.amount < 0).length === 0 && totalInvested > 0) {
-            for (const h of holdings) {
-                if (h.totalInvested > 0) {
-                    cashFlows.push({
-                        amount: -h.totalInvested,
-                        date: h.createdAt || new Date(now.getTime() - 30 * 24 * 3600 * 1000)
-                    });
+        // 2. All event logs
+        if (logs.length > 0) {
+            for (const log of logs) {
+                const logDate = log.date instanceof Date ? log.date : new Date(log.date);
+                if (log.type === 'contribution') {
+                    cashFlows.push({ amount: -Math.abs(log.amount), date: logDate });
+                } else if (log.type === 'withdrawal') {
+                    cashFlows.push({ amount: Math.abs(log.amount), date: logDate });
+                } else if (log.type === 'dividend') {
+                    cashFlows.push({ amount: Math.abs(log.amount), date: logDate });
                 }
             }
         }
@@ -225,9 +231,9 @@ export default function InvestmentsPage() {
 
         const earliestDate = cashFlows.length > 0
             ? new Date(Math.min(...cashFlows.map(f => f.date.getTime())))
-            : (holdings[0]?.createdAt || now);
+            : (holdings[0]?.createdAt ? (holdings[0].createdAt instanceof Date ? holdings[0].createdAt : new Date(holdings[0].createdAt)) : now);
         const portfolioAgeDays = Math.max(0, Math.floor((now.getTime() - earliestDate.getTime()) / (1000 * 60 * 60 * 24)));
-        const isXirrUnlocked = portfolioAgeDays >= 30;
+        const isXirrUnlocked = holdings.length > 0 && portfolioAgeDays >= 30;
 
         const rawXirr = isXirrUnlocked ? calculateXIRR(cashFlows) : null;
         const annualizedXirrPct = rawXirr !== null ? rawXirr * 100 : null;
@@ -285,7 +291,13 @@ export default function InvestmentsPage() {
     // Multi-Broker Handlers
     const handleAutoSplitShares = () => {
         const totalSharesNum = parseFloat(holdingQuantity) || 0;
-        const totalInvestedNum = parseFloat(holdingInvested) || 0;
+        let totalInvestedNum = parseFloat(holdingInvested) || 0;
+        if (totalInvestedNum <= 0 && allocations.length > 0) {
+            totalInvestedNum = allocations.reduce((sum, a) => sum + (a.investedAmount || 0), 0);
+            if (totalInvestedNum > 0 && !holdingInvested) {
+                setHoldingInvested(totalInvestedNum.toString());
+            }
+        }
         if (totalSharesNum <= 0 || totalInvestedNum <= 0) return;
         const distributed = autoDistributeBrokerShares(allocations, totalSharesNum, totalInvestedNum);
         setAllocations(distributed);
@@ -332,12 +344,12 @@ export default function InvestmentsPage() {
             institution: showMultiBroker && (!holdingInstitution.trim() || holdingInstitution.trim() === 'Direct')
                 ? 'Multi-Broker'
                 : (holdingInstitution.trim() || 'Direct'),
-            brokerAllocations: validAllocs && validAllocs.length > 0 ? validAllocs : undefined,
-            symbol: holdingSymbol.trim().toUpperCase() || undefined,
-            quantity: qtyNum,
+            brokerAllocations: validAllocs && validAllocs.length > 0 ? validAllocs : (editingHolding ? (null as unknown as BrokerAllocation[]) : undefined),
+            symbol: holdingSymbol.trim().toUpperCase() || (editingHolding ? (null as unknown as string) : undefined),
+            quantity: qtyNum ?? (editingHolding ? (null as unknown as number) : undefined),
             totalInvested: investedNum,
             currentValue: currentValNum,
-            notes: holdingNotes.trim() || undefined,
+            notes: holdingNotes.trim() || (editingHolding ? (null as unknown as string) : undefined),
         };
 
         try {
@@ -591,13 +603,17 @@ export default function InvestmentsPage() {
                                 </div>
                             </div>
                             <div className="metric-val">
-                                {portfolioRoi.isXirrUnlocked && portfolioRoi.annualizedXirrPct !== null
+                                {holdings.length === 0
+                                    ? '—'
+                                    : portfolioRoi.isXirrUnlocked && portfolioRoi.annualizedXirrPct !== null
                                     ? `${portfolioRoi.annualizedXirrPct >= 0 ? '+' : ''}${portfolioRoi.annualizedXirrPct.toFixed(2)}% p.a.`
                                     : `Unlocks in ${Math.max(1, 30 - portfolioRoi.portfolioAgeDays)}d`}
                             </div>
                             <div className={`metric-sub ${portfolioRoi.isXirrUnlocked && portfolioRoi.annualizedXirrPct !== null && portfolioRoi.annualizedXirrPct >= 0 ? 'positive' : ''}`}>
                                 <span title={!portfolioRoi.isXirrUnlocked ? "Annualized XIRR requires at least 30 days of investment history for compounding accuracy" : undefined}>
-                                    {portfolioRoi.isXirrUnlocked && portfolioRoi.annualizedXirrPct !== null
+                                    {holdings.length === 0
+                                        ? 'Add holdings to begin tracking'
+                                        : portfolioRoi.isXirrUnlocked && portfolioRoi.annualizedXirrPct !== null
                                         ? 'Money-weighted annual compound return'
                                         : 'Requires ≥30 days cash flow history'}
                                 </span>
@@ -1209,6 +1225,15 @@ export default function InvestmentsPage() {
                                                     type="text"
                                                     value={editingCatName}
                                                     onChange={e => setEditingCatName(e.target.value)}
+                                                    onKeyDown={e => {
+                                                        if (e.key === 'Enter') {
+                                                            e.preventDefault();
+                                                            handleSaveCategoryEdit(cat.id);
+                                                        } else if (e.key === 'Escape') {
+                                                            e.preventDefault();
+                                                            setEditingCatId(null);
+                                                        }
+                                                    }}
                                                     className="cat-inline-input"
                                                     placeholder="Category name"
                                                     autoFocus

@@ -11,7 +11,8 @@ import {
     Timestamp,
     increment,
     runTransaction,
-    writeBatch
+    writeBatch,
+    deleteField
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
@@ -150,7 +151,27 @@ export const addInvestmentHolding = async (holding: Omit<InvestmentHolding, 'id'
 export const updateInvestmentHolding = async (userId: string, holdingId: string, updates: Partial<InvestmentHolding>): Promise<void> => {
     try {
         const ref = doc(db, 'users', userId, 'investments', holdingId);
-        await updateDoc(ref, cleanFirestoreData({ ...updates, updatedAt: Timestamp.now() }));
+        const payload: Record<string, unknown> = { ...updates, updatedAt: Timestamp.now() };
+
+        // Handle field deletions for optional holding fields
+        if (updates.symbol === '' || (updates.symbol === undefined && 'symbol' in updates) || updates.symbol === null) {
+            payload.symbol = deleteField();
+        }
+        if (updates.notes === '' || (updates.notes === undefined && 'notes' in updates) || updates.notes === null) {
+            payload.notes = deleteField();
+        }
+        if (updates.quantity === null || (updates.quantity === undefined && 'quantity' in updates)) {
+            payload.quantity = deleteField();
+        }
+        if (
+            updates.brokerAllocations === null ||
+            (updates.brokerAllocations === undefined && 'brokerAllocations' in updates) ||
+            (Array.isArray(updates.brokerAllocations) && updates.brokerAllocations.length === 0)
+        ) {
+            payload.brokerAllocations = deleteField();
+        }
+
+        await updateDoc(ref, cleanFirestoreData(payload));
     } catch (err) {
         console.error('Error updating investment holding:', err);
         throw err;

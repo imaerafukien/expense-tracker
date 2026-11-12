@@ -95,17 +95,17 @@ export function calculateXIRR(
             return newRate;
         }
 
-        // If step jumps erratically, fall back to bisection interval check
-        if (Math.abs(newRate - rate) > 2.0) {
+        // If step jumps erratically or diverges out of bounds, fall back to bisection interval check
+        if (Math.abs(newRate - rate) > 2.0 || newRate <= -0.9999 || newRate >= 100.0) {
             break;
         }
 
         rate = newRate;
     }
 
-    // Bisection Fallback on [-0.95, 10.0]
-    let low = -0.95;
-    let high = 10.0;
+    // Bisection Fallback on [-0.9999, 100.0]
+    let low = -0.9999;
+    let high = 100.0;
     let fLow = npv(low);
     let fHigh = npv(high);
 
@@ -175,25 +175,35 @@ export function calculateHoldingMetrics(
     const trailing12mDividendYield = calculateTrailingDividendYield(holdingLogs, currentValue, referenceDate);
 
     // Build CashFlow Array
-    // Outflows: Total initial investment or contribution logs
     const cashFlows: CashFlow[] = [];
+
+    // Sum of logged contributions
+    const loggedContributions = holdingLogs
+        .filter(l => l.type === 'contribution')
+        .reduce((sum, l) => sum + (l.amount || 0), 0);
+
+    // Initial capital contribution (totalInvested minus subsequent contribution logs)
+    const initialInvested = Math.max(0, totalInvested - loggedContributions);
+    if (initialInvested > 0) {
+        const creationDate = holding.createdAt
+            ? (holding.createdAt instanceof Date ? holding.createdAt : new Date(holding.createdAt))
+            : (holdingLogs.length > 0
+                ? new Date(Math.min(...holdingLogs.map(l => (l.date instanceof Date ? l.date : new Date(l.date)).getTime())))
+                : new Date(referenceDate.getTime() - 30 * 24 * 3600 * 1000));
+        cashFlows.push({ amount: -initialInvested, date: creationDate });
+    }
 
     if (holdingLogs.length > 0) {
         for (const log of holdingLogs) {
+            const logDate = log.date instanceof Date ? log.date : new Date(log.date);
             if (log.type === 'contribution') {
-                cashFlows.push({ amount: -Math.abs(log.amount), date: log.date });
+                cashFlows.push({ amount: -Math.abs(log.amount), date: logDate });
             } else if (log.type === 'withdrawal') {
-                cashFlows.push({ amount: Math.abs(log.amount), date: log.date });
+                cashFlows.push({ amount: Math.abs(log.amount), date: logDate });
             } else if (log.type === 'dividend') {
-                cashFlows.push({ amount: Math.abs(log.amount), date: log.date });
+                cashFlows.push({ amount: Math.abs(log.amount), date: logDate });
             }
         }
-    }
-
-    // If no contribution logs exist, use holding creation or initial investment
-    if (cashFlows.filter(f => f.amount < 0).length === 0 && totalInvested > 0) {
-        const creationDate = holding.createdAt || new Date(referenceDate.getTime() - 30 * 24 * 3600 * 1000);
-        cashFlows.push({ amount: -totalInvested, date: creationDate });
     }
 
     // Terminal valuation flow on referenceDate
