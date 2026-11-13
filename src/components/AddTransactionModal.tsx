@@ -1095,8 +1095,8 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                                     <span>Paid for someone</span>
                                                                 </label>
                                                             </div>
-                                                            {split.isReceivable && (
-                                                                <div className="split-col-contact">
+                                                            <div className="split-col-contact">
+                                                                {split.isReceivable ? (
                                                                     <Combobox
                                                                         value={split.contactId || ''}
                                                                         onChange={(val, opt) => {
@@ -1113,8 +1113,10 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                                         createPromptPrefix="Add contact"
                                                                         ariaLabel={`Split ${sIdx + 1} Contact`}
                                                                     />
-                                                                </div>
-                                                            )}
+                                                                ) : (
+                                                                    <div className="split-contact-placeholder">Personal expense</div>
+                                                                )}
+                                                            </div>
                                                             <button
                                                                 type="button"
                                                                 className="btn-remove-split"
