@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Transaction } from '../firebase/db';
 import { formatCurrency } from '../utils/formatters';
+import { getReceivableSplitAmount } from '../utils/categoryAggregation';
 import { useFinancialData } from '../context/FinancialDataContext';
 import './SheetLedger.css';
 
@@ -94,13 +95,13 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
         return 'status-expense';
     };
 
-    // Summary calculations for the bottom status bar
+    // Summary calculations for the bottom status bar (GAAP operating cash flows)
     const totalOutflow = transactions
-        .filter(t => t.type === 'expense' && t.category !== 'Debt Repayment')
-        .reduce((sum, t) => sum + t.amount, 0);
+        .filter(t => t.type === 'expense' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments')
+        .reduce((sum, t) => sum + Math.max(0, t.amount - getReceivableSplitAmount(t)), 0);
 
     const totalInflow = transactions
-        .filter(t => t.type === 'income' && t.category !== 'Debt Repayment')
+        .filter(t => t.type === 'income' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments')
         .reduce((sum, t) => sum + t.amount, 0);
 
     return (
@@ -209,6 +210,16 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                 {Boolean(tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) && (
                                                     <span className="itemized-chip" title={`${tx.itemizedBreakdown!.length} itemized items`}>
                                                         {tx.itemizedBreakdown!.length} items
+                                                    </span>
+                                                )}
+                                                {Boolean(tx.debtType || tx.category === 'Debt / Receivable') && (
+                                                    <span className="itemized-chip" title={tx.contactName ? `Linked to ${tx.contactName}` : 'Linked Debt'} style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#a5b4fc', border: '1px solid rgba(99, 102, 241, 0.3)' }}>
+                                                        {tx.debtType === 'receivable' ? 'Receivable' : 'Debt'}
+                                                    </span>
+                                                )}
+                                                {Boolean(tx.linkedDebtRecordIds && tx.linkedDebtRecordIds.length > 0) && (
+                                                    <span className="itemized-chip" title={`${tx.linkedDebtRecordIds?.length || 0} receivable split(s)`} style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#a5b4fc', border: '1px solid rgba(99, 102, 241, 0.3)' }}>
+                                                        {tx.linkedDebtRecordIds?.length || 0} Split A/R
                                                     </span>
                                                 )}
                                             </div>

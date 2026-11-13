@@ -12,6 +12,7 @@ import {
     subscribeToDebtRecords,
     addDebtRecord,
     recordDebtPayment,
+    deleteDebtRecord,
     type DebtRecord
 } from '../firebase/db';
 import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
@@ -26,7 +27,8 @@ import {
     Clock,
     X,
     Receipt,
-    Wallet
+    Wallet,
+    Trash2
 } from 'lucide-react';
 import './DebtTrackerPage.css';
 
@@ -56,12 +58,19 @@ export default function DebtTrackerPage() {
     const [debtType, setDebtType] = useState<'receivable' | 'payable'>('receivable');
     const [debtAmount, setDebtAmount] = useState('');
     const [debtNotes, setDebtNotes] = useState('');
+    const [debtAccountId, setDebtAccountId] = useState('');
 
     const [paymentAmount, setPaymentAmount] = useState('');
     const [paymentAccountId, setPaymentAccountId] = useState('');
     const [paymentNote, setPaymentNote] = useState('');
 
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [deletingDebtId, setDeletingDebtId] = useState<string | null>(null);
+
+    const leafAccounts = useMemo(() => getLeafAccounts(accounts), [accounts]);
+    const defaultLeafAccount = useMemo(() => {
+        return leafAccounts.find(acc => acc.isDefault) || leafAccounts.find(acc => acc.type === 'wallet') || leafAccounts[0] || accounts[0];
+    }, [leafAccounts, accounts]);
 
     const loadData = useCallback(async () => {
         if (!user) return;
@@ -84,14 +93,17 @@ export default function DebtTrackerPage() {
         return () => unsubscribe();
     }, [user]);
 
-    // Initialize default payment account when accounts load
+    // Initialize default payment account and debt account when accounts load
     useEffect(() => {
-        if (accounts.length > 0 && !paymentAccountId) {
-            const leafAccounts = getLeafAccounts(accounts);
-            const defaultAcc = leafAccounts.find(acc => acc.type === 'wallet') || leafAccounts[0] || accounts[0];
-            setPaymentAccountId(defaultAcc?.id || '');
+        if (accounts.length > 0) {
+            if (!paymentAccountId && defaultLeafAccount?.id) {
+                setPaymentAccountId(defaultLeafAccount.id);
+            }
+            if (!debtAccountId && defaultLeafAccount?.id) {
+                setDebtAccountId(defaultLeafAccount.id);
+            }
         }
-    }, [accounts, paymentAccountId]);
+    }, [accounts, paymentAccountId, debtAccountId, defaultLeafAccount]);
 
     // Financial Metrics
     const metrics = useMemo(() => {
@@ -187,10 +199,13 @@ export default function DebtTrackerPage() {
         setIsSubmitting(true);
         try {
             const clean = validation.sanitizedData;
+            const chosenAccount = accounts.find(a => a.id === debtAccountId);
             await addDebtRecord({
                 userId: user.uid,
                 contactId: clean.contactId,
                 contactName: clean.contactName,
+                accountId: debtAccountId === 'unlinked' ? undefined : (debtAccountId || undefined),
+                accountName: debtAccountId === 'unlinked' ? undefined : (chosenAccount?.name || undefined),
                 type: clean.type,
                 amount: clean.amount,
                 amountSettled: 0,
@@ -209,6 +224,25 @@ export default function DebtTrackerPage() {
             setDebtError('Failed to record debt. Please try again.');
         } finally {
             setIsSubmitting(false);
+        }
+    };
+
+    const handleDeleteDebt = async (record: DebtRecord) => {
+        if (!user || !record.id) return;
+        const confirmMsg = record.transactionId
+            ? `Delete this ${record.type === 'receivable' ? 'receivable' : 'payable'} of ${formatCurrency(record.amount)}? This will also revert the linked account balance.`
+            : `Delete this ${record.type === 'receivable' ? 'receivable' : 'payable'} of ${formatCurrency(record.amount)}?`;
+        if (!window.confirm(confirmMsg)) return;
+
+        setDeletingDebtId(record.id);
+        try {
+            await deleteDebtRecord(user.uid, record.id);
+            await loadData();
+        } catch (err) {
+            console.error('Error deleting debt record:', err);
+            alert('Failed to delete debt record.');
+        } finally {
+            setDeletingDebtId(null);
         }
     };
 
@@ -456,14 +490,35 @@ export default function DebtTrackerPage() {
                                                         </span>
                                                     </td>
                                                     <td>
-                                                        {record.status !== 'settled' && (
+                                                        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                                            {record.status !== 'settled' && (
+                                                                <button
+                                                                    className="btn-settle-mini"
+                                                                    onClick={() => handleOpenSettle(record)}
+                                                                >
+                                                                    Settle
+                                                                </button>
+                                                            )}
                                                             <button
-                                                                className="btn-settle-mini"
-                                                                onClick={() => handleOpenSettle(record)}
+                                                                type="button"
+                                                                className="btn-delete-mini"
+                                                                style={{
+                                                                    background: 'transparent',
+                                                                    border: 'none',
+                                                                    color: 'var(--text-muted)',
+                                                                    cursor: 'pointer',
+                                                                    padding: '4px',
+                                                                    borderRadius: '4px',
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center'
+                                                                }}
+                                                                title="Delete debt record"
+                                                                disabled={deletingDebtId === record.id}
+                                                                onClick={() => handleDeleteDebt(record)}
                                                             >
-                                                                Settle
+                                                                <Trash2 size={14} />
                                                             </button>
-                                                        )}
+                                                        </div>
                                                     </td>
                                                 </tr>
                                             );
@@ -594,63 +649,12 @@ export default function DebtTrackerPage() {
                                     />
                                 </div>
                                 <div className="form-group">
-                                    <label>Description / Notes</label>
-                                    <input
-                                        type="text"
-                                        placeholder="e.g. Dinner share, parking, loan"
-                                        value={debtNotes}
-                                        onChange={(e) => setDebtNotes(e.target.value)}
-                                    />
-                                </div>
-                            </div>
-                            <div className="modal-footer">
-                                <button type="button" className="btn-secondary" onClick={() => { setIsAddDebtOpen(false); setDebtError(null); }}>Cancel</button>
-                                <button type="submit" className="btn-primary" disabled={isSubmitting || !debtAmount}>
-                                    {isSubmitting ? 'Saving...' : 'Record'}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            )}
-
-            {/* MODAL 3: SETTLE DEBT / RECORD REPAYMENT */}
-            {settlingDebt && (
-                <div className="modal-backdrop" onClick={() => { setSettlingDebt(null); setSettleError(null); }}>
-                    <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-                        <div className="modal-header">
-                            <h3><Wallet size={18} color="var(--success)" /> Record Settlement</h3>
-                            <button className="modal-close-btn" onClick={() => { setSettlingDebt(null); setSettleError(null); }}><X size={18} /></button>
-                        </div>
-                        <form onSubmit={handleConfirmSettle}>
-                            <div className="modal-body">
-                                {settleError && <div className="modal-error-banner">{settleError}</div>}
-                                <div style={{ marginBottom: '1rem', padding: '0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px' }}>
-                                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Contact</div>
-                                    <div style={{ fontWeight: 600, fontSize: '1rem' }}>{settlingDebt.contactName}</div>
-                                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '4px' }}>
-                                        Remaining: <strong>{formatCurrency(settlingDebt.remainingAmount || settlingDebt.amount)}</strong>
-                                    </div>
-                                </div>
-
-                                <div className="form-group">
-                                    <label>Payment Amount (PHP) *</label>
-                                    <input
-                                        type="number"
-                                        step="0.01"
-                                        value={paymentAmount}
-                                        onChange={(e) => setPaymentAmount(e.target.value)}
-                                        required
-                                    />
-                                </div>
-
-                                <div className="form-group">
-                                    <label>Deposit into Account (Optional)</label>
+                                    <label>Linked Account / Wallet (Optional)</label>
                                     <select
-                                        value={paymentAccountId}
-                                        onChange={(e) => setPaymentAccountId(e.target.value)}
+                                        value={debtAccountId}
+                                        onChange={(e) => setDebtAccountId(e.target.value)}
                                     >
-                                        <option value="">Do not record bank deposit</option>
+                                        <option value="unlinked">Unlinked / Historical IOU (No account balance change)</option>
                                         {(() => {
                                             const hierarchy = buildAccountHierarchy(accounts);
                                             return (
@@ -677,7 +681,103 @@ export default function DebtTrackerPage() {
                                         })()}
                                     </select>
                                     <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
-                                        Selecting an account will automatically increment your account balance.
+                                        {debtType === 'receivable'
+                                            ? 'Selecting an account will record money leaving your account to the contact.'
+                                            : 'Selecting an account will record money entering your account from the contact.'}
+                                    </div>
+                                </div>
+                                <div className="form-group">
+                                    <label>Description / Notes</label>
+                                    <input
+                                        type="text"
+                                        placeholder="e.g. Dinner share, parking, loan"
+                                        value={debtNotes}
+                                        onChange={(e) => setDebtNotes(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+                            <div className="modal-footer">
+                                <button type="button" className="btn-secondary" onClick={() => { setIsAddDebtOpen(false); setDebtError(null); }}>Cancel</button>
+                                <button type="submit" className="btn-primary" disabled={isSubmitting || !debtAmount}>
+                                    {isSubmitting ? 'Saving...' : 'Record'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* MODAL 3: SETTLE DEBT / RECORD REPAYMENT */}
+            {settlingDebt && (
+                <div className="modal-backdrop" onClick={() => { setSettlingDebt(null); setSettleError(null); }}>
+                    <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+                        <div className="modal-header">
+                            <h3>
+                                <Wallet size={18} color="var(--success)" />
+                                {settlingDebt.type === 'receivable' ? 'Collect Payment (Receivable)' : 'Pay Debt (Payable)'}
+                            </h3>
+                            <button className="modal-close-btn" onClick={() => { setSettlingDebt(null); setSettleError(null); }}><X size={18} /></button>
+                        </div>
+                        <form onSubmit={handleConfirmSettle}>
+                            <div className="modal-body">
+                                {settleError && <div className="modal-error-banner">{settleError}</div>}
+                                <div style={{ marginBottom: '1rem', padding: '0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px' }}>
+                                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Contact</div>
+                                    <div style={{ fontWeight: 600, fontSize: '1rem' }}>{settlingDebt.contactName}</div>
+                                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                                        Remaining: <strong>{formatCurrency(settlingDebt.remainingAmount || settlingDebt.amount)}</strong>
+                                    </div>
+                                </div>
+
+                                <div className="form-group">
+                                    <label>Payment Amount (PHP) *</label>
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        value={paymentAmount}
+                                        onChange={(e) => setPaymentAmount(e.target.value)}
+                                        required
+                                    />
+                                </div>
+
+                                <div className="form-group">
+                                    <label>
+                                        {settlingDebt.type === 'receivable' ? 'Deposit into Account (Optional)' : 'Pay from Account (Optional)'}
+                                    </label>
+                                    <select
+                                        value={paymentAccountId}
+                                        onChange={(e) => setPaymentAccountId(e.target.value)}
+                                    >
+                                        <option value="">Do not record bank balance change</option>
+                                        {(() => {
+                                            const hierarchy = buildAccountHierarchy(accounts);
+                                            return (
+                                                <React.Fragment>
+                                                    {hierarchy.parentGroups.map(group => (
+                                                        <React.Fragment key={group.account.id}>
+                                                            <option disabled value="">
+                                                                ── {group.account.name} ──
+                                                            </option>
+                                                            {group.children.map(child => (
+                                                                <option key={child.id} value={child.id}>
+                                                                    &nbsp;&nbsp;&nbsp;&nbsp;{child.name} ({child.type})
+                                                                </option>
+                                                            ))}
+                                                        </React.Fragment>
+                                                    ))}
+                                                    {hierarchy.standaloneAccounts.map(acc => (
+                                                        <option key={acc.id} value={acc.id}>
+                                                            {acc.name} ({acc.type})
+                                                        </option>
+                                                    ))}
+                                                </React.Fragment>
+                                            );
+                                        })()}
+                                    </select>
+                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                                        {settlingDebt.type === 'receivable'
+                                            ? 'Selecting an account will automatically increment your account balance (+Balance).'
+                                            : 'Selecting an account will automatically decrement your account balance (-Balance).'}
                                     </div>
                                 </div>
 
@@ -694,7 +794,9 @@ export default function DebtTrackerPage() {
                             <div className="modal-footer">
                                 <button type="button" className="btn-secondary" onClick={() => setSettlingDebt(null)}>Cancel</button>
                                 <button type="submit" className="btn-primary" disabled={isSubmitting || !paymentAmount}>
-                                    {isSubmitting ? 'Processing...' : 'Confirm Settlement'}
+                                    {isSubmitting
+                                        ? 'Processing...'
+                                        : (settlingDebt.type === 'receivable' ? 'Confirm Collection (+Balance)' : 'Confirm Payment (-Balance)')}
                                 </button>
                             </div>
                         </form>
