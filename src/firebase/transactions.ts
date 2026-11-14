@@ -28,6 +28,7 @@ export interface TransactionItem {
     assignedContactName?: string;
     isReceivable?: boolean;
     debtRecordId?: string;
+    debtPaymentId?: string;
 }
 
 export interface Transaction {
@@ -56,6 +57,7 @@ export interface Transaction {
     contactName?: string;
     debtType?: 'receivable' | 'payable';
     debtRecordId?: string;
+    debtPaymentId?: string;
     linkedDebtRecordIds?: string[];
     createdAt?: Date;
 }
@@ -544,6 +546,12 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             let debtRef: DocumentReference | undefined;
             let debtData: DebtRecord | undefined;
             let debtContactRef: DocumentReference | undefined;
+            let paymentRef: DocumentReference | undefined;
+            if (data.debtPaymentId) {
+                paymentRef = doc(db, 'users', userId, 'debt_payments', data.debtPaymentId);
+                await txn.get(paymentRef);
+            }
+
             if (data.debtRecordId) {
                 debtRef = doc(db, 'users', userId, 'debt_records', data.debtRecordId);
                 const debtSnap = await txn.get(debtRef);
@@ -581,6 +589,9 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
 
             // Phase 2: Writes
             txn.delete(docRef);
+            if (paymentRef) {
+                txn.delete(paymentRef);
+            }
 
             if (sourceAccRef && typeof data.amount === 'number') {
                 const reverseDelta = -calculateAccountBalanceDelta(sourceAccountType, data.type, data.amount, false);

@@ -177,3 +177,19 @@ export function resolveMergedCategories(
     return Array.from(new Set([...presetCategories, ...custom]));
 }
 
+
+/**
+ * Computes contact balance transfers when a debt record contact is changed.
+ */
+export function calculateContactBalanceTransfer(
+    oldContactBalance: number,
+    newContactBalance: number,
+    debtType: DebtType,
+    remainingAmount: number
+): { updatedOldContactBalance: number; updatedNewContactBalance: number } {
+    const delta = debtType === 'receivable' ? remainingAmount : -remainingAmount;
+    return {
+        updatedOldContactBalance: Math.round((oldContactBalance - delta) * 100) / 100,
+        updatedNewContactBalance: Math.round((newContactBalance + delta) * 100) / 100
+    };
+}

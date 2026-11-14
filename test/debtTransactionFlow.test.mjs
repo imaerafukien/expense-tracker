@@ -7,6 +7,7 @@ import {
     calculateContactBalanceAfterPaymentReversal,
     calculateContactBalanceAfterDebtEdit,
     canDeleteContactSafely,
+    calculateContactBalanceTransfer,
     resolveMergedCategories
 } from '../src/firebase/helpers.ts';
 import { getCategoryAmounts, getReceivableSplitAmount } from '../src/utils/categoryAggregation.ts';
@@ -359,4 +360,26 @@ test('29. Dynamic Category Resolution: Merges preset defaults with unique custom
 
     const merged = resolveMergedCategories(presets, existingContacts);
     assert.deepStrictEqual(merged, ['Person', 'Bank', 'Merchant', 'Institution', 'Other', 'Landlord', 'Roommate']);
+});
+
+test('30. Contact Transfer Math: Transferring partially settled debt moves remaining balance accurately', () => {
+    // Lent ₱1,000 to Bob (receivable), Bob settled ₱400, remaining = ₱600
+    const bobBalance = 600; // Bob owes 600
+    const charlieBalance = 0; // Charlie owes 0
+    const remainingToTransfer = 600;
+
+    const result = calculateContactBalanceTransfer(bobBalance, charlieBalance, 'receivable', remainingToTransfer);
+    assert.strictEqual(result.updatedOldContactBalance, 0); // Bob owes 0 now
+    assert.strictEqual(result.updatedNewContactBalance, 600); // Charlie owes 600 now
+});
+
+test('31. Contact Transfer Math: Transferring payable debt moves remaining liability accurately', () => {
+    // Borrowed ₱2,000 from Bank (payable), remaining = ₱2,000
+    const oldBankBalance = -2000; // User owes bank 2000
+    const newMerchantBalance = 0;
+    const remainingToTransfer = 2000;
+
+    const result = calculateContactBalanceTransfer(oldBankBalance, newMerchantBalance, 'payable', remainingToTransfer);
+    assert.strictEqual(result.updatedOldContactBalance, 0); // User owes bank 0 now
+    assert.strictEqual(result.updatedNewContactBalance, -2000); // User owes merchant 2000 now
 });

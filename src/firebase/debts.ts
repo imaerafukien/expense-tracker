@@ -268,6 +268,8 @@ export const recordDebtPayment = async (
                 });
             }
 
+            const paymentDocRef = doc(collection(db, 'users', userId, 'debt_payments'));
+
             let txDocRef: DocumentReference | undefined;
             if (accRef) {
                 const txType = data.type === 'receivable' ? 'income' : 'expense';
@@ -281,6 +283,7 @@ export const recordDebtPayment = async (
                     amount: params.amount,
                     category: 'Debt Repayment',
                     debtRecordId: params.debtRecordId,
+                    debtPaymentId: paymentDocRef.id,
                     contactId: params.contactId,
                     contactName: data.contactName,
                     debtType: data.type,
@@ -294,8 +297,6 @@ export const recordDebtPayment = async (
                 });
                 txn.set(txDocRef, payload);
             }
-
-            const paymentDocRef = doc(collection(db, 'users', userId, 'debt_payments'));
             const paymentPayload = cleanFirestoreData({
                 userId,
                 debtRecordId: params.debtRecordId,
@@ -412,7 +413,8 @@ export const revertDebtPayment = async (
             }
             const debt = debtSnap.data() as DebtRecord;
 
-            const contactRef = doc(db, 'users', userId, 'contacts', debt.contactId);
+            const targetContactId = payment.contactId || debt.contactId;
+            const contactRef = doc(db, 'users', userId, 'contacts', targetContactId);
             const contactSnap = await txn.get(contactRef);
 
             let accRef: DocumentReference | undefined;
@@ -615,18 +617,19 @@ export const updateDebtRecord = async (
 
             // Phase 2 Writes:
             // 1. Contact Balances
-            const remaining = debt.remainingAmount ?? (debt.amount - amountSettled);
+            const oldRemaining = debt.remainingAmount ?? (debt.amount - amountSettled);
+            const newRemaining = Math.max(0, targetAmount - amountSettled);
             if (targetContactId !== debt.contactId) {
                 // Transfer remaining balance from old contact to new contact
                 if (oldContactSnap.exists()) {
-                    const oldDelta = debt.type === 'receivable' ? -remaining : remaining;
+                    const oldDelta = debt.type === 'receivable' ? -oldRemaining : oldRemaining;
                     txn.update(oldContactRef, {
                         currentBalance: increment(oldDelta),
                         updatedAt: Timestamp.now()
                     });
                 }
                 if (newContactRef && newContactSnap && newContactSnap.exists()) {
-                    const newDelta = debt.type === 'receivable' ? targetAmount : -targetAmount;
+                    const newDelta = debt.type === 'receivable' ? newRemaining : -newRemaining;
                     txn.update(newContactRef, {
                         currentBalance: increment(newDelta),
                         updatedAt: Timestamp.now()
@@ -700,7 +703,6 @@ export const updateDebtRecord = async (
             }
 
             // 3. Update Debt Record
-            const newRemaining = Math.max(0, targetAmount - amountSettled);
             const newStatus: DebtStatus = amountSettled <= 0.005
                 ? 'pending'
                 : (newRemaining <= 0.005 ? 'settled' : 'partial');
