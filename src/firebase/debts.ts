@@ -3,20 +3,37 @@ import {
     doc,
     query,
     orderBy,
+    where,
     getDocs,
     Timestamp,
     increment,
     runTransaction,
     onSnapshot,
-    type DocumentReference
+    type DocumentReference,
+    type DocumentSnapshot
 } from 'firebase/firestore';
 import { db } from './config';
-import { cleanFirestoreData, calculateDebtBalanceDelta } from './helpers';
+import {
+    cleanFirestoreData,
+    calculateDebtBalanceDelta,
+    calculateSettlementReversal
+} from './helpers';
 import type { Account } from './accounts';
-import type { DebtRecord, DebtType, DebtStatus, DebtPayment } from '../types/accounting';
+import type { DebtRecord, DebtType, DebtStatus, DebtPayment, Contact } from '../types/accounting';
 import type { Transaction } from './transactions';
 
-export type { DebtRecord, DebtType, DebtStatus, DebtPayment };
+export type { DebtRecord, DebtType, DebtStatus, DebtPayment, Contact };
+
+export interface UpdateDebtRecordParams {
+    notes?: string;
+    dueDate?: Date | null;
+    contactId?: string;
+    contactName?: string;
+    // Only editable when amountSettled === 0:
+    amount?: number;
+    accountId?: string; // 'unlinked' or leaf account ID
+    accountName?: string;
+}
 
 export const getDebtRecords = async (userId: string): Promise<DebtRecord[]> => {
     try {
@@ -251,12 +268,13 @@ export const recordDebtPayment = async (
                 });
             }
 
+            let txDocRef: DocumentReference | undefined;
             if (accRef) {
                 const txType = data.type === 'receivable' ? 'income' : 'expense';
                 const delta = calculateDebtBalanceDelta(accountType, data.type, params.amount, true);
                 txn.update(accRef, { balance: increment(delta) });
 
-                const txDocRef = doc(collection(db, 'users', userId, 'transactions'));
+                txDocRef = doc(collection(db, 'users', userId, 'transactions'));
                 const payload = cleanFirestoreData({
                     userId,
                     type: txType,
@@ -276,9 +294,435 @@ export const recordDebtPayment = async (
                 });
                 txn.set(txDocRef, payload);
             }
+
+            const paymentDocRef = doc(collection(db, 'users', userId, 'debt_payments'));
+            const paymentPayload = cleanFirestoreData({
+                userId,
+                debtRecordId: params.debtRecordId,
+                contactId: params.contactId,
+                amount: params.amount,
+                accountId: params.paymentAccountId && params.paymentAccountId !== 'unlinked' ? params.paymentAccountId : undefined,
+                paymentAccountId: params.paymentAccountId && params.paymentAccountId !== 'unlinked' ? params.paymentAccountId : undefined,
+                accountName: accountName || undefined,
+                paymentAccountName: accountName || undefined,
+                transactionId: txDocRef ? txDocRef.id : undefined,
+                date: Timestamp.now(),
+                note: params.note?.trim() || undefined,
+                createdAt: Timestamp.now()
+            });
+            txn.set(paymentDocRef, paymentPayload);
         });
     } catch (error) {
         console.error("Error recording debt payment: ", error);
+        throw error;
+    }
+};
+
+/**
+ * Fetches all payments recorded for a specific debt record.
+ */
+export const getDebtPayments = async (
+    userId: string,
+    debtRecordId: string
+): Promise<DebtPayment[]> => {
+    try {
+        const q = query(
+            collection(db, 'users', userId, 'debt_payments'),
+            where('debtRecordId', '==', debtRecordId),
+            orderBy('date', 'desc')
+        );
+        const querySnapshot = await getDocs(q);
+        return querySnapshot.docs.map((docSnapshot) => {
+            const data = docSnapshot.data();
+            return {
+                id: docSnapshot.id,
+                ...data,
+                date: data.date?.toDate ? data.date.toDate() : new Date(),
+                createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : undefined
+            } as DebtPayment;
+        });
+    } catch (error) {
+        console.error("Error fetching debt payments: ", error);
+        return [];
+    }
+};
+
+/**
+ * Subscribes to payments for a specific debt record ordered by date desc.
+ */
+export const subscribeToDebtPayments = (
+    userId: string,
+    debtRecordId: string,
+    callback: (payments: DebtPayment[]) => void,
+    onError?: (error: Error) => void
+): (() => void) => {
+    const q = query(
+        collection(db, 'users', userId, 'debt_payments'),
+        where('debtRecordId', '==', debtRecordId),
+        orderBy('date', 'desc')
+    );
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const payments = snapshot.docs.map((docSnapshot) => {
+                const data = docSnapshot.data();
+                return {
+                    id: docSnapshot.id,
+                    ...data,
+                    date: data.date?.toDate ? data.date.toDate() : new Date(),
+                    createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : undefined
+                } as DebtPayment;
+            });
+            callback(payments);
+        },
+        (error) => {
+            console.error("Error subscribing to debt payments: ", error);
+            if (onError) onError(error);
+        }
+    );
+};
+
+/**
+ * Atomically reverts an individual debt payment.
+ * Rollback sequence:
+ * 1. Reads payment doc, debt_record, contact, and (if linked) leaf account and transaction doc.
+ * 2. Decrements debtRecord.amountSettled, restores remainingAmount, updates status ('pending' or 'partial').
+ * 3. Reverses contact.currentBalance.
+ * 4. If linked to an account, reverses account.balance and deletes the linked repayment Transaction.
+ * 5. Deletes the debt_payments document.
+ */
+export const revertDebtPayment = async (
+    userId: string,
+    debtRecordId: string,
+    paymentId: string
+): Promise<void> => {
+    try {
+        await runTransaction(db, async (txn) => {
+            const paymentRef = doc(db, 'users', userId, 'debt_payments', paymentId);
+            const paymentSnap = await txn.get(paymentRef);
+            if (!paymentSnap.exists()) {
+                throw new Error('Debt payment record not found');
+            }
+            const payment = paymentSnap.data() as DebtPayment;
+
+            const debtRef = doc(db, 'users', userId, 'debt_records', debtRecordId);
+            const debtSnap = await txn.get(debtRef);
+            if (!debtSnap.exists()) {
+                throw new Error('Debt record not found');
+            }
+            const debt = debtSnap.data() as DebtRecord;
+
+            const contactRef = doc(db, 'users', userId, 'contacts', debt.contactId);
+            const contactSnap = await txn.get(contactRef);
+
+            let accRef: DocumentReference | undefined;
+            let accSnap: DocumentSnapshot | undefined;
+            const linkedAccId = payment.accountId || payment.paymentAccountId;
+            if (linkedAccId && linkedAccId !== 'unlinked') {
+                accRef = doc(db, 'users', userId, 'accounts', linkedAccId);
+                accSnap = await txn.get(accRef);
+            }
+
+            let txRef: DocumentReference | undefined;
+            let txSnap: DocumentSnapshot | undefined;
+            if (payment.transactionId) {
+                txRef = doc(db, 'users', userId, 'transactions', payment.transactionId);
+                txSnap = await txn.get(txRef);
+            }
+
+            // Phase 2: Writes
+            const { newAmountSettled, newRemainingAmount, newStatus } = calculateSettlementReversal(
+                {
+                    amount: debt.amount,
+                    amountSettled: debt.amountSettled || 0,
+                    remainingAmount: debt.remainingAmount
+                },
+                payment.amount
+            );
+
+            txn.update(debtRef, {
+                amountSettled: newAmountSettled,
+                remainingAmount: newRemainingAmount,
+                status: newStatus,
+                settledAt: newStatus === 'settled' ? debt.settledAt : null,
+                updatedAt: Timestamp.now()
+            });
+
+            if (contactSnap.exists()) {
+                const contactDelta = debt.type === 'receivable' ? payment.amount : -payment.amount;
+                txn.update(contactRef, {
+                    currentBalance: increment(contactDelta),
+                    updatedAt: Timestamp.now()
+                });
+            }
+
+            if (accRef && accSnap && accSnap.exists()) {
+                const accData = accSnap.data() as Account;
+                const originalDelta = calculateDebtBalanceDelta(accData.type, debt.type, payment.amount, true);
+                txn.update(accRef, { balance: increment(-originalDelta) });
+            }
+
+            if (txRef && txSnap && txSnap.exists()) {
+                txn.delete(txRef);
+            }
+
+            txn.delete(paymentRef);
+        });
+    } catch (error) {
+        console.error("Error reverting debt payment: ", error);
+        throw error;
+    }
+};
+
+/**
+ * Fallback to revert settlements on legacy debt records that pre-date individual debt_payments tracking.
+ */
+export const revertLegacySettlement = async (
+    userId: string,
+    debtRecordId: string
+): Promise<void> => {
+    try {
+        await runTransaction(db, async (txn) => {
+            const debtRef = doc(db, 'users', userId, 'debt_records', debtRecordId);
+            const debtSnap = await txn.get(debtRef);
+            if (!debtSnap.exists()) {
+                throw new Error('Debt record not found');
+            }
+            const debt = debtSnap.data() as DebtRecord;
+            const settledAmt = debt.amountSettled || 0;
+            if (settledAmt <= 0) {
+                throw new Error('No settlements recorded on this debt record.');
+            }
+
+            const contactRef = doc(db, 'users', userId, 'contacts', debt.contactId);
+            const contactSnap = await txn.get(contactRef);
+
+            txn.update(debtRef, {
+                amountSettled: 0,
+                remainingAmount: debt.amount,
+                status: 'pending',
+                settledAt: null,
+                updatedAt: Timestamp.now()
+            });
+
+            if (contactSnap.exists()) {
+                const contactDelta = debt.type === 'receivable' ? settledAmt : -settledAmt;
+                txn.update(contactRef, {
+                    currentBalance: increment(contactDelta),
+                    updatedAt: Timestamp.now()
+                });
+            }
+        });
+    } catch (error) {
+        console.error("Error reverting legacy settlement: ", error);
+        throw error;
+    }
+};
+
+/**
+ * Atomically updates a debt record. If amountSettled > 0, modifying amount or accountId is rejected.
+ * If contactId changes, remaining balance is transferred between old and new contacts.
+ * If amount/accountId changes on unsettled debt, balances and linked transactions are updated.
+ */
+export const updateDebtRecord = async (
+    userId: string,
+    debtId: string,
+    updates: UpdateDebtRecordParams
+): Promise<void> => {
+    try {
+        await runTransaction(db, async (txn) => {
+            const debtRef = doc(db, 'users', userId, 'debt_records', debtId);
+            const debtSnap = await txn.get(debtRef);
+            if (!debtSnap.exists()) {
+                throw new Error('Debt record not found');
+            }
+            const debt = debtSnap.data() as DebtRecord;
+            const amountSettled = debt.amountSettled || 0;
+
+            // Guard locked fields if settlements exist
+            if (amountSettled > 0.005) {
+                if (updates.amount !== undefined && Math.abs(updates.amount - debt.amount) > 0.005) {
+                    throw new Error('Cannot modify principal amount of a debt record with recorded settlements.');
+                }
+                const oldAccId = debt.accountId || 'unlinked';
+                const newAccId = updates.accountId || 'unlinked';
+                if (updates.accountId !== undefined && oldAccId !== newAccId) {
+                    throw new Error('Cannot modify funding account of a debt record with recorded settlements.');
+                }
+            }
+
+            const targetAmount = (updates.amount !== undefined && amountSettled <= 0.005) ? updates.amount : debt.amount;
+            const targetContactId = updates.contactId || debt.contactId;
+            let targetContactName = updates.contactName || debt.contactName;
+
+            // Phase 1 Reads:
+            // 1. Contacts
+            const oldContactRef = doc(db, 'users', userId, 'contacts', debt.contactId);
+            const oldContactSnap = await txn.get(oldContactRef);
+
+            let newContactRef: DocumentReference | undefined;
+            let newContactSnap: DocumentSnapshot | undefined;
+            if (targetContactId !== debt.contactId) {
+                newContactRef = doc(db, 'users', userId, 'contacts', targetContactId);
+                newContactSnap = await txn.get(newContactRef);
+                if (newContactSnap.exists()) {
+                    const data = newContactSnap.data() as Contact;
+                    targetContactName = data?.name || targetContactName;
+                }
+            }
+
+            // 2. Accounts (if amountSettled === 0 and account or amount changed)
+            let oldAccRef: DocumentReference | undefined;
+            let oldAccData: Account | undefined;
+            if (debt.accountId && debt.accountId !== 'unlinked') {
+                oldAccRef = doc(db, 'users', userId, 'accounts', debt.accountId);
+                const oldAccSnap = await txn.get(oldAccRef);
+                if (oldAccSnap.exists()) {
+                    oldAccData = oldAccSnap.data() as Account;
+                }
+            }
+
+            const targetAccountId = updates.accountId !== undefined
+                ? (updates.accountId === 'unlinked' ? undefined : updates.accountId)
+                : debt.accountId;
+
+            let newAccRef: DocumentReference | undefined;
+            let newAccData: Account | undefined;
+            if (targetAccountId && targetAccountId !== 'unlinked') {
+                if (oldAccRef && targetAccountId === debt.accountId) {
+                    newAccRef = oldAccRef;
+                    newAccData = oldAccData;
+                } else {
+                    newAccRef = doc(db, 'users', userId, 'accounts', targetAccountId);
+                    const newAccSnap = await txn.get(newAccRef);
+                    if (!newAccSnap.exists()) {
+                        throw new Error(`Account ${targetAccountId} not found.`);
+                    }
+                    const data = newAccSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
+                    if (data.isGroupHeader || (data.children && data.children.length > 0)) {
+                        throw new Error('Cannot link debt to a parent group header account. Please choose a leaf account.');
+                    }
+                    newAccData = data;
+                }
+            }
+
+            let txRef: DocumentReference | undefined;
+            let txSnap: DocumentSnapshot | undefined;
+            if (debt.transactionId) {
+                txRef = doc(db, 'users', userId, 'transactions', debt.transactionId);
+                txSnap = await txn.get(txRef);
+            }
+
+            // Phase 2 Writes:
+            // 1. Contact Balances
+            const remaining = debt.remainingAmount ?? (debt.amount - amountSettled);
+            if (targetContactId !== debt.contactId) {
+                // Transfer remaining balance from old contact to new contact
+                if (oldContactSnap.exists()) {
+                    const oldDelta = debt.type === 'receivable' ? -remaining : remaining;
+                    txn.update(oldContactRef, {
+                        currentBalance: increment(oldDelta),
+                        updatedAt: Timestamp.now()
+                    });
+                }
+                if (newContactRef && newContactSnap && newContactSnap.exists()) {
+                    const newDelta = debt.type === 'receivable' ? targetAmount : -targetAmount;
+                    txn.update(newContactRef, {
+                        currentBalance: increment(newDelta),
+                        updatedAt: Timestamp.now()
+                    });
+                }
+            } else if (amountSettled <= 0.005 && Math.abs(targetAmount - debt.amount) > 0.005) {
+                // Same contact, principal changed
+                if (oldContactSnap.exists()) {
+                    const diff = targetAmount - debt.amount;
+                    const delta = debt.type === 'receivable' ? diff : -diff;
+                    txn.update(oldContactRef, {
+                        currentBalance: increment(delta),
+                        updatedAt: Timestamp.now()
+                    });
+                }
+            }
+
+            // 2. Account Balances and Transactions (when amountSettled === 0)
+            let finalTxId = debt.transactionId;
+            if (amountSettled <= 0.005) {
+                // Reverse old account effect if old account was linked
+                if (oldAccRef && oldAccData) {
+                    const oldDelta = calculateDebtBalanceDelta(oldAccData.type, debt.type, debt.amount, false);
+                    txn.update(oldAccRef, { balance: increment(-oldDelta) });
+                }
+
+                // Apply new account effect if new account is linked
+                if (newAccRef && newAccData) {
+                    const newDelta = calculateDebtBalanceDelta(newAccData.type, debt.type, targetAmount, false);
+                    txn.update(newAccRef, { balance: increment(newDelta) });
+                }
+
+                if (txRef && txSnap && txSnap.exists()) {
+                    if (!newAccRef) {
+                        // Changed to unlinked: delete old transaction
+                        txn.delete(txRef);
+                        finalTxId = undefined;
+                    } else {
+                        // Still linked: update transaction
+                        txn.update(txRef, cleanFirestoreData({
+                            amount: targetAmount,
+                            accountId: targetAccountId,
+                            account: newAccData?.name || updates.accountName || 'Account',
+                            contactId: targetContactId,
+                            contactName: targetContactName,
+                            note: updates.notes || debt.notes || (debt.type === 'receivable' ? `Lent to ${targetContactName}` : `Borrowed from ${targetContactName}`),
+                            updatedAt: Timestamp.now()
+                        }));
+                    }
+                } else if (newAccRef && newAccData) {
+                    // Previously unlinked, now linked: create transaction
+                    const newTxRef = doc(collection(db, 'users', userId, 'transactions'));
+                    finalTxId = newTxRef.id;
+                    const txPayload = cleanFirestoreData({
+                        userId,
+                        type: debt.type === 'receivable' ? 'expense' : 'income',
+                        amount: targetAmount,
+                        category: 'Debt / Receivable',
+                        debtType: debt.type,
+                        debtRecordId: debtId,
+                        account: newAccData.name || updates.accountName || 'Account',
+                        accountId: targetAccountId,
+                        contactId: targetContactId,
+                        contactName: targetContactName,
+                        date: debt.createdAt ? (debt.createdAt instanceof Date ? Timestamp.fromDate(debt.createdAt) : debt.createdAt) : Timestamp.now(),
+                        note: updates.notes || debt.notes || (debt.type === 'receivable' ? `Lent to ${targetContactName}` : `Borrowed from ${targetContactName}`),
+                        createdAt: Timestamp.now()
+                    });
+                    txn.set(newTxRef, txPayload);
+                }
+            }
+
+            // 3. Update Debt Record
+            const newRemaining = Math.max(0, targetAmount - amountSettled);
+            const newStatus: DebtStatus = amountSettled <= 0.005
+                ? 'pending'
+                : (newRemaining <= 0.005 ? 'settled' : 'partial');
+
+            const debtUpdates: Record<string, unknown> = {
+                contactId: targetContactId,
+                contactName: targetContactName,
+                amount: targetAmount,
+                remainingAmount: newRemaining,
+                status: newStatus,
+                notes: updates.notes !== undefined ? (updates.notes.trim() || undefined) : debt.notes,
+                dueDate: updates.dueDate !== undefined ? (updates.dueDate ? Timestamp.fromDate(updates.dueDate) : null) : (debt.dueDate ? (debt.dueDate instanceof Date ? Timestamp.fromDate(debt.dueDate) : debt.dueDate) : null),
+                accountId: targetAccountId,
+                accountName: targetAccountId ? (newAccData?.name || updates.accountName || debt.accountName) : undefined,
+                transactionId: finalTxId,
+                updatedAt: Timestamp.now()
+            };
+
+            txn.update(debtRef, cleanFirestoreData(debtUpdates));
+        });
+    } catch (error) {
+        console.error("Error updating debt record: ", error);
         throw error;
     }
 };

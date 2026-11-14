@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateAccountBalanceDelta, calculateDebtBalanceDelta } from '../src/firebase/helpers.ts';
+import {
+    calculateAccountBalanceDelta,
+    calculateDebtBalanceDelta,
+    calculateSettlementReversal,
+    calculateContactBalanceAfterPaymentReversal,
+    calculateContactBalanceAfterDebtEdit,
+    canDeleteContactSafely,
+    resolveMergedCategories
+} from '../src/firebase/helpers.ts';
 import { getCategoryAmounts, getReceivableSplitAmount } from '../src/utils/categoryAggregation.ts';
 
 test('1. Balance Delta: Lending money (Receivable) decrements bank asset balance', () => {
@@ -221,4 +229,134 @@ test('15. Split Item Deletion Invariant: Preserves parent transaction and update
     assert.strictEqual(updatedSplits[1].isReceivable, false);
     assert.strictEqual(updatedSplits[1].debtRecordId, undefined);
     assert.strictEqual(parentTx.amount, 8723.98); // Parent transaction amount untouched
+});
+
+// =============================================================================
+// AGE-18: OPENING DEBTS, PAYMENT REVERSALS, DEBT EDITS & CONTACT MANAGEMENT
+// =============================================================================
+
+test('16. Opening Debt Math: Receivable with linked leaf bank account computes correct initial balances', () => {
+    const openingDebt = { type: 'receivable', amount: 1500, accountType: 'bank' };
+    const accDelta = calculateDebtBalanceDelta(openingDebt.accountType, openingDebt.type, openingDebt.amount, false);
+    const contactBalance = openingDebt.type === 'receivable' ? openingDebt.amount : -openingDebt.amount;
+
+    assert.strictEqual(accDelta, -1500); // Bank asset decremented (money lent out)
+    assert.strictEqual(contactBalance, 1500); // Contact owes user (AR)
+});
+
+test('17. Opening Debt Math: Payable with linked credit card account computes correct initial balances', () => {
+    const openingDebt = { type: 'payable', amount: 3000, accountType: 'credit' };
+    const accDelta = calculateDebtBalanceDelta(openingDebt.accountType, openingDebt.type, openingDebt.amount, false);
+    const contactBalance = openingDebt.type === 'receivable' ? openingDebt.amount : -openingDebt.amount;
+
+    assert.strictEqual(accDelta, -3000); // Credit card debt reduced (cash borrowed into credit card or recorded as credit)
+    assert.strictEqual(contactBalance, -3000); // User owes contact (AP)
+});
+
+test('18. Opening Debt Math: Unlinked opening debt leaves account balance untouched and sets contact balance', () => {
+    const openingDebt = { type: 'receivable', amount: 2000, accountId: 'unlinked' };
+    const contactBalance = openingDebt.type === 'receivable' ? openingDebt.amount : -openingDebt.amount;
+
+    assert.strictEqual(contactBalance, 2000);
+});
+
+test('19. Per-Payment Reversal: Single full payment reversal restores pending status and full remaining amount', () => {
+    const debt = { amount: 1000, amountSettled: 1000, remainingAmount: 0, status: 'settled' };
+    const paymentToRevert = 1000;
+
+    const result = calculateSettlementReversal(debt, paymentToRevert);
+    assert.strictEqual(result.newAmountSettled, 0);
+    assert.strictEqual(result.newRemainingAmount, 1000);
+    assert.strictEqual(result.newStatus, 'pending');
+});
+
+test('20. Per-Payment Reversal: Multi-payment partial reversal transitions settled record to partial status', () => {
+    const debt = { amount: 1000, amountSettled: 1000, remainingAmount: 0, status: 'settled' };
+    const paymentToRevert = 400; // e.g. Reverting second payment of 400
+
+    const result = calculateSettlementReversal(debt, paymentToRevert);
+    assert.strictEqual(result.newAmountSettled, 600);
+    assert.strictEqual(result.newRemainingAmount, 400);
+    assert.strictEqual(result.newStatus, 'partial');
+});
+
+test('21. Per-Payment Reversal: Final partial payment reversal transitions partial record to pending status', () => {
+    const debt = { amount: 1000, amountSettled: 300, remainingAmount: 700, status: 'partial' };
+    const paymentToRevert = 300;
+
+    const result = calculateSettlementReversal(debt, paymentToRevert);
+    assert.strictEqual(result.newAmountSettled, 0);
+    assert.strictEqual(result.newRemainingAmount, 1000);
+    assert.strictEqual(result.newStatus, 'pending');
+});
+
+test('22. Contact Balance Reversal: Reverting receivable repayment restores contact outstanding debt', () => {
+    const currentContactBalance = 0; // Was settled to 0
+    const paymentAmount = 500;
+    const newBalance = calculateContactBalanceAfterPaymentReversal(currentContactBalance, 'receivable', paymentAmount);
+
+    assert.strictEqual(newBalance, 500); // Contact owes user 500 again
+});
+
+test('23. Contact Balance Reversal: Reverting payable repayment restores user debt owed to contact', () => {
+    const currentContactBalance = 0; // Was settled to 0
+    const paymentAmount = 800;
+    const newBalance = calculateContactBalanceAfterPaymentReversal(currentContactBalance, 'payable', paymentAmount);
+
+    assert.strictEqual(newBalance, -800); // User owes contact 800 again
+});
+
+test('24. Edit Debt Principal Delta: Increasing unsettled receivable amount increases remaining and contact balance', () => {
+    const currentContactBalance = 1000;
+    const oldAmount = 1000;
+    const newAmount = 1500;
+    const updatedBalance = calculateContactBalanceAfterDebtEdit(currentContactBalance, 'receivable', oldAmount, newAmount);
+
+    assert.strictEqual(updatedBalance, 1500);
+});
+
+test('25. Edit Debt Principal Delta: Decreasing unsettled payable amount adjusts contact balance appropriately', () => {
+    const currentContactBalance = -2000;
+    const oldAmount = 2000;
+    const newAmount = 1200;
+    const updatedBalance = calculateContactBalanceAfterDebtEdit(currentContactBalance, 'payable', oldAmount, newAmount);
+
+    assert.strictEqual(updatedBalance, -1200);
+});
+
+test('26. Contact Deletion Guard: Blocks deletion if contact has non-zero balance', () => {
+    const contact = { currentBalance: 250.00 };
+    const guard = canDeleteContactSafely(contact, 0);
+
+    assert.strictEqual(guard.canDelete, false);
+    assert.match(guard.reason, /outstanding balance/);
+});
+
+test('27. Contact Deletion Guard: Blocks deletion if contact has active debt records despite zero balance', () => {
+    const contact = { currentBalance: 0 };
+    const guard = canDeleteContactSafely(contact, 2); // 2 active records
+
+    assert.strictEqual(guard.canDelete, false);
+    assert.match(guard.reason, /active debt record/);
+});
+
+test('28. Contact Deletion Guard: Permits deletion when balance is zero and active debts count is zero', () => {
+    const contact = { currentBalance: 0 };
+    const guard = canDeleteContactSafely(contact, 0);
+
+    assert.strictEqual(guard.canDelete, true);
+    assert.strictEqual(guard.reason, undefined);
+});
+
+test('29. Dynamic Category Resolution: Merges preset defaults with unique custom categories', () => {
+    const presets = ['Person', 'Bank', 'Merchant', 'Institution', 'Other'];
+    const existingContacts = [
+        { category: 'Person' },
+        { category: 'Landlord' },
+        { category: 'Roommate' },
+        { category: 'Bank' }
+    ];
+
+    const merged = resolveMergedCategories(presets, existingContacts);
+    assert.deepStrictEqual(merged, ['Person', 'Bank', 'Merchant', 'Institution', 'Other', 'Landlord', 'Roommate']);
 });

@@ -1,4 +1,5 @@
 import { Timestamp, FieldValue } from 'firebase/firestore';
+import type { DebtType, DebtStatus } from '../types/accounting';
 
 /**
  * Strips undefined values from an object or array before writing to Cloud Firestore.
@@ -94,5 +95,85 @@ export function calculateDebtBalanceDelta(
 ): number {
     const isOutflow = isSettlement ? debtType === 'payable' : debtType === 'receivable';
     return calculateAccountBalanceDelta(accountType, isOutflow ? 'expense' : 'income', amount, false);
+}
+
+/**
+ * Computes debt record amountSettled, remainingAmount, and status after reverting a payment.
+ */
+export function calculateSettlementReversal(
+    debt: { amount: number; amountSettled: number; remainingAmount?: number },
+    paymentAmount: number
+): { newAmountSettled: number; newRemainingAmount: number; newStatus: DebtStatus } {
+    const currentSettled = debt.amountSettled || 0;
+    const currentRemaining = debt.remainingAmount ?? (debt.amount - currentSettled);
+
+    const newAmountSettled = Math.max(0, Math.round((currentSettled - paymentAmount) * 100) / 100);
+    const newRemainingAmount = Math.min(debt.amount, Math.round((currentRemaining + paymentAmount) * 100) / 100);
+    const newStatus: DebtStatus = newAmountSettled <= 0.005 ? 'pending' : 'partial';
+
+    return { newAmountSettled, newRemainingAmount, newStatus };
+}
+
+/**
+ * Computes contact currentBalance delta when a payment is reverted.
+ * - For receivable: repayment originally decreased currentBalance (-payment). Reversion restores it (+payment).
+ * - For payable: repayment originally increased currentBalance (+payment). Reversion restores it (-payment).
+ */
+export function calculateContactBalanceAfterPaymentReversal(
+    currentBalance: number,
+    debtType: DebtType,
+    paymentAmount: number
+): number {
+    const delta = debtType === 'receivable' ? paymentAmount : -paymentAmount;
+    return Math.round((currentBalance + delta) * 100) / 100;
+}
+
+/**
+ * Computes contact balance delta when an unsettled debt principal amount is edited.
+ */
+export function calculateContactBalanceAfterDebtEdit(
+    currentBalance: number,
+    debtType: DebtType,
+    oldAmount: number,
+    newAmount: number
+): number {
+    const diff = newAmount - oldAmount;
+    const delta = debtType === 'receivable' ? diff : -diff;
+    return Math.round((currentBalance + delta) * 100) / 100;
+}
+
+/**
+ * Validates whether a contact can be safely deleted.
+ */
+export function canDeleteContactSafely(
+    contact: { currentBalance: number },
+    activeDebtsCount: number
+): { canDelete: boolean; reason?: string } {
+    if (Math.abs(contact.currentBalance) >= 0.01) {
+        return {
+            canDelete: false,
+            reason: `Cannot delete contact with an outstanding balance of ₱${Math.abs(contact.currentBalance).toFixed(2)}. Please settle all debts first.`
+        };
+    }
+    if (activeDebtsCount > 0) {
+        return {
+            canDelete: false,
+            reason: `Cannot delete contact with ${activeDebtsCount} active debt record(s). Settle or delete all records first.`
+        };
+    }
+    return { canDelete: true };
+}
+
+/**
+ * Merges preset categories with distinct custom categories defined on contacts.
+ */
+export function resolveMergedCategories(
+    presetCategories: readonly string[],
+    existingContacts: Array<{ category?: string }>
+): string[] {
+    const custom = existingContacts
+        .map(c => c.category?.trim())
+        .filter((cat): cat is string => Boolean(cat && !presetCategories.includes(cat)));
+    return Array.from(new Set([...presetCategories, ...custom]));
 }
 

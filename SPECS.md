@@ -170,13 +170,18 @@ The copilot agent must enforce these rules at all times:
 
 **Status**: ✅ Completed
 
-**Description**: Track money owed to/from contacts. Receipt items can be assigned to friends, with proportional proration of taxes and service charges.
+**Description**: Track money owed to/from contacts. Receipt items can be assigned to friends, with proportional proration of taxes and service charges. Supports user-customizable contact categories, opening debts during contact onboarding, safe contact management, debt record editing, and per-payment history with 1-click atomic reversals.
 
 **Acceptance Criteria**:
-- [x] Contact registry for tracking people you split bills with
+- [x] Contact registry for tracking people you split bills with, with user-customizable categories (`Person`, `Bank`, `Merchant`, `Institution`, `Other` + dynamic custom categories)
+- [x] Default-hidden settled contacts in Contacts Overview with `Show Settled (N)` / `Hide Settled` toggle and `Manage Contacts` roster modal
+- [x] Safe contact deletion strictly guarded against non-zero outstanding balances and active debt records
+- [x] Opening Debt on contact creation via atomic Firestore transaction with optional leaf account balance linking
 - [x] Unselected receipt items can be assigned to contacts
 - [x] Proportional `k`-factor splitting for accurate proration
-- [x] Repayment settlement tracking
+- [x] Repayment settlement tracking with individual payment records in `users/{userId}/debt_payments`
+- [x] Expandable Payment History drawer on debt records with 1-click `Revert` per payment and fallback `Revert Settlement` for legacy records
+- [x] Edit Debt Record modal allowing edits to notes, due date, contact (with balance transfer), and principal amount/funding account (locked when settlements exist)
 - [x] Debt Tracker page shows outstanding balances per contact
 
 ---
