@@ -1098,26 +1098,28 @@ export default function DebtTrackerPage() {
                                         />
                                     )}
                                 </div>
-                                <div className="form-group">
-                                    <label>Phone Number (Optional)</label>
-                                    <input
-                                        type="tel"
-                                        placeholder="e.g. 0917 123 4567"
-                                        value={contactPhone}
-                                        onChange={(e) => setContactPhone(e.target.value)}
-                                    />
-                                </div>
-                                <div className="form-group">
-                                    <label>Email (Optional)</label>
-                                    <input
-                                        type="email"
-                                        placeholder="e.g. friend@example.com"
-                                        value={contactEmail}
-                                        onChange={(e) => {
-                                            setContactEmail(e.target.value);
-                                            if (contactError) setContactError(null);
-                                        }}
-                                    />
+                                <div className="form-row-2col">
+                                    <div className="form-group">
+                                        <label>Phone Number (Optional)</label>
+                                        <input
+                                            type="tel"
+                                            placeholder="e.g. 0917 123 4567"
+                                            value={contactPhone}
+                                            onChange={(e) => setContactPhone(e.target.value)}
+                                        />
+                                    </div>
+                                    <div className="form-group">
+                                        <label>Email (Optional)</label>
+                                        <input
+                                            type="email"
+                                            placeholder="e.g. friend@example.com"
+                                            value={contactEmail}
+                                            onChange={(e) => {
+                                                setContactEmail(e.target.value);
+                                                if (contactError) setContactError(null);
+                                            }}
+                                        />
+                                    </div>
                                 </div>
                                 <div className="form-group">
                                     <label>Notes</label>
@@ -1141,67 +1143,71 @@ export default function DebtTrackerPage() {
                                     </button>
                                     {isOpeningDebtExpanded && (
                                         <div className="collapsible-section-body">
-                                            <div className="form-group">
-                                                <label>Direction</label>
-                                                <select
-                                                    value={openingDebtType}
-                                                    onChange={(e) => setOpeningDebtType(e.target.value as 'receivable' | 'payable')}
-                                                >
-                                                    <option value="receivable">They owe me (Receivable)</option>
-                                                    <option value="payable">I owe them (Payable)</option>
-                                                </select>
+                                            <div className="form-row-2col">
+                                                <div className="form-group">
+                                                    <label>Direction</label>
+                                                    <select
+                                                        value={openingDebtType}
+                                                        onChange={(e) => setOpeningDebtType(e.target.value as 'receivable' | 'payable')}
+                                                    >
+                                                        <option value="receivable">They owe me (Receivable)</option>
+                                                        <option value="payable">I owe them (Payable)</option>
+                                                    </select>
+                                                </div>
+                                                <div className="form-group">
+                                                    <label>Amount (PHP) *</label>
+                                                    <input
+                                                        type="number"
+                                                        step="0.01"
+                                                        placeholder="0.00"
+                                                        value={openingDebtAmount}
+                                                        onChange={(e) => setOpeningDebtAmount(e.target.value)}
+                                                    />
+                                                </div>
                                             </div>
-                                            <div className="form-group">
-                                                <label>Amount (PHP) *</label>
-                                                <input
-                                                    type="number"
-                                                    step="0.01"
-                                                    placeholder="0.00"
-                                                    value={openingDebtAmount}
-                                                    onChange={(e) => setOpeningDebtAmount(e.target.value)}
-                                                />
-                                            </div>
-                                            <div className="form-group">
-                                                <label>Funding Account (Optional)</label>
-                                                <select
-                                                    value={openingDebtAccountId}
-                                                    onChange={(e) => setOpeningDebtAccountId(e.target.value)}
-                                                >
-                                                    <option value="unlinked">Unlinked / Historical IOU (No account balance change)</option>
-                                                    {(() => {
-                                                        const hierarchy = buildAccountHierarchy(accounts);
-                                                        return (
-                                                            <React.Fragment>
-                                                                {hierarchy.parentGroups.map(group => (
-                                                                    <React.Fragment key={group.account.id}>
-                                                                        <option disabled value="">
-                                                                            ── {group.account.name} ──
-                                                                        </option>
-                                                                        {group.children.map(child => (
-                                                                            <option key={child.id} value={child.id}>
-                                                                                &nbsp;&nbsp;&nbsp;&nbsp;{child.name} ({child.type})
+                                            <div className="form-row-2col">
+                                                <div className="form-group">
+                                                    <label>Funding Account (Optional)</label>
+                                                    <select
+                                                        value={openingDebtAccountId}
+                                                        onChange={(e) => setOpeningDebtAccountId(e.target.value)}
+                                                    >
+                                                        <option value="unlinked">Unlinked / Historical IOU (No account balance change)</option>
+                                                        {(() => {
+                                                            const hierarchy = buildAccountHierarchy(accounts);
+                                                            return (
+                                                                <React.Fragment>
+                                                                    {hierarchy.parentGroups.map(group => (
+                                                                        <React.Fragment key={group.account.id}>
+                                                                            <option disabled value="">
+                                                                                ── {group.account.name} ──
                                                                             </option>
-                                                                        ))}
-                                                                    </React.Fragment>
-                                                                ))}
-                                                                {hierarchy.standaloneAccounts.map(acc => (
-                                                                    <option key={acc.id} value={acc.id}>
-                                                                        {acc.name} ({acc.type})
-                                                                    </option>
-                                                                ))}
-                                                            </React.Fragment>
-                                                        );
-                                                    })()}
-                                                </select>
-                                            </div>
-                                            <div className="form-group">
-                                                <label>Description</label>
-                                                <input
-                                                    type="text"
-                                                    placeholder="Opening Balance"
-                                                    value={openingDebtNotes}
-                                                    onChange={(e) => setOpeningDebtNotes(e.target.value)}
-                                                />
+                                                                            {group.children.map(child => (
+                                                                                <option key={child.id} value={child.id}>
+                                                                                    &nbsp;&nbsp;&nbsp;&nbsp;{child.name} ({child.type})
+                                                                                </option>
+                                                                            ))}
+                                                                        </React.Fragment>
+                                                                    ))}
+                                                                    {hierarchy.standaloneAccounts.map(acc => (
+                                                                        <option key={acc.id} value={acc.id}>
+                                                                            {acc.name} ({acc.type})
+                                                                        </option>
+                                                                    ))}
+                                                                </React.Fragment>
+                                                            );
+                                                        })()}
+                                                    </select>
+                                                </div>
+                                                <div className="form-group">
+                                                    <label>Description</label>
+                                                    <input
+                                                        type="text"
+                                                        placeholder="Opening Balance"
+                                                        value={openingDebtNotes}
+                                                        onChange={(e) => setOpeningDebtNotes(e.target.value)}
+                                                    />
+                                                </div>
                                             </div>
                                             <div className="form-group">
                                                 <label>Due Date (Optional)</label>
@@ -1663,21 +1669,23 @@ export default function DebtTrackerPage() {
                                         />
                                     )}
                                 </div>
-                                <div className="form-group">
-                                    <label>Phone Number</label>
-                                    <input
-                                        type="tel"
-                                        value={editContactPhone}
-                                        onChange={(e) => setEditContactPhone(e.target.value)}
-                                    />
-                                </div>
-                                <div className="form-group">
-                                    <label>Email</label>
-                                    <input
-                                        type="email"
-                                        value={editContactEmail}
-                                        onChange={(e) => setEditContactEmail(e.target.value)}
-                                    />
+                                <div className="form-row-2col">
+                                    <div className="form-group">
+                                        <label>Phone Number</label>
+                                        <input
+                                            type="tel"
+                                            value={editContactPhone}
+                                            onChange={(e) => setEditContactPhone(e.target.value)}
+                                        />
+                                    </div>
+                                    <div className="form-group">
+                                        <label>Email</label>
+                                        <input
+                                            type="email"
+                                            value={editContactEmail}
+                                            onChange={(e) => setEditContactEmail(e.target.value)}
+                                        />
+                                    </div>
                                 </div>
                                 <div className="form-group">
                                     <label>Notes</label>
