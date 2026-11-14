@@ -20,7 +20,9 @@ import {
     ArrowDownLeft,
     ArrowUpRight,
     Scale,
-    Receipt
+    Receipt,
+    Layers,
+    PiggyBank
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
@@ -32,11 +34,16 @@ import {
     getDebtRecords,
     subscribeToDebtRecords,
     canDeleteContactSafely,
+    subscribeToSubscriptionPools,
+    deleteSubscriptionPool,
     type DebtRecord,
-    type Contact
+    type Contact,
+    type SubscriptionPool,
+    type EscrowMember
 } from '../firebase/db';
 import ContactsOverviewSection from '../components/debts/ContactsOverviewSection';
 import DebtLedgerSection from '../components/debts/DebtLedgerSection';
+import SubscriptionPoolsSection from '../components/debts/SubscriptionPoolsSection';
 import {
     NewContactModal,
     ManageContactsModal,
@@ -50,6 +57,16 @@ import {
     type RecordDebtModalHandle,
     type DebtRecordModalHandle
 } from '../components/debts/DebtFormModals';
+import {
+    PoolFormModal,
+    EscrowDepositModal,
+    PayPoolBillModal,
+    EscrowRefundModal,
+    type PoolFormModalHandle,
+    type EscrowDepositModalHandle,
+    type PayPoolBillModalHandle,
+    type EscrowRefundModalHandle
+} from '../components/debts/EscrowModals';
 import './DebtTrackerPage.css';
 
 /**
@@ -65,7 +82,8 @@ export default function DebtTrackerPage() {
     const { user } = useAuth();
     const { contacts } = useFinancialData();
     const [debts, setDebts] = useState<DebtRecord[]>([]);
-    const [activeTab, setActiveTab] = useState<'contacts' | 'records'>('contacts');
+    const [pools, setPools] = useState<SubscriptionPool[]>([]);
+    const [activeTab, setActiveTab] = useState<'contacts' | 'records' | 'pools'>('contacts');
 
     const newContactModalRef = useRef<OpenableModalHandle>(null);
     const manageContactsModalRef = useRef<OpenableModalHandle>(null);
@@ -73,6 +91,10 @@ export default function DebtTrackerPage() {
     const recordDebtModalRef = useRef<RecordDebtModalHandle>(null);
     const settleDebtModalRef = useRef<DebtRecordModalHandle>(null);
     const editDebtModalRef = useRef<DebtRecordModalHandle>(null);
+    const poolFormModalRef = useRef<PoolFormModalHandle>(null);
+    const escrowDepositModalRef = useRef<EscrowDepositModalHandle>(null);
+    const payPoolBillModalRef = useRef<PayPoolBillModalHandle>(null);
+    const escrowRefundModalRef = useRef<EscrowRefundModalHandle>(null);
 
     const loadData = useCallback(async () => {
         if (!user) return;
@@ -84,15 +106,23 @@ export default function DebtTrackerPage() {
         }
     }, [user]);
 
-    // Real-time subscription to debt records so AI co-pilot actions reflect immediately
+    // Real-time subscriptions to debt records and subscription pools
     useEffect(() => {
         if (!user) return;
-        const unsubscribe = subscribeToDebtRecords(
+        const unsubDebts = subscribeToDebtRecords(
             user.uid,
             (d) => setDebts(d),
             (err) => console.error('Error in debt records subscription:', err)
         );
-        return () => unsubscribe();
+        const unsubPools = subscribeToSubscriptionPools(
+            user.uid,
+            (p) => setPools(p),
+            (err) => console.error('Error in subscription pools subscription:', err)
+        );
+        return () => {
+            unsubDebts();
+            unsubPools();
+        };
     }, [user]);
 
     // Financial Metrics
@@ -111,12 +141,17 @@ export default function DebtTrackerPage() {
             }
         });
 
+        const totalEscrow = pools
+            .filter(p => !p.isArchived)
+            .reduce((sum, p) => sum + (p.totalEscrowBalance || 0), 0);
+
         return {
             totalReceivables,
             totalPayables,
-            netBalance: totalReceivables - totalPayables
+            netBalance: totalReceivables - totalPayables,
+            totalEscrow
         };
-    }, [debts]);
+    }, [debts, pools]);
 
     // Guarded contact deletion shared by the Contacts Overview cards and Manage Contacts table
     const handleDeleteContact = async (contact: Contact) => {
@@ -125,7 +160,11 @@ export default function DebtTrackerPage() {
             d => d.contactId === contact.id && (d.status !== 'settled' || (d.remainingAmount && d.remainingAmount > 0.005))
         ).length;
 
-        const check = canDeleteContactSafely(contact, activeDebtsCount);
+        const activePoolEscrow = pools
+            .filter(p => !p.isArchived)
+            .reduce((sum, p) => sum + (p.members?.find((m: EscrowMember) => m.contactId === contact.id)?.escrowBalance || 0), 0);
+
+        const check = canDeleteContactSafely(contact, activeDebtsCount, activePoolEscrow);
         if (!check.canDelete) {
             alert(check.reason);
             return;
@@ -140,6 +179,17 @@ export default function DebtTrackerPage() {
             console.error('Error deleting contact safely:', err);
             const msg = err instanceof Error ? err.message : 'Failed to delete contact.';
             alert(msg);
+        }
+    };
+
+    const handleDeletePool = async (pool: SubscriptionPool) => {
+        if (!user || !pool.id) return;
+        if (!window.confirm(`Are you sure you want to delete subscription pool "${pool.name}"?`)) return;
+        try {
+            await deleteSubscriptionPool(user.uid, pool.id);
+        } catch (err: unknown) {
+            console.error('Error deleting pool:', err);
+            alert(err instanceof Error ? err.message : 'Failed to delete pool.');
         }
     };
 
@@ -194,6 +244,12 @@ export default function DebtTrackerPage() {
                             icon={<Scale size={20} />}
                             color="primary"
                         />
+                        <SummaryCard
+                            title="Held Escrow (Unearned)"
+                            amount={metrics.totalEscrow}
+                            icon={<PiggyBank size={20} />}
+                            color="primary"
+                        />
                     </div>
 
                     {/* Navigation Tabs */}
@@ -209,6 +265,12 @@ export default function DebtTrackerPage() {
                             onClick={() => setActiveTab('records')}
                         >
                             <Receipt size={16} /> Debt Records & Logs ({debts.length})
+                        </button>
+                        <button
+                            className={`debt-nav-btn ${activeTab === 'pools' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('pools')}
+                        >
+                            <Layers size={16} /> Shared Pools / Escrow ({pools.length})
                         </button>
                     </div>
 
@@ -230,6 +292,19 @@ export default function DebtTrackerPage() {
                         onEdit={(record) => editDebtModalRef.current?.open(record)}
                         onChanged={loadData}
                     />
+
+                    {/* View 3: Shared Subscription Pools */}
+                    <SubscriptionPoolsSection
+                        isActive={activeTab === 'pools'}
+                        pools={pools}
+                        onNewPool={() => poolFormModalRef.current?.open()}
+                        onEditPool={(pool) => poolFormModalRef.current?.open(pool)}
+                        onDeposit={(pool, member) => escrowDepositModalRef.current?.open(pool, member)}
+                        onPayBill={(pool) => payPoolBillModalRef.current?.open(pool)}
+                        onRefund={(pool, member) => escrowRefundModalRef.current?.open(pool, member)}
+                        onDeletePool={handleDeletePool}
+                        onChanged={loadData}
+                    />
                 </main>
             </div>
 
@@ -244,6 +319,10 @@ export default function DebtTrackerPage() {
                 onDeleteContact={handleDeleteContact}
             />
             <EditContactModal ref={editContactModalRef} onSaved={loadData} />
+            <PoolFormModal ref={poolFormModalRef} onSaved={loadData} />
+            <EscrowDepositModal ref={escrowDepositModalRef} onSaved={loadData} />
+            <PayPoolBillModal ref={payPoolBillModalRef} onSaved={loadData} />
+            <EscrowRefundModal ref={escrowRefundModalRef} onSaved={loadData} />
         </div>
     );
 }

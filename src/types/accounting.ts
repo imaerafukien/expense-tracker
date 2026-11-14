@@ -284,6 +284,8 @@ export interface BalanceSheetData {
         totalCreditCards: number;
         payables: { contactId: string; contactName: string; balance: number }[];
         totalPayables: number;
+        unearnedRevenue?: { poolId: string; poolName: string; balance: number }[];
+        totalUnearnedRevenue?: number;
         totalLiabilities: number;
     };
     equity: {
@@ -410,4 +412,88 @@ export interface AnnualOverviewData {
         monthlyAmounts: number[]; // 12 elements for Jan-Dec
         totalAmount: number;
     }[];
+}
+
+// -----------------------------------------------------------------------------
+// 9. SHARED SUBSCRIPTION ESCROW & UNEARNED REVENUE SUB-LEDGER (AGE-19)
+// -----------------------------------------------------------------------------
+
+/**
+ * @purpose Member seat allocation and held prepaid escrow balance within a shared subscription pool.
+ */
+export interface EscrowMember {
+    contactId: string;
+    contactName: string;
+    monthlyShare: number;   // Fixed monthly seat cost (PHP), e.g. 64
+    escrowBalance: number;  // Held prepaid credit (PHP, >= 0) — Unearned Revenue liability
+    isActive?: boolean;     // Default true
+}
+
+/**
+ * @purpose Shared recurring subscription pool tracking master billing cost, host share, and member prepaid escrow balances.
+ *
+ * @primitive SubscriptionPool (Domain: EXP)
+ *
+ * @invariant 1. totalEscrowBalance === round2(sum(members.map(m => m.escrowBalance))).
+ * @invariant 2. defaultAccountId, when set, must reference a leaf account (never a parent group header).
+ */
+export interface SubscriptionPool {
+    id?: string;
+    userId: string;
+    name: string;                  // e.g. "YouTube Premium Family", "Amazon Prime Video"
+    monthlyCost: number;           // Full monthly master bill (PHP), e.g. 384
+    hostMonthlyShare: number;      // Host personal share (PHP), e.g. 64
+    defaultCategory?: string;      // Default expense category, e.g. "Subscriptions"
+    defaultCategoryId?: string;
+    defaultAccountId?: string;     // Optional default leaf account ID for deposits/payments
+    defaultAccountName?: string;   // Cached leaf account display name
+    members: EscrowMember[];       // Pool members and their individual held escrow balances
+    totalEscrowBalance: number;    // Cached sum of all members' escrowBalance (>= 0)
+    billingDay?: number;           // Optional day of month (1-31)
+    isArchived?: boolean;
+    notes?: string;
+    createdAt?: Date;
+    updatedAt?: Date;
+}
+
+/**
+ * @purpose Event classification for subscription escrow sub-ledger entries.
+ */
+export type EscrowEntryType = 'deposit' | 'bill_drawdown' | 'refund';
+
+/**
+ * @purpose Per-member breakdown recorded on a master bill payment drawdown event.
+ */
+export interface EscrowMemberDrawdown {
+    contactId: string;
+    contactName: string;
+    shareAmount: number;       // Member's target share for this billing cycle (e.g. 64)
+    escrowDrawn: number;       // Amount deducted from member's prepaid escrowBalance
+    shortfallAmount: number;   // Uncovered share converted into Accounts Receivable (shareAmount - escrowDrawn)
+    debtRecordId?: string;     // Created DebtRecord ID when shortfallAmount > 0
+}
+
+/**
+ * @purpose Immutable audit and reversal record for a subscription pool deposit, bill drawdown, or member refund.
+ */
+export interface EscrowLedgerEntry {
+    id?: string;
+    userId: string;
+    poolId: string;
+    poolName: string;
+    type: EscrowEntryType;
+    amount: number;            // Total cash movement: deposit amount, master bill total, or refund amount
+    accountId: string;         // Leaf account ID where money entered or left
+    accountName: string;
+    transactionId: string;     // Linked Transaction document ID in /users/{userId}/transactions
+    contactId?: string;        // Set on 'deposit' and 'refund'
+    contactName?: string;      // Set on 'deposit' and 'refund'
+    hostShareAmount?: number;           // Set on 'bill_drawdown'
+    totalEscrowDrawn?: number;          // Set on 'bill_drawdown'
+    totalShortfallReceivable?: number;  // Set on 'bill_drawdown'
+    memberDrawdowns?: EscrowMemberDrawdown[]; // Set on 'bill_drawdown'
+    linkedDebtRecordIds?: string[];     // Shortfall DebtRecord IDs created during 'bill_drawdown'
+    date: Date;
+    note?: string;
+    createdAt?: Date;
 }

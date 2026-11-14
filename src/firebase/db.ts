@@ -16,4 +16,5 @@ export * from './transactions';
 export * from './contacts';
 export * from './debts';
 export * from './investments';
+export * from './subscriptionPools';
 export * from './users';

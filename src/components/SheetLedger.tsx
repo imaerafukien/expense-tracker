@@ -18,6 +18,7 @@ import {
 import type { Transaction } from '../firebase/db';
 import { formatCurrency } from '../utils/formatters';
 import { getReceivableSplitAmount } from '../utils/categoryAggregation';
+import { isEscrowFinancingTransaction, getEscrowBillOffsetAmount } from '../utils/escrowAccounting';
 import { useFinancialData } from '../context/FinancialDataContext';
 import './SheetLedger.css';
 
@@ -101,11 +102,11 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
 
     // Summary calculations for the bottom status bar (GAAP operating cash flows)
     const totalOutflow = transactions
-        .filter(t => t.type === 'expense' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments')
-        .reduce((sum, t) => sum + Math.max(0, t.amount - getReceivableSplitAmount(t)), 0);
+        .filter(t => t.type === 'expense' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments' && !isEscrowFinancingTransaction(t))
+        .reduce((sum, t) => sum + Math.max(0, t.amount - getReceivableSplitAmount(t) - getEscrowBillOffsetAmount(t)), 0);
 
     const totalInflow = transactions
-        .filter(t => t.type === 'income' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments')
+        .filter(t => t.type === 'income' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments' && !isEscrowFinancingTransaction(t))
         .reduce((sum, t) => sum + t.amount, 0);
 
     return (
@@ -224,6 +225,11 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                 {Boolean(tx.linkedDebtRecordIds && tx.linkedDebtRecordIds.length > 0) && (
                                                     <span className="itemized-chip" title={`${tx.linkedDebtRecordIds?.length || 0} receivable split(s)`} style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#a5b4fc', border: '1px solid rgba(99, 102, 241, 0.3)' }}>
                                                         {tx.linkedDebtRecordIds?.length || 0} Split A/R
+                                                    </span>
+                                                )}
+                                                {Boolean(tx.escrowEntryType) && (
+                                                    <span className="itemized-chip" title={tx.escrowPoolName ? `Pool: ${tx.escrowPoolName}` : 'Subscription Escrow'} style={{ background: 'rgba(56, 189, 248, 0.15)', color: '#7dd3fc', border: '1px solid rgba(56, 189, 248, 0.3)' }}>
+                                                        {tx.escrowEntryType === 'deposit' ? 'Escrow Deposit' : tx.escrowEntryType === 'bill_drawdown' ? 'Pool Bill' : 'Escrow Refund'}
                                                     </span>
                                                 )}
                                             </div>

@@ -11,7 +11,7 @@
  * @whyNot decompose: Declarative emulator seed dataset with zero control flow; keeping fixture entities in one module prevents cross-file ID lookup drift.
  */
 
-import type { Account, Category, Transaction, Contact, DebtRecord, DebtPayment, InvestmentHolding, InvestmentCategory, InvestmentLog } from '../firebase/db';
+import type { Account, Category, Transaction, Contact, DebtRecord, DebtPayment, InvestmentHolding, InvestmentCategory, InvestmentLog, SubscriptionPool } from '../firebase/db';
 import { doc, writeBatch, Timestamp } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { cleanFirestoreData } from '../firebase/helpers';
@@ -409,6 +409,50 @@ export function generateDevInvestments(userId: string): {
     ];
 
     return { categories, holdings, logs };
+}
+
+// -----------------------------------------------------------------------------
+// 4b. SHARED SUBSCRIPTION POOLS FIXTURES (AGE-19)
+// -----------------------------------------------------------------------------
+
+/**
+ * @purpose Generates mock subscription pools for dev testing and emulator seeding.
+ */
+export function generateDevSubscriptionPools(userId: string): SubscriptionPool[] {
+    return [
+        {
+            id: 'dev-pool-yt-family',
+            userId,
+            name: 'YouTube Premium Family',
+            monthlyCost: 384,
+            hostMonthlyShare: 64,
+            defaultCategory: 'Subscriptions',
+            defaultAccountId: 'dev-acc-gcash',
+            defaultAccountName: 'GCash',
+            billingDay: 15,
+            isArchived: false,
+            notes: 'Shared YouTube Premium Family plan with Sarah and Alex',
+            members: [
+                {
+                    contactId: 'dev-contact-sarah',
+                    contactName: 'Sarah Chen',
+                    monthlyShare: 64,
+                    escrowBalance: 384,
+                    isActive: true
+                },
+                {
+                    contactId: 'dev-contact-alex',
+                    contactName: 'Alex Rivera',
+                    monthlyShare: 64,
+                    escrowBalance: 128,
+                    isActive: true
+                }
+            ],
+            totalEscrowBalance: 512,
+            createdAt: new Date('2025-06-01T00:00:00Z'),
+            updatedAt: new Date('2026-01-15T00:00:00Z')
+        }
+    ];
 }
 
 // -----------------------------------------------------------------------------
@@ -1185,10 +1229,21 @@ export async function seedFirestoreUserData(userId: string, options: SeedOptions
         }));
     }
 
+    // 7. Subscription Pools
+    const devPools = generateDevSubscriptionPools(userId);
+    for (const pool of devPools) {
+        const poolRef = doc(db, 'users', userId, 'subscription_pools', pool.id!);
+        batch.set(poolRef, cleanFirestoreData({
+            ...pool,
+            createdAt: pool.createdAt ? Timestamp.fromDate(pool.createdAt) : Timestamp.now(),
+            updatedAt: pool.updatedAt ? Timestamp.fromDate(pool.updatedAt) : Timestamp.now()
+        }));
+    }
+
     // Commit definitions first (batch limit 500)
     await batch.commit();
 
-    // 7. Transactions (commit in chunks of 400 to respect Firestore batch limit)
+    // 8. Transactions (commit in chunks of 400 to respect Firestore batch limit)
     let allTransactions: Transaction[] = [];
     if (include2025) {
         allTransactions = allTransactions.concat(generate2025Transactions(userId));
