@@ -50,6 +50,16 @@ export interface CategoryEntity {
 // 2. CONTACTS & ACCOUNTS RECEIVABLE / PAYABLE (DEBT TRACKING)
 // -----------------------------------------------------------------------------
 
+export const DEFAULT_CONTACT_CATEGORIES = [
+    'Person',
+    'Bank',
+    'Merchant',
+    'Institution',
+    'Other'
+] as const;
+
+export type DefaultContactCategory = typeof DEFAULT_CONTACT_CATEGORIES[number];
+
 export interface Contact {
     id?: string;
     userId: string;
@@ -57,6 +67,8 @@ export interface Contact {
     email?: string;
     phone?: string;
     avatarUrl?: string;
+    category?: string;       // Default 'Person'. Allows freeform string for user custom categories.
+    isArchived?: boolean;    // Soft-archive flag for hide/restore workflows
     // Positive balance = Contact owes the user (Accounts Receivable)
     // Negative balance = User owes the contact (Accounts Payable)
     currentBalance: number;
@@ -92,14 +104,15 @@ export interface DebtRecord {
     accountId?: string; // Linked leaf account ID (null if unlinked IOU)
     accountName?: string; // Cached leaf account name
     isSplitItem?: boolean; // True if created from a split expense line item
+    isOpeningBalance?: boolean; // True if created as opening balance during contact onboarding
     type: DebtType;
     amount: number;
     amountSettled: number;
     remainingAmount: number;
     status: DebtStatus;
     notes?: string; // e.g. "Staycation share", "Parking fee"
-    dueDate?: Date;
-    settledAt?: Date;
+    dueDate?: Date | null;
+    settledAt?: Date | null;
     createdAt: Date;
     updatedAt?: Date;
 }
@@ -110,8 +123,11 @@ export interface DebtPayment {
     debtRecordId: string;
     contactId: string;
     amount: number;
-    paymentAccountId?: string; // Account where money was received or paid from
+    accountId?: string;        // Canonical leaf account ID (undefined if unlinked IOU)
+    paymentAccountId?: string; // Backward compatibility alias
+    accountName?: string;      // Leaf account display name
     paymentAccountName?: string;
+    transactionId?: string;    // Linked Transaction document ID in users/{userId}/transactions
     date: Date;
     note?: string;
     createdAt?: Date;

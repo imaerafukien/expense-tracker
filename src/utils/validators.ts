@@ -285,6 +285,7 @@ export interface ContactFormData {
     name: string;
     email?: string;
     phone?: string;
+    category?: string;
     notes?: string;
 }
 
@@ -292,6 +293,7 @@ export interface SanitizedContactData {
     name: string;
     email?: string;
     phone?: string;
+    category?: string;
     notes?: string;
 }
 
@@ -321,7 +323,126 @@ export function validateContactForm(data: ContactFormData): ValidationResult<San
             name: nameCheck.sanitizedText!,
             email: emailCheck.sanitizedEmail,
             phone: sanitizeText(data.phone, 30) || undefined,
+            category: sanitizeText(data.category, 50) || 'Person',
             notes: sanitizeText(data.notes, 255) || undefined
+        }
+    };
+}
+
+export interface OpeningDebtFormData {
+    enabled: boolean;
+    type: 'receivable' | 'payable';
+    amount: string | number;
+    accountId?: string;
+    notes?: string;
+    dueDate?: string;
+}
+
+export interface SanitizedOpeningDebtData {
+    type: 'receivable' | 'payable';
+    amount: number;
+    accountId?: string;
+    notes?: string;
+    dueDate?: Date | null;
+}
+
+export function validateOpeningDebtForm(data: OpeningDebtFormData): ValidationResult<SanitizedOpeningDebtData | null> {
+    if (!data.enabled) {
+        return { isValid: true, errors: {}, sanitizedData: null };
+    }
+
+    const errors: Record<string, string> = {};
+    const amountCheck = validatePositiveAmount(data.amount, 'Opening debt amount');
+    if (!amountCheck.isValid) {
+        errors.amount = amountCheck.error!;
+    }
+
+    let parsedDueDate: Date | null = null;
+    if (data.dueDate && data.dueDate.trim()) {
+        const dateCheck = validateDateString(data.dueDate, 'Due date');
+        if (!dateCheck.isValid) {
+            errors.dueDate = dateCheck.error!;
+        } else {
+            parsedDueDate = dateCheck.parsedDate!;
+        }
+    }
+
+    if (Object.keys(errors).length > 0) {
+        return { isValid: false, errors };
+    }
+
+    return {
+        isValid: true,
+        errors: {},
+        sanitizedData: {
+            type: data.type,
+            amount: amountCheck.parsedAmount!,
+            accountId: data.accountId?.trim() || undefined,
+            notes: sanitizeText(data.notes, 255) || 'Opening Balance',
+            dueDate: parsedDueDate
+        }
+    };
+}
+
+export interface EditDebtFormData {
+    notes?: string;
+    dueDate?: string | null;
+    contactId: string;
+    amount?: string | number;
+    accountId?: string;
+    isPrincipalLocked: boolean;
+}
+
+export interface SanitizedEditDebtData {
+    notes?: string;
+    dueDate?: Date | null;
+    contactId: string;
+    amount?: number;
+    accountId?: string;
+}
+
+export function validateEditDebtForm(data: EditDebtFormData): ValidationResult<SanitizedEditDebtData> {
+    const errors: Record<string, string> = {};
+
+    if (!data.contactId || !data.contactId.trim()) {
+        errors.contactId = 'Contact is required.';
+    }
+
+    let parsedAmount: number | undefined;
+    if (!data.isPrincipalLocked) {
+        if (data.amount !== undefined && data.amount !== '') {
+            const amountCheck = validatePositiveAmount(data.amount, 'Debt amount');
+            if (!amountCheck.isValid) {
+                errors.amount = amountCheck.error!;
+            } else {
+                parsedAmount = amountCheck.parsedAmount;
+            }
+        }
+    }
+
+    let parsedDueDate: Date | null = null;
+    if (data.dueDate && data.dueDate.trim()) {
+        const dateCheck = validateDateString(data.dueDate, 'Due date');
+        if (!dateCheck.isValid) {
+            errors.dueDate = dateCheck.error!;
+        } else {
+            parsedDueDate = dateCheck.parsedDate!;
+        }
+    }
+
+    if (Object.keys(errors).length > 0) {
+        return { isValid: false, errors };
+    }
+
+    return {
+        isValid: true,
+        errors: {},
+        sanitizedData: {
+            notes: sanitizeText(data.notes, 255) || undefined,
+            dueDate: parsedDueDate,
+            contactId: data.contactId.trim(),
+            amount: parsedAmount,
+            accountId: data.accountId?.trim() || undefined
         }
     };
 }
