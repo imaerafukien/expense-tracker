@@ -1,3 +1,19 @@
+/**
+ * @purpose Financial Transaction Ledger and Double-Entry Synchronization Engine.
+ *          Manages multi-account transaction creation, batch imports, itemized splits,
+ *          Accounts Receivable auto-generation, and atomic ledger balance rollbacks.
+ *
+ * @primitive Transaction (Domain: EXP)
+ *
+ * @invariant 1. Double-entry integrity: All transactions atomically adjust source and destination account balances.
+ * @invariant 2. Category splits marked as Accounts Receivable atomically generate linked debt records against counterparties.
+ * @invariant 3. Updating or deleting a transaction atomically recalculates and reverts all associated account balances and debt records.
+ *
+ * @sideEffects Commits atomic runTransaction and writeBatch operations across `transactions`, `accounts`, `debt_records`, and `contacts`.
+ *
+ * @whyNot Direct single-document Firestore writes: Financial operations require ACID guarantees across accounts, debts, and ledger rows to prevent balance corruption.
+ */
+
 import {
     collection,
     doc,
@@ -18,6 +34,9 @@ import type { DebtRecord, CategorySplit } from '../types/accounting';
 
 export type { CategorySplit };
 
+/**
+ * @purpose Granular line-item breakdown within a transaction with optional tax proration and receivable attribution.
+ */
 export interface TransactionItem {
     name: string;
     price: number;
@@ -31,6 +50,9 @@ export interface TransactionItem {
     debtPaymentId?: string;
 }
 
+/**
+ * @purpose Core financial transaction ledger entity representing expenses, income, transfers, and split allocations.
+ */
 export interface Transaction {
     id?: string;
     userId: string;
@@ -63,10 +85,14 @@ export interface Transaction {
 }
 
 /**
- * Atomically adds multiple transactions in a single Firestore transaction.
- * Deduplicates account reads and aggregates balance deltas per account to avoid
- * document contention when batch-adding multiple rows referencing the same wallet/account.
- * Also handles receivable split line items linking to debt_records and contacts.
+ * @purpose Atomically inserts multiple transactions in chunked batches, updating account balances and creating split debt records.
+ *
+ * @primitive Transaction (Domain: EXP)
+ *
+ * @sideEffects Commits Firestore writeBatch operations across transactions, accounts, and debt_records.
+ *
+ * @param transactions Array of Transaction entities to add.
+ * @returns Array of created transaction document IDs.
  */
 export const addTransactionsBatch = async (transactions: Transaction[]): Promise<string[]> => {
     if (!transactions || transactions.length === 0) {
@@ -236,6 +262,14 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
     }
 };
 
+/**
+ * @purpose Adds a single transaction, delegating to addTransactionsBatch for atomic multi-collection balance updates.
+ *
+ * @primitive Transaction (Domain: EXP)
+ *
+ * @param transaction Transaction entity to add.
+ * @returns Created transaction document ID.
+ */
 export const addTransaction = async (transaction: Transaction): Promise<string> => {
     try {
         const [createdId] = await addTransactionsBatch([transaction]);
@@ -246,6 +280,19 @@ export const addTransaction = async (transaction: Transaction): Promise<string> 
     }
 };
 
+/**
+ * @purpose Atomically updates a transaction, rolling back previous account and debt balance impacts and applying new deltas.
+ *
+ * @primitive Transaction (Domain: EXP)
+ *
+ * @invariant Atomically reconciles previous and updated account balances, debt records, and contact balances in a single runTransaction.
+ *
+ * @sideEffects Commits atomic Firestore runTransaction updating transactions, accounts, debt_records, and contacts.
+ *
+ * @param userIdOrTxId Target user UID or transaction ID (supporting legacy 2-arg signature).
+ * @param txIdOrUpdates Target transaction ID or updates object.
+ * @param maybeUpdates Optional updates object if 3 arguments passed.
+ */
 export async function updateTransaction(
     userIdOrTxId: string,
     txIdOrUpdates: string | Partial<Transaction>,
@@ -510,6 +557,16 @@ export async function updateTransaction(
     }
 };
 
+/**
+ * @purpose Atomically deletes a transaction and rolls back its balance deltas across accounts, contacts, and linked debts.
+ *
+ * @primitive Transaction (Domain: EXP)
+ *
+ * @sideEffects Commits atomic Firestore runTransaction deleting transaction and linked debt records, updating accounts and contacts.
+ *
+ * @param userId Target user UID.
+ * @param transactionId Target transaction document ID to delete.
+ */
 export const deleteTransaction = async (userId: string, transactionId: string): Promise<void> => {
     try {
         await runTransaction(db, async (txn) => {
@@ -659,6 +716,18 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
     }
 };
 
+/**
+ * @purpose Subscribes to real-time changes in user transactions collection ordered by date descending.
+ *
+ * @primitive Transaction (Domain: EXP)
+ *
+ * @sideEffects Establishes Firestore onSnapshot listener.
+ *
+ * @param userId Target user UID.
+ * @param callback Observer callback invoked on collection updates.
+ * @param onError Optional error handler.
+ * @returns Unsubscribe teardown function.
+ */
 export const subscribeToTransactions = (
     userId: string,
     callback: (transactions: Transaction[]) => void,
@@ -690,6 +759,16 @@ export const subscribeToTransactions = (
     );
 };
 
+/**
+ * @purpose Retrieves historical transaction records for a user ordered by date descending.
+ *
+ * @primitive Transaction (Domain: EXP)
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @returns Array of Transaction records.
+ */
 export const getUserTransactions = async (userId: string) => {
     try {
         const q = query(

@@ -1,3 +1,7 @@
+/**
+ * @purpose Main application sidebar providing primary navigation links and mobile drawer integration.
+ */
+
 import { useState, useEffect } from 'react';
 
 import { NavLink, useLocation } from 'react-router-dom';
@@ -5,6 +9,11 @@ import { Home, Settings, PieChart, Users, TrendingUp, X } from 'lucide-react';
 
 import './Sidebar.css';
 
+/**
+ * @purpose Render desktop and mobile navigation links with active state indicator and keyboard dismiss support.
+ * @primitive Sidebar React functional component.
+ * @sideEffects Listens to global 'toggle-mobile-sidebar' and Escape key events.
+ */
 export default function Sidebar() {
     const location = useLocation();
     const [openOnPath, setOpenOnPath] = useState<string | null>(null);

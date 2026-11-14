@@ -1,3 +1,19 @@
+/**
+ * @purpose Debt Obligation and Counterparty Settlement Engine.
+ *          Manages Accounts Receivable and Accounts Payable ledgers, partial settlements,
+ *          atomic payment reversals, counterparty balance synchronization, and real-time listeners.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @invariant 1. Double-entry integrity: All settlement payments atomically update linked leaf account balances and contact balances.
+ * @invariant 2. Principal immutability: Debt principal amount and linked account can only be edited when amountSettled === 0.
+ * @invariant 3. Reverting a payment restores debt remainingAmount, settledAmount, contact balance, and account cash position.
+ *
+ * @sideEffects Commits atomic runTransaction operations across `debt_records`, `debt_payments`, `contacts`, `accounts`, and `transactions`.
+ *
+ * @whyNot Standalone note tracking: Integrating debt records with real double-entry accounts guarantees that money lent or recovered reflects in cash assets.
+ */
+
 import {
     collection,
     doc,
@@ -24,6 +40,9 @@ import type { Transaction } from './transactions';
 
 export type { DebtRecord, DebtType, DebtStatus, DebtPayment, Contact };
 
+/**
+ * @purpose Input parameters for modifying an existing debt record, with principal edits restricted to unsettled debts.
+ */
 export interface UpdateDebtRecordParams {
     notes?: string;
     dueDate?: Date | null;
@@ -35,6 +54,16 @@ export interface UpdateDebtRecordParams {
     accountName?: string;
 }
 
+/**
+ * @purpose Retrieves all debt records for a user ordered by creation time descending.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @returns Array of DebtRecord objects.
+ */
 export const getDebtRecords = async (userId: string): Promise<DebtRecord[]> => {
     try {
         const q = query(
@@ -62,6 +91,18 @@ export const getDebtRecords = async (userId: string): Promise<DebtRecord[]> => {
     }
 };
 
+/**
+ * @purpose Subscribes to real-time changes in user debt records ordered by creation time descending.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @sideEffects Establishes Firestore onSnapshot listener.
+ *
+ * @param userId Target user UID.
+ * @param callback Observer callback invoked on collection updates.
+ * @param onError Optional error handler.
+ * @returns Unsubscribe teardown function.
+ */
 export const subscribeToDebtRecords = (
     userId: string,
     callback: (debts: DebtRecord[]) => void,
@@ -94,6 +135,18 @@ export const subscribeToDebtRecords = (
     );
 };
 
+/**
+ * @purpose Atomically creates a debt record, updates counterparty balance, and creates linked account transaction if linked.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @invariant Accounts linked to debt records must be leaf accounts; account group headers are rejected.
+ *
+ * @sideEffects Commits atomic Firestore runTransaction updating debt_records, contacts, accounts, and transactions.
+ *
+ * @param debt Debt payload to persist.
+ * @returns Created debt record document ID.
+ */
 export const addDebtRecord = async (
     debt: Omit<DebtRecord, 'id' | 'createdAt'> & { createdAt?: Date }
 ): Promise<string> => {
@@ -199,6 +252,19 @@ export const addDebtRecord = async (
     }
 };
 
+/**
+ * @purpose Atomically records a partial or full debt settlement payment, updating debt status, contact balance, and linked account.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @invariant Payment amount cannot exceed debt remainingAmount; transitions status to 'settled' when fully paid, otherwise 'partial'.
+ *
+ * @sideEffects Commits atomic Firestore runTransaction updating debt_records, debt_payments, contacts, accounts, and transactions.
+ *
+ * @param userId Target user UID.
+ * @param params Settlement payment parameters.
+ * @returns Created payment document ID.
+ */
 export const recordDebtPayment = async (
     userId: string,
     params: {
@@ -320,7 +386,15 @@ export const recordDebtPayment = async (
 };
 
 /**
- * Fetches all payments recorded for a specific debt record.
+ * @purpose Retrieves historical debt payments for a specific debt record ordered by payment date descending.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @param debtRecordId Target debt record ID.
+ * @returns Array of DebtPayment entries.
  */
 export const getDebtPayments = async (
     userId: string,
@@ -349,7 +423,17 @@ export const getDebtPayments = async (
 };
 
 /**
- * Subscribes to payments for a specific debt record ordered by date desc.
+ * @purpose Subscribes to real-time debt payment updates for a specific debt record ordered by payment date descending.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @sideEffects Establishes Firestore onSnapshot listener.
+ *
+ * @param userId Target user UID.
+ * @param debtRecordId Target debt record document ID.
+ * @param callback Observer callback.
+ * @param onError Optional error handler.
+ * @returns Unsubscribe teardown function.
  */
 export const subscribeToDebtPayments = (
     userId: string,
@@ -384,13 +468,17 @@ export const subscribeToDebtPayments = (
 };
 
 /**
- * Atomically reverts an individual debt payment.
- * Rollback sequence:
- * 1. Reads payment doc, debt_record, contact, and (if linked) leaf account and transaction doc.
- * 2. Decrements debtRecord.amountSettled, restores remainingAmount, updates status ('pending' or 'partial').
- * 3. Reverses contact.currentBalance.
- * 4. If linked to an account, reverses account.balance and deletes the linked repayment Transaction.
- * 5. Deletes the debt_payments document.
+ * @purpose Atomically reverts an individual debt settlement payment, restoring debt remaining balance, contact balance, and reversing account cash movement.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @invariant Reversion recalculates settled amount, resets status from 'settled' to 'partial' or 'pending', and reverses account cash delta.
+ *
+ * @sideEffects Commits atomic Firestore runTransaction deleting debt_payments doc and updating debt_records, contacts, accounts, and transactions.
+ *
+ * @param userId Target user UID.
+ * @param debtRecordId Target debt record ID.
+ * @param paymentId Target debt payment document ID.
  */
 export const revertDebtPayment = async (
     userId: string,
@@ -477,7 +565,14 @@ export const revertDebtPayment = async (
 };
 
 /**
- * Fallback to revert settlements on legacy debt records that pre-date individual debt_payments tracking.
+ * @purpose Reverts a legacy full debt settlement created prior to granular payment subcollection tracking.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @sideEffects Commits atomic Firestore runTransaction restoring debt and contact balance.
+ *
+ * @param userId Target user UID.
+ * @param debtRecordId Target debt record document ID.
  */
 export const revertLegacySettlement = async (
     userId: string,
@@ -522,9 +617,17 @@ export const revertLegacySettlement = async (
 };
 
 /**
- * Atomically updates a debt record. If amountSettled > 0, modifying amount or accountId is rejected.
- * If contactId changes, remaining balance is transferred between old and new contacts.
- * If amount/accountId changes on unsettled debt, balances and linked transactions are updated.
+ * @purpose Atomically updates notes, due dates, contact reassignments, and unsettled principal amounts on a debt record.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @invariant Principal amount and linked account can only be edited when amountSettled === 0.
+ *
+ * @sideEffects Commits atomic Firestore runTransaction updating debt_records, contacts, accounts, and transactions.
+ *
+ * @param userId Target user UID.
+ * @param debtId Target debt record document ID.
+ * @param updates Update parameters.
  */
 export const updateDebtRecord = async (
     userId: string,
@@ -729,6 +832,16 @@ export const updateDebtRecord = async (
     }
 };
 
+/**
+ * @purpose Atomically deletes a debt record, adjusting contact balance and deleting associated transactions and payment documents.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @sideEffects Commits atomic Firestore runTransaction deleting debt_records doc, payment docs, linked transaction, and updating contact balance.
+ *
+ * @param userId Target user UID.
+ * @param debtRecordId Target debt record document ID.
+ */
 export const deleteDebtRecord = async (userId: string, debtRecordId: string): Promise<void> => {
     try {
         await runTransaction(db, async (txn) => {

@@ -1,3 +1,7 @@
+/**
+ * @purpose Financial balance trajectory chart visualizing cumulative net balance across selectable time horizons.
+ */
+
 import { useState, useMemo } from 'react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { format, isSameYear, isSameMonth, getMonth, subMonths, startOfMonth } from 'date-fns';
@@ -10,6 +14,10 @@ interface BalanceChartProps {
     transactions: Transaction[];
 }
 
+/**
+ * @purpose Render responsive area chart plotting cumulative balance over 6 months, year-to-date, or all time.
+ * @primitive BalanceChart React component using Recharts.
+ */
 export default function BalanceChart({ transactions }: BalanceChartProps) {
     const { selectedYear } = usePeriod();
     const [timeRange, setTimeRange] = useState<'year' | '6m' | 'all'>('year');

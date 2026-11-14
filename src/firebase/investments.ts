@@ -1,3 +1,19 @@
+/**
+ * @purpose Investment Sub-Ledger, Portfolio Holdings, and Capital Flow Repository.
+ *          Manages investment asset categories, holding valuation lifecycles, broker allocations,
+ *          and atomic capital contributions, withdrawals, and dividend cash flows linked to accounts.
+ *
+ * @primitive InvestmentHolding (Domain: EXP)
+ *
+ * @invariant 1. Investment logs linked to accounts must target leaf accounts; account group headers are rejected.
+ * @invariant 2. Renaming a category cascades atomically across all associated holding documents.
+ * @invariant 3. Contributions and withdrawals atomically balance holding valuation and linked account balances.
+ *
+ * @sideEffects Commits writeBatch and runTransaction operations across `investments`, `investment_categories`, `investment_logs`, `accounts`, and `transactions`.
+ *
+ * @whyNot Standalone unlinked investment tracker: Direct integration with double-entry accounts ensures cash spent on investments is accurately deducted from liquid net worth.
+ */
+
 import {
     collection,
     addDoc,
@@ -22,6 +38,17 @@ import type { InvestmentCategory, InvestmentHolding, InvestmentLog } from '../ty
 export type { InvestmentCategory, InvestmentHolding, InvestmentLog };
 
 // --- Categories CRUD ---
+
+/**
+ * @purpose Retrieves all investment asset categories for a user ordered by creation time.
+ *
+ * @primitive InvestmentCategory (Domain: EXP)
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @returns Array of InvestmentCategory objects.
+ */
 export const getInvestmentCategories = async (userId: string): Promise<InvestmentCategory[]> => {
     try {
         const q = query(collection(db, 'users', userId, 'investment_categories'), orderBy('createdAt', 'asc'));
@@ -42,6 +69,16 @@ export const getInvestmentCategories = async (userId: string): Promise<Investmen
     }
 };
 
+/**
+ * @purpose Adds a new investment portfolio category document to Firestore.
+ *
+ * @primitive InvestmentCategory (Domain: EXP)
+ *
+ * @sideEffects Writes a new document to `users/{userId}/investment_categories`.
+ *
+ * @param category Investment category data to add.
+ * @returns Created document ID.
+ */
 export const addInvestmentCategory = async (category: Omit<InvestmentCategory, 'id' | 'createdAt'>): Promise<string> => {
     try {
         const payload = cleanFirestoreData({ ...category, createdAt: Timestamp.now() });
@@ -53,6 +90,17 @@ export const addInvestmentCategory = async (category: Omit<InvestmentCategory, '
     }
 };
 
+/**
+ * @purpose Updates an existing investment category document with partial fields.
+ *
+ * @primitive InvestmentCategory (Domain: EXP)
+ *
+ * @sideEffects Updates Firestore document at `users/{userId}/investment_categories/{categoryId}`.
+ *
+ * @param userId Target user UID.
+ * @param categoryId Target category document ID.
+ * @param updates Partial fields to update.
+ */
 export const updateInvestmentCategory = async (userId: string, categoryId: string, updates: Partial<InvestmentCategory>): Promise<void> => {
     try {
         const ref = doc(db, 'users', userId, 'investment_categories', categoryId);
@@ -64,7 +112,17 @@ export const updateInvestmentCategory = async (userId: string, categoryId: strin
 };
 
 /**
- * Atomic batch category update with holding denormalization cascade
+ * @purpose Atomically updates an investment category and cascades name changes to all denormalized holdings.
+ *
+ * @primitive InvestmentCategory (Domain: EXP)
+ *
+ * @invariant Category name change is atomically propagated to all associated holding documents via writeBatch.
+ *
+ * @sideEffects Commits writeBatch updating category and matched holdings.
+ *
+ * @param userId Target user UID.
+ * @param categoryId Target category document ID.
+ * @param updates Category fields to update.
  */
 export const updateInvestmentCategoryWithCascade = async (
     userId: string,
@@ -101,6 +159,16 @@ export const updateInvestmentCategoryWithCascade = async (
     }
 };
 
+/**
+ * @purpose Deletes an investment category document from Firestore.
+ *
+ * @primitive InvestmentCategory (Domain: EXP)
+ *
+ * @sideEffects Deletes document from `users/{userId}/investment_categories/{categoryId}`.
+ *
+ * @param userId Target user UID.
+ * @param categoryId Target category document ID.
+ */
 export const deleteInvestmentCategory = async (userId: string, categoryId: string): Promise<void> => {
     try {
         const ref = doc(db, 'users', userId, 'investment_categories', categoryId);
@@ -112,6 +180,17 @@ export const deleteInvestmentCategory = async (userId: string, categoryId: strin
 };
 
 // --- Holdings CRUD ---
+
+/**
+ * @purpose Retrieves all investment asset positions and holdings for a user ordered by creation time.
+ *
+ * @primitive InvestmentHolding (Domain: EXP)
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @returns Array of InvestmentHolding objects.
+ */
 export const getInvestments = async (userId: string): Promise<InvestmentHolding[]> => {
     try {
         const q = query(collection(db, 'users', userId, 'investments'), orderBy('createdAt', 'desc'));
@@ -133,6 +212,16 @@ export const getInvestments = async (userId: string): Promise<InvestmentHolding[
     }
 };
 
+/**
+ * @purpose Adds a new investment holding document with initialized timestamps and sanitized broker allocations.
+ *
+ * @primitive InvestmentHolding (Domain: EXP)
+ *
+ * @sideEffects Writes a new document to `users/{userId}/investments`.
+ *
+ * @param holding Holding payload to persist.
+ * @returns Created document ID.
+ */
 export const addInvestmentHolding = async (holding: Omit<InvestmentHolding, 'id' | 'createdAt' | 'updatedAt'>): Promise<string> => {
     try {
         const payload = cleanFirestoreData({
@@ -148,6 +237,17 @@ export const addInvestmentHolding = async (holding: Omit<InvestmentHolding, 'id'
     }
 };
 
+/**
+ * @purpose Updates an investment holding document, handling deletion sentinels for empty optional fields.
+ *
+ * @primitive InvestmentHolding (Domain: EXP)
+ *
+ * @sideEffects Updates Firestore document at `users/{userId}/investments/{holdingId}`.
+ *
+ * @param userId Target user UID.
+ * @param holdingId Target holding document ID.
+ * @param updates Partial fields to update.
+ */
 export const updateInvestmentHolding = async (userId: string, holdingId: string, updates: Partial<InvestmentHolding>): Promise<void> => {
     try {
         const ref = doc(db, 'users', userId, 'investments', holdingId);
@@ -178,6 +278,16 @@ export const updateInvestmentHolding = async (userId: string, holdingId: string,
     }
 };
 
+/**
+ * @purpose Deletes an investment holding document from Firestore.
+ *
+ * @primitive InvestmentHolding (Domain: EXP)
+ *
+ * @sideEffects Deletes document from `users/{userId}/investments/{holdingId}`.
+ *
+ * @param userId Target user UID.
+ * @param holdingId Target holding document ID.
+ */
 export const deleteInvestmentHolding = async (userId: string, holdingId: string): Promise<void> => {
     try {
         const ref = doc(db, 'users', userId, 'investments', holdingId);
@@ -189,6 +299,18 @@ export const deleteInvestmentHolding = async (userId: string, holdingId: string)
 };
 
 // --- Investment Logs & Capital Flow ---
+
+/**
+ * @purpose Retrieves historical audit logs and capital cash flows for all holdings or filtered by holding ID.
+ *
+ * @primitive InvestmentLog (Domain: EXP)
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @param holdingId Optional holding filter.
+ * @returns Array of InvestmentLog entries.
+ */
 export const getInvestmentLogs = async (userId: string, holdingId?: string): Promise<InvestmentLog[]> => {
     try {
         let q = query(collection(db, 'users', userId, 'investment_logs'), orderBy('date', 'desc'));
@@ -213,6 +335,19 @@ export const getInvestmentLogs = async (userId: string, holdingId?: string): Pro
     }
 };
 
+/**
+ * @purpose Atomically records an investment capital event (contribution, dividend, withdrawal, valuation) and synchronizes holding and account balances.
+ *
+ * @primitive InvestmentLog (Domain: EXP)
+ *
+ * @invariant Cannot link capital logs to parent group header accounts; leaf accounts strictly required.
+ *
+ * @sideEffects Commits atomic Firestore runTransaction updating holding value, source account balance, and transactions ledger.
+ *
+ * @param userId Target user UID.
+ * @param log Investment capital log data.
+ * @returns Created log document ID.
+ */
 export const recordInvestmentLog = async (
     userId: string,
     log: Omit<InvestmentLog, 'id' | 'createdAt'>

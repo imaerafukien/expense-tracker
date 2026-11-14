@@ -1,7 +1,20 @@
+/**
+ * @purpose Authentication Sign-In View Page.
+ *          Renders user login interface supporting production Google OAuth sign-in and
+ *          local Firebase Auth Emulator test user bypass.
+ *
+ * @primitive LoginPage (Domain: EXP)
+ *
+ * @invariant Authenticated users are immediately redirected to root dashboard ('/').
+ */
+
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate, Navigate } from 'react-router-dom';
 
+/**
+ * @purpose Login page component rendering Google OAuth and dev test sign-in options.
+ */
 export default function Login() {
     const { loginWithGoogle, loginWithTestUser, user } = useAuth();
     const navigate = useNavigate();
@@ -93,6 +106,7 @@ export default function Login() {
                                 transition: 'all 0.2s ease',
                                 display: 'flex',
                                 alignItems: 'center',
+                                justifySelf: 'center',
                                 justifyContent: 'center',
                                 gap: '0.5rem'
                             }}

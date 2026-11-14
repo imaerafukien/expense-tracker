@@ -1,3 +1,15 @@
+/**
+ * @purpose Root Application Component and Client Router.
+ *          Configures top-level React Router routes, global ErrorBoundary, authenticated ProtectedRoute wrapper,
+ *          lazy-loaded view pages, and window drag-and-drop navigation prevention shield.
+ *
+ * @primitive ApplicationRoot (Domain: EXP)
+ *
+ * @invariant Protected routes strictly require active Firebase user authentication session.
+ *
+ * @sideEffects Registers global window dragover and drop listeners to prevent accidental page navigations.
+ */
+
 import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';

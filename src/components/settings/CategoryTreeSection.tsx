@@ -1,3 +1,7 @@
+/**
+ * @purpose Hierarchical category management section displaying parent-child category trees with inline editing and color selection.
+ */
+
 import React from 'react';
 import { Edit2, Trash2, Plus, Check, X } from 'lucide-react';
 import type { Category } from '../../firebase/categories';
@@ -6,6 +10,9 @@ import { wouldCreateCycle } from '../../utils/categoryTree';
 import { CategoryColorPicker } from '../CategoryColorPicker';
 import { Combobox, type ComboboxOption } from '../Combobox';
 
+/**
+ * @purpose Component properties for CategoryTreeSection configuring tree nodes, editing state, and mutating handlers.
+ */
 export interface CategoryTreeSectionProps {
     title: string;
     type: 'expense' | 'income';
@@ -35,6 +42,10 @@ export interface CategoryTreeSectionProps {
     onQuickAddColorChange: (val: string) => void;
 }
 
+/**
+ * @purpose Render tree section for income or expense categories with cycle-prevention logic and quick child add.
+ * @primitive CategoryTreeSection React component.
+ */
 export const CategoryTreeSection: React.FC<CategoryTreeSectionProps> = ({
     title,
     type,

@@ -1,3 +1,14 @@
+/**
+ * @purpose Financial Insights and GAAP Accounting Statements Page.
+ *          Renders institutional financial statements including Income Statement (P&L),
+ *          Balance Sheet (Assets = Liabilities + Equity), 12-month Annual Financial Matrix,
+ *          and hierarchical category spending breakdowns.
+ *
+ * @primitive InsightsPage (Domain: EXP)
+ *
+ * @invariant Balances double-entry accounting identity (Assets === Liabilities + Equity) across selected periods.
+ */
+
 import { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
@@ -31,6 +42,9 @@ import {
 } from 'lucide-react';
 import './InsightsPage.css';
 
+/**
+ * @purpose Main InsightsPage component rendering GAAP financial statements, balance sheet, and annual matrix tables.
+ */
 export default function InsightsPage() {
     const { user } = useAuth();
     const { isInPeriod, periodLabel, endDate, selectedYear } = usePeriod();

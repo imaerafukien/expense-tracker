@@ -1,13 +1,14 @@
 /**
- * Dev Mock Data Generator & Seeder
- * 
- * Provides realistic, multi-year (2025-2026) financial datasets for local developer testing.
- * Updated to support:
- * 1. GitHub Primer Dark Mode color swatches (calibrated for WCAG contrast).
- * 2. Multi-level category hierarchy (parent categories + subcategories + rollups).
- * 3. Account hierarchy (parent account groups + transactable leaf sub-accounts).
- * 4. Current active timeline extending through October 2026.
- * 5. Itemized bill-splitting with proportional tax/service charge proration.
+ * @purpose Dev Mock Data Generator & Seeder.
+ *          Provides realistic, multi-year (2025-2026) financial datasets for local developer testing and emulation.
+ *
+ * @primitive MockDataset (Domain: EXP)
+ *
+ * @invariant Preserves referential integrity across accounts, categories, contacts, debts, and transactions.
+ *
+ * @sideEffects seedFirestoreUserData writes batches of accounts, categories, contacts, debts, investments, and transactions to Firestore.
+ *
+ * @whyNot decompose: Declarative emulator seed dataset with zero control flow; keeping fixture entities in one module prevents cross-file ID lookup drift.
  */
 
 import type { Account, Category, Transaction, Contact, DebtRecord, DebtPayment, InvestmentHolding, InvestmentCategory, InvestmentLog } from '../firebase/db';
@@ -19,6 +20,9 @@ import { cleanFirestoreData } from '../firebase/helpers';
 // 1. ACCOUNTS FIXTURES (Hierarchical + Primer Swatches)
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Generates mock hierarchical bank, credit, wallet, and cash accounts calibrated with WCAG Primer swatches.
+ */
 export function generateDevAccounts(userId: string): Account[] {
     return [
         // Parent Group: BPI (Bank of the Philippine Islands)
@@ -92,6 +96,9 @@ export function generateDevAccounts(userId: string): Account[] {
 // 2. CATEGORIES FIXTURES (Hierarchical Tree + Primer Swatches)
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Generates mock hierarchical category tree with multi-level parent and child categories.
+ */
 export function generateDevCategories(userId: string): Category[] {
     return [
         // --- 1. Food & Dining (Parent) + Subcategories ---
@@ -138,6 +145,9 @@ export function generateDevCategories(userId: string): Category[] {
 // 3. CONTACTS & DEBT TRACKER FIXTURES
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Generates mock counterparty contacts for debt tracking and bill splitting.
+ */
 export function generateDevContacts(userId: string): Contact[] {
     return [
         {
@@ -191,6 +201,9 @@ export function generateDevContacts(userId: string): Contact[] {
     ];
 }
 
+/**
+ * @purpose Generates mock debt records and linked repayment transactions across contacts.
+ */
 export function generateDevDebts(userId: string): { debts: DebtRecord[]; payments: DebtPayment[] } {
     const debts: DebtRecord[] = [
         {
@@ -288,6 +301,9 @@ export function generateDevDebts(userId: string): { debts: DebtRecord[]; payment
 // 4. INVESTMENT PORTFOLIO FIXTURES (Primer Swatches)
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Generates mock investment portfolio categories, holdings, and transaction logs.
+ */
 export function generateDevInvestments(userId: string): {
     categories: InvestmentCategory[];
     holdings: InvestmentHolding[];
@@ -400,8 +416,8 @@ export function generateDevInvestments(userId: string): {
 // -----------------------------------------------------------------------------
 
 /**
- * Generates ~65 transactions for the closed calendar year 2025 (Jan - Dec 2025).
- * Guarantees a fully populated 12-month Annual Financial Matrix with sub-category rollups.
+ * @purpose Generates ~65 transactions for the closed calendar year 2025 (Jan - Dec 2025).
+ *          Guarantees a fully populated 12-month Annual Financial Matrix with sub-category rollups.
  */
 export function generate2025Transactions(userId: string): Transaction[] {
     const txs: Transaction[] = [];
@@ -567,9 +583,9 @@ export function generate2025Transactions(userId: string): Transaction[] {
 }
 
 /**
- * Generates ~80 transactions for Year-to-Date 2026 (Jan - Oct 2026).
- * Fully extends through current month (October 2026) so the dashboard and recent transaction
- * feed are richly populated right away!
+ * @purpose Generates ~80 transactions for Year-to-Date 2026 (Jan - Oct 2026).
+ *          Fully extends through current month (October 2026) so the dashboard and recent transaction
+ *          feed are richly populated right away!
  */
 export function generate2026Transactions(userId: string): Transaction[] {
     const txs: Transaction[] = [];
@@ -1059,14 +1075,22 @@ export function generate2026Transactions(userId: string): Transaction[] {
 // 6. MASTER SEEDER ORCHESTRATION FOR FIRESTORE EMULATOR
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Configuration options for Firestore user mock data seeding.
+ */
 export interface SeedOptions {
     include2025?: boolean; // Default: true
     include2026?: boolean; // Default: true
 }
 
 /**
- * Seeds sample financial data directly into Firestore (for Local Emulator testing).
- * Uses atomic batched writes with sanitization for reliable execution.
+ * @purpose Seeds sample financial data directly into Firestore (for Local Emulator testing).
+ *          Uses atomic batched writes with sanitization for reliable execution.
+ *
+ * @sideEffects Performs atomic Firestore writeBatch operations across accounts, categories, contacts, debts, and transactions collections.
+ *
+ * @param userId Target user authentication UID.
+ * @param options Configurable seed options controlling clearing and generation flags.
  */
 export async function seedFirestoreUserData(userId: string, options: SeedOptions = {}): Promise<{
     transactionCount: number;

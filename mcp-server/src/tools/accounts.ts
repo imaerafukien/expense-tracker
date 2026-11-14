@@ -1,6 +1,19 @@
+/**
+ * @purpose Financial accounts tool providing hierarchical account resolution, default leaf account detection, and Firestore retrieval.
+ *
+ * @primitive Account Management Domain Tool
+ *
+ * @invariant Only leaf accounts (non-parent account groups) can be linked directly to transactions.
+ *
+ * @sideEffects Reads user account collections from Firestore.
+ */
+
 import { z } from 'zod';
 import { adminDb } from '../firebase.js';
 
+/**
+ * @purpose Document representation of a financial account including hierarchical parent/leaf metadata and balances.
+ */
 export interface AccountDoc {
     id: string;
     name?: string;
@@ -14,11 +27,14 @@ export interface AccountDoc {
     isDefault?: boolean;
 }
 
+/**
+ * @purpose Zod schema for get_accounts tool input parameters.
+ */
 export const GetAccountsSchema = z.object({});
 
 /**
- * Enriches a flat list of account documents with parent bank group names,
- * composite display names (e.g. "BPI - Personal"), and parent flags.
+ * @purpose Enriches a flat list of account documents with parent bank group names,
+ *          composite display names (e.g. "BPI - Personal"), and parent flags.
  */
 export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountDoc[] {
     const accountMap = new Map<string, AccountDoc>();
@@ -54,13 +70,16 @@ export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountD
     });
 }
 
+/**
+ * @purpose Finds the configured default leaf account (isDefault === true and !isParent) from an enriched account list.
+ */
 export function getDefaultLeafAccount(enrichedAccounts: AccountDoc[]): AccountDoc | undefined {
     return enrichedAccounts.find(a => !a.isParent && a.isDefault === true);
 }
 
 /**
- * Resolves an account identifier or user-provided name string against
- * the user's enriched account list with hierarchical tolerance.
+ * @purpose Resolves an account identifier or user-provided name string against
+ *          the user's enriched account list with hierarchical tolerance.
  */
 export function resolveAccountFromList(
     enrichedAccounts: AccountDoc[],
@@ -164,6 +183,9 @@ export function resolveAccountFromList(
     };
 }
 
+/**
+ * @purpose Fetches and hierarchically enriches all accounts for a user from Firestore.
+ */
 export async function handleGetAccounts(userId: string): Promise<AccountDoc[]> {
     const accountsRef = adminDb.collection('users').doc(userId).collection('accounts');
     const snapshot = await accountsRef.orderBy('name', 'asc').get();

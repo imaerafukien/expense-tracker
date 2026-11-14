@@ -1,9 +1,16 @@
+/**
+ * @purpose Pluggable skill toolset loader reading declarative agent skills from disk for ADK progressive disclosure.
+ *
+ * @primitive Agent Skill Toolset Loader
+ *
+ * @sideEffects Reads skills directories from filesystem; logs loaded skill counts to stdout.
+ */
+
 import fs from 'fs';
 import { loadAllSkillsInDir, SkillToolset } from '@google/adk';
 
 /**
- * Loads all declarative skills from the specified directory and wraps them
- * in an ADK SkillToolset for progressive disclosure to the LLM.
+ * @purpose Loads all declarative skills from a directory and constructs an ADK SkillToolset with inline scripts disabled.
  */
 export async function createAgentSkillToolset(skillsBasePath: string): Promise<SkillToolset | null> {
     if (!fs.existsSync(skillsBasePath)) {

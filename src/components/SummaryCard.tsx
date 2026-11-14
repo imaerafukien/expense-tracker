@@ -1,3 +1,7 @@
+/**
+ * @purpose Financial metric summary card displaying title, formatted amount, icon, and month-over-month trend.
+ */
+
 import { type ReactNode } from 'react';
 import { formatCurrency } from '../utils/formatters';
 import './SummaryCard.css';
@@ -13,6 +17,10 @@ interface SummaryCardProps {
     color?: 'primary' | 'success' | 'danger' | 'warning';
 }
 
+/**
+ * @purpose Render high-level financial statistic with contextual color coding and trend indicators.
+ * @primitive SummaryCard React component.
+ */
 export default function SummaryCard({ title, amount, icon, trend, color = 'primary' }: SummaryCardProps) {
     const formattedAmount = formatCurrency(amount);
 

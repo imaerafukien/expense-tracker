@@ -1,3 +1,11 @@
+/**
+ * @purpose Verification test validating receipt parsing output schema integrity and tax/service charge proration calculations.
+ *
+ * @primitive Receipt Breakdown Schema Test
+ *
+ * @sideEffects Invokes parseReceiptWithGemini with mock/live image data.
+ */
+
 import { parseReceiptWithGemini } from './services/gemini.js';
 
 async function runTest() {

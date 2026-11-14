@@ -1,8 +1,20 @@
+/**
+ * @purpose Declarative configuration registry for agent personas, guardrails, policy thresholds, and MCP servers.
+ *          Loads YAML configs from disk with hot-reloading file watchers and deterministic experiment variant routing.
+ *
+ * @primitive Agent Configuration Registry
+ *
+ * @sideEffects Reads configuration files from disk; establishes filesystem watchers for hot-reloading.
+ */
+
 import fs from 'fs';
 import path from 'path';
 import * as yaml from 'js-yaml';
 import { GEMINI_DEFAULT_MODEL } from './models.js';
 
+/**
+ * @purpose Configuration options and system instructions for an agent persona.
+ */
 export interface PersonaConfig {
     id: string;
     model: string;
@@ -13,6 +25,9 @@ export interface PersonaConfig {
     instructions: string;
 }
 
+/**
+ * @purpose Compiled regex pattern and strike action for input security guardrails.
+ */
 export interface GuardrailPattern {
     id: string;
     regex: string;
@@ -22,6 +37,9 @@ export interface GuardrailPattern {
     reason?: string;
 }
 
+/**
+ * @purpose Guardrail configuration defining message length limits, turn caps, and disallowed injection patterns.
+ */
 export interface GuardrailConfig {
     id: string;
     version: string;
@@ -30,6 +48,9 @@ export interface GuardrailConfig {
     disallowedPatterns: GuardrailPattern[];
 }
 
+/**
+ * @purpose Financial safety policies defining HITL confirmation caps and positive amount invariants.
+ */
 export interface PolicyConfig {
     id: string;
     version: string;
@@ -44,6 +65,9 @@ export interface PolicyConfig {
     };
 }
 
+/**
+ * @purpose Connection and tool authorization settings for an external MCP server transport.
+ */
 export interface McpServerConfig {
     id: string;
     transport: 'StreamableHTTP' | 'stdio';
@@ -111,6 +135,9 @@ interface McpServerYaml {
     };
 }
 
+/**
+ * @purpose A/B testing variant configuration mapping traffic percentage to persona, guardrails, and policies.
+ */
 export interface ExperimentVariant {
     trafficPercentage: number;
     persona: string;
@@ -119,6 +146,9 @@ export interface ExperimentVariant {
     mcp: string;
 }
 
+/**
+ * @purpose Experiment routing configuration managing traffic splitting across variants.
+ */
 export interface ExperimentConfig {
     experimentId: string;
     enabled: boolean;
@@ -126,6 +156,9 @@ export interface ExperimentConfig {
     variants: Record<string, ExperimentVariant>;
 }
 
+/**
+ * @purpose Fully resolved agent configuration bundle combining persona, guardrails, policy, and MCP settings.
+ */
 export interface ResolvedAgentConfig {
     variantName: string;
     persona: PersonaConfig;
@@ -134,6 +167,9 @@ export interface ResolvedAgentConfig {
     mcp: McpServerConfig;
 }
 
+/**
+ * @purpose Central registry loading, caching, watching, and resolving declarative YAML agent configurations.
+ */
 export class ConfigRegistry {
     private basePath: string;
     private personas = new Map<string, PersonaConfig>();

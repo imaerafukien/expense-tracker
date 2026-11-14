@@ -1,3 +1,11 @@
+/**
+ * @purpose Schema validation test suite verifying input/output contracts for MCP tools including transactions, categories, and accounts.
+ *
+ * @primitive MCP Schema Verification Test
+ *
+ * @sideEffects Pure in-memory schema validation tests; exits process on error.
+ */
+
 import {
     GetCategoriesSchema,
     GetAccountsSchema,

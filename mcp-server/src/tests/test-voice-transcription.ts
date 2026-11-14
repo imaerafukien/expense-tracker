@@ -1,3 +1,11 @@
+/**
+ * @purpose Unit test suite verifying Gemini voice transcription, audio hint construction, and usage limit integration.
+ *
+ * @primitive Voice Transcription Test Suite
+ *
+ * @sideEffects Validates audio transcription service integration and usage checks.
+ */
+
 import { checkUsageLimits } from '../usage.js';
 import { transcribeAudioWithGemini, buildVoiceHints } from '../services/gemini.js';
 

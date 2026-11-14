@@ -1,3 +1,7 @@
+/**
+ * @purpose Interactive slide-over drawer providing Gemini Financial Copilot conversations, staged action approvals, and receipt analysis.
+ */
+
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 
 import {
@@ -102,6 +106,11 @@ function getAccountDisplayName(account: Account, accounts: Account[]): string {
     return account.name;
 }
 
+/**
+ * @purpose Render slide-out AI assistant drawer handling multi-turn chats, tool executions, and staged mutation confirmations.
+ * @primitive AiChatDrawer React component.
+ * @sideEffects Interacts with /api/ai/chat, executes staged database mutations, and accesses session storage.
+ */
 export default function AiChatDrawer({
     isOpen,
     onClose,

@@ -1,8 +1,35 @@
+/**
+ * @purpose Investment Return on Investment (ROI) and Extended Internal Rate of Return (XIRR) Solver.
+ *          Computes proportional multi-broker share lots, cash-flow-weighted annualized returns,
+ *          trailing dividend yields, and composite performance metrics for investment portfolios.
+ *
+ * @primitive HoldingRoiMetrics (Domain: EXP)
+ *
+ * @invariant 1. XIRR requires holding history >= 30 days and at least one outflow and one inflow; returns null otherwise.
+ * @invariant 2. Newton-Raphson solver uses bounded bisection fallback [-0.9999, 100.0] to guarantee root convergence.
+ *
+ * @sideEffects Pure mathematical calculations; zero mutations to holding or log records.
+ *
+ * @whyNot Simple ROI only: Simple ROI ignores timing of capital injections and withdrawals.
+ *         XIRR provides true money-weighted annualized performance critical for Pag-IBIG MP2 and equity DCA portfolios.
+ */
+
 import type { InvestmentHolding, InvestmentLog, CashFlow, HoldingRoiMetrics, BrokerAllocation } from '../types/accounting';
 
 /**
- * 1. Proportional Share Allocation Solver
- * Formula: shares_i = totalShares * (brokerAmount_i / totalInvested)
+ * @purpose Calculates proportional unit/share allocation for an individual broker lot based on invested capital.
+ *
+ * @primitive BrokerAllocation (Domain: EXP)
+ *
+ * @invariant Total shares are distributed strictly proportionally according to brokerAmount / totalInvested.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param totalShares Total units or shares across all broker allocations.
+ * @param totalInvested Total capital invested in PHP across all brokers.
+ * @param brokerAmount Capital invested in the specific broker lot.
+ * @param precision Rounding decimal precision (default: 6).
+ * @returns Proportional unit/share count rounded to precision.
  */
 export function calculateProportionalShares(
     totalShares: number,
@@ -17,7 +44,16 @@ export function calculateProportionalShares(
 }
 
 /**
- * Recalculates all broker lot shares in a holding.
+ * @purpose Recalculates and updates unit/share distributions across all broker allocations in a holding.
+ *
+ * @primitive BrokerAllocation (Domain: EXP)
+ *
+ * @sideEffects Pure array mapping; returns new allocation objects without mutating inputs.
+ *
+ * @param allocations Array of broker allocations to update.
+ * @param totalShares Total units or shares in the parent holding.
+ * @param totalInvested Total capital invested in PHP in the parent holding.
+ * @returns Updated array of BrokerAllocation objects with recalculated shares.
  */
 export function autoDistributeBrokerShares(
     allocations: BrokerAllocation[],
@@ -31,9 +67,22 @@ export function autoDistributeBrokerShares(
 }
 
 /**
- * 2. Extended Internal Rate of Return (XIRR) Solver
- * Solves: sum_i [ C_i / (1 + r)^((d_i - d_0) / 365.25) ] = 0
- * Uses Newton-Raphson with bounded Bisection fallback.
+ * @purpose Solves the Extended Internal Rate of Return (XIRR) for irregular, date-stamped investment cash flows.
+ *
+ * @primitive CashFlow (Domain: EXP)
+ *
+ * @invariant 1. Requires duration >= 30 days between first and last cash flow.
+ * @invariant 2. Requires at least one capital outflow (<0) and at least one inflow (>0).
+ *
+ * @sideEffects Pure numerical solver; zero side effects.
+ *
+ * @whyNot Standard IRR: Standard IRR assumes equidistant cash flow intervals. XIRR supports irregular real-world DCA schedules.
+ *
+ * @param cashFlows Array of date-stamped monetary cash flows.
+ * @param guess Initial discount rate guess (default: 0.1).
+ * @param tolerance Convergence convergence threshold (default: 1e-6).
+ * @param maxIterations Maximum Newton-Raphson iterations before fallback (default: 100).
+ * @returns Annualized rate of return or null if non-convergent or duration < 30 days.
  */
 export function calculateXIRR(
     cashFlows: CashFlow[],
@@ -132,8 +181,18 @@ export function calculateXIRR(
 }
 
 /**
- * 3. Trailing 12-Month Dividend Yield Solver
- * Formula: sum(dividends last 365.25 days) / currentValue * 100
+ * @purpose Calculates the trailing 12-month dividend yield percentage relative to current valuation.
+ *
+ * @primitive InvestmentLog (Domain: EXP)
+ *
+ * @invariant Sums only logs with type === 'dividend' dated within the preceding 365.25 days from referenceDate.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param logs Array of investment audit logs.
+ * @param currentValue Current market or book value in PHP.
+ * @param referenceDate Base date for calculating the 365.25-day lookback window (default: today).
+ * @returns Trailing dividend yield percentage.
  */
 export function calculateTrailingDividendYield(
     logs: InvestmentLog[],
@@ -151,7 +210,20 @@ export function calculateTrailingDividendYield(
 }
 
 /**
- * 4. Consolidated Metrics Builder for a Holding
+ * @purpose Computes consolidated performance metrics for an investment holding including simple ROI, XIRR, and dividend statistics.
+ *
+ * @primitive HoldingRoiMetrics (Domain: EXP)
+ *
+ * @invariant Combines initial capital, subsequent contributions/withdrawals, dividends, and terminal valuation into unified cash flow history.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @whyNot UI-computed metrics: Centralizing financial math ensures identical performance calculations across web, reports, and AI analytics.
+ *
+ * @param holding Target InvestmentHolding entity.
+ * @param logs Associated investment audit and cash flow logs.
+ * @param referenceDate Temporal evaluation anchor (default: today).
+ * @returns Comprehensive HoldingRoiMetrics object.
  */
 export function calculateHoldingMetrics(
     holding: InvestmentHolding,

@@ -1,13 +1,29 @@
+/**
+ * @purpose ADK workflow input guard node evaluating prompt length and security guardrail patterns before LLM execution.
+ *
+ * @primitive Agent Input Guard Node
+ *
+ * @invariant Messages exceeding length limits or matching disallowed prompt injection regexes must be routed to 'blocked'.
+ *
+ * @sideEffects Records abuse strikes via antiAbuse middleware when guardrail patterns are violated.
+ */
+
 import { FunctionNode, type NodeContext } from '@google/adk';
 import type { GuardrailConfig } from '../../config/registry.js';
 import { recordAbuseStrike } from '../../middleware/antiAbuse.js';
 
+/**
+ * @purpose Input payload for the input guard node containing user message, ID, and client IP.
+ */
 export interface GuardInput {
     message: string;
     userId: string;
     clientIp?: string;
 }
 
+/**
+ * @purpose Output routing decision produced by the input guard node ('allowed' or 'blocked').
+ */
 export interface GuardOutput {
     allowed: boolean;
     route: 'allowed' | 'blocked';
@@ -15,6 +31,9 @@ export interface GuardOutput {
     reason?: string;
 }
 
+/**
+ * @purpose Factory function creating an ADK FunctionNode that validates incoming prompts against guardrail rules.
+ */
 export function createInputGuardNode(guardrails: GuardrailConfig): FunctionNode<GuardInput, GuardOutput> {
     return new FunctionNode<GuardInput, GuardOutput>(
         'input_guard',

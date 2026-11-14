@@ -1,3 +1,7 @@
+/**
+ * @purpose Unified spreadsheet formula and command bar providing dual-mode real-time filtering and AI copilot actions.
+ */
+
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 
 import { Search, Sparkles, X, CornerDownLeft, Check, AlertCircle } from 'lucide-react';
@@ -12,6 +16,9 @@ import { ReceiptCaptureButton } from './ReceiptCaptureButton';
 
 import './FormulaBar.css';
 
+/**
+ * @purpose Operational mode for the FormulaBar distinguishing sheet-local search from copilot interaction.
+ */
 export type FormulaMode = 'filter' | 'copilot';
 export type { ParsedActionPreview };
 
@@ -28,7 +35,7 @@ interface FormulaBarProps {
 }
 
 /**
- * FormulaBar Component
+ * @purpose Render Excel-style formula bar with live filter indexing, quick natural language parser, and voice triggers.
  * 
  * An Excel-inspired unified command & formula input bar that unambiguously differentiates
  * between local real-time sheet filtering and AI Copilot agentic operations.

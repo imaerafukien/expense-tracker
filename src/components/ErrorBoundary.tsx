@@ -1,3 +1,7 @@
+/**
+ * @purpose Production React error boundary catching render-phase exceptions and displaying recovery fallbacks.
+ */
+
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Home, RotateCcw } from 'lucide-react';
 import './ErrorBoundary.css';
@@ -15,7 +19,7 @@ interface ErrorBoundaryState {
 }
 
 /**
- * Production-Grade React Error Boundary
+ * @purpose Intercept unhandled child component render errors, log diagnostics, and render an accessible recovery view.
  * 
  * Why a Class Component?
  * React 19 does not have an official hook for catching render-phase errors.

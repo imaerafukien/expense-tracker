@@ -1,9 +1,22 @@
+/**
+ * @purpose Audio Microphone Capture and Voice Transcription Hook.
+ *          Manages browser MediaRecorder audio stream capture, pre-warming microphone streams,
+ *          base64 audio encoding, and dispatching speech-to-text queries to Gemini STT backend.
+ *
+ * @primitive VoiceTranscription (Domain: EXP)
+ *
+ * @invariant 1. Pre-warmed microphone stream auto-terminates after 5 seconds if not consumed.
+ * @invariant 2. Recordings under 512 bytes are discarded to prevent empty network dispatches.
+ *
+ * @sideEffects Accesses browser navigator.mediaDevices audio hardware; dispatches transcription HTTP queries.
+ */
+
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../services/api';
 
 /**
- * Options for the useAudioTranscription hook.
+ * @purpose Options configuration for the useAudioTranscription hook.
  */
 export interface UseAudioTranscriptionOptions {
     /** Callback invoked when audio has been successfully transcribed into verbatim text */
@@ -13,7 +26,7 @@ export interface UseAudioTranscriptionOptions {
 }
 
 /**
- * Return type providing reactive state and control actions for voice transcription.
+ * @purpose Return state and control actions for microphone capture and speech transcription.
  */
 export interface UseAudioTranscriptionReturn {
     isRecording: boolean;
@@ -51,13 +64,12 @@ function getSupportedAudioMimeType(): string {
     return '';
 }
 
-/**
- * Custom hook managing microphone capture via Web MediaRecorder API,
- * base64 audio serialization, and seamless Gemini Flash transcription.
- */
 let primedStreamPromise: Promise<MediaStream | null> | null = null;
 let primedStreamCleanupTimer: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * @purpose Pre-warms the browser microphone stream on hover/focus to eliminate capture startup latency.
+ */
 export function primeMicrophoneStream(): void {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         return;
@@ -97,6 +109,12 @@ async function consumePrimedMicrophoneStream(): Promise<MediaStream | null> {
     return pending;
 }
 
+/**
+ * @purpose Custom hook managing microphone capture via Web MediaRecorder API, base64 audio serialization, and Gemini Flash transcription.
+ *
+ * @param options Transcription callback and phonetic hints.
+ * @returns State and controller methods for audio recording.
+ */
 export function useAudioTranscription({
     onTranscribed,
     hints

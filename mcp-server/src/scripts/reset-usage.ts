@@ -1,3 +1,11 @@
+/**
+ * @purpose Administrative maintenance script to reset weekly user usage counters and system AI governance tokens in Firestore.
+ *
+ * @primitive Usage Reset Script
+ *
+ * @sideEffects Updates Firestore documents under users/{userId}/usage_summary/current and system/ai_governance.
+ */
+
 import { adminDb } from '../firebase.js';
 
 async function resetUsage() {

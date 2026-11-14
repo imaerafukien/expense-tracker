@@ -1,3 +1,8 @@
+/**
+ * @purpose Vite build and development server configuration for Expense Tracker,
+ *          defining React plugin, COOP headers for Firebase Auth popups, /api proxy
+ *          to the local MCP server, and Rollup vendor chunk splitting.
+ */
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 

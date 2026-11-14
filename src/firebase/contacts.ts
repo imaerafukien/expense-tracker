@@ -1,3 +1,19 @@
+/**
+ * @purpose Counterparty Contacts and Accounts Receivable/Payable Registry Repository.
+ *          Manages contacts directory, atomic contact creation with opening debts and ledger postings,
+ *          safe deletions protected by zero-balance invariants, and real-time reactive Firestore listeners.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @invariant 1. Opening debts linked to accounts must be linked to leaf accounts; parent group headers are rejected.
+ * @invariant 2. Safe deletion strictly prohibits deleting contacts with non-zero balances or active unsettled debts.
+ *
+ * @sideEffects Mutates documents across `users/{userId}/contacts`, `debt_records`, and `transactions` in Cloud Firestore.
+ *
+ * @whyNot Standalone contacts table: Unifying counterparty profiles with AR/AP obligations prevents orphaned debt records
+ *         and ensures bidirectional ledger reconciliation.
+ */
+
 import {
     collection,
     addDoc,
@@ -22,6 +38,9 @@ import type { Account } from './accounts';
 
 export type { Contact };
 
+/**
+ * @purpose Input parameters for optional opening debt obligation created during contact onboarding.
+ */
 export interface OpeningDebtParams {
     type: 'receivable' | 'payable';
     amount: number;
@@ -31,11 +50,24 @@ export interface OpeningDebtParams {
     dueDate?: Date | null;
 }
 
+/**
+ * @purpose Combined input payload for atomically creating a contact and initial debt record.
+ */
 export interface AddContactWithOpeningDebtParams {
     contact: Omit<Contact, 'id' | 'currentBalance' | 'createdAt' | 'updatedAt'>;
     openingDebt?: OpeningDebtParams;
 }
 
+/**
+ * @purpose Retrieves all contacts for a user sorted alphabetically by name.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @returns Array of Contact objects.
+ */
 export const getContacts = async (userId: string): Promise<Contact[]> => {
     try {
         const q = query(collection(db, 'users', userId, 'contacts'), orderBy('name', 'asc'));
@@ -55,6 +87,16 @@ export const getContacts = async (userId: string): Promise<Contact[]> => {
     }
 };
 
+/**
+ * @purpose Creates a new contact record in Firestore with initialized balance and default category.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @sideEffects Writes a new document to `users/{userId}/contacts`.
+ *
+ * @param contact Contact parameters to create.
+ * @returns Created contact document ID.
+ */
 export const addContact = async (contact: Omit<Contact, 'id'>) => {
     try {
         const rawPayload = {
@@ -76,8 +118,17 @@ export const addContact = async (contact: Omit<Contact, 'id'>) => {
 };
 
 /**
- * Atomically creates a Contact and an optional initial DebtRecord (and linked leaf account balance
- * + Non-Operating Financing Transaction) in a single Firestore runTransaction block.
+ * @purpose Atomically creates a Contact and optional initial DebtRecord (with linked account posting) in a single runTransaction.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @invariant 1. Cannot link opening debt to parent group header accounts; leaf accounts required.
+ * @invariant 2. Contact initialBalance matches debt amount (+receivable, -payable).
+ *
+ * @sideEffects Commits atomic Firestore runTransaction updating accounts, transactions, debts, and contacts.
+ *
+ * @param params Parameters containing contact profile and optional opening debt configuration.
+ * @returns Object with created contactId and optional debtRecordId.
  */
 export const addContactWithOpeningDebt = async (
     params: AddContactWithOpeningDebtParams
@@ -178,6 +229,17 @@ export const addContactWithOpeningDebt = async (
     });
 };
 
+/**
+ * @purpose Updates an existing contact record with partial fields and updates updatedAt timestamp.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @sideEffects Updates Firestore document at `users/{userId}/contacts/{contactId}`.
+ *
+ * @param userId Target user UID.
+ * @param contactId Target contact document ID.
+ * @param updates Partial fields to update.
+ */
 export const updateContact = async (userId: string, contactId: string, updates: Partial<Contact>) => {
     try {
         const docRef = doc(db, 'users', userId, 'contacts', contactId);
@@ -193,6 +255,16 @@ export const updateContact = async (userId: string, contactId: string, updates: 
     }
 };
 
+/**
+ * @purpose Directly deletes a contact document from Firestore without referential balance checks.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @sideEffects Deletes document from `users/{userId}/contacts/{contactId}`.
+ *
+ * @param userId Target user UID.
+ * @param contactId Target contact document ID.
+ */
 export const deleteContact = async (userId: string, contactId: string) => {
     try {
         const docRef = doc(db, 'users', userId, 'contacts', contactId);
@@ -204,7 +276,16 @@ export const deleteContact = async (userId: string, contactId: string) => {
 };
 
 /**
- * Safely deletes a contact after verifying zero balance and absence of active debt records.
+ * @purpose Safely deletes a contact after verifying zero balance and absence of active debt records.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @invariant Throws error if contact balance is non-zero or if active unsettled debts exist.
+ *
+ * @sideEffects Deletes document from `users/{userId}/contacts/{contactId}` upon passing safety checks.
+ *
+ * @param userId Target user UID.
+ * @param contactId Target contact document ID to verify and delete.
  */
 export const deleteContactSafely = async (
     userId: string,
@@ -241,6 +322,18 @@ export const deleteContactSafely = async (
     }
 };
 
+/**
+ * @purpose Subscribes to real-time changes in user contacts collection sorted alphabetically by name.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @sideEffects Establishes Firestore onSnapshot real-time listener.
+ *
+ * @param userId Target user UID.
+ * @param callback Observer callback invoked on collection updates.
+ * @param onError Optional error handler.
+ * @returns Unsubscribe teardown function.
+ */
 export const subscribeToContacts = (
     userId: string,
     callback: (contacts: Contact[]) => void,
@@ -267,4 +360,3 @@ export const subscribeToContacts = (
         }
     );
 };
-

@@ -1,15 +1,26 @@
+/**
+ * @purpose Firebase Authentication middleware for validating Bearer ID tokens and asserting staging access allowlists.
+ *
+ * @primitive Authentication Middleware
+ *
+ * @invariant Every protected endpoint request must contain a valid Firebase ID token in the Bearer Authorization header.
+ *
+ * @sideEffects Verifies cryptographic token signatures against Firebase Auth; attaches userId and userEmail to Request.
+ */
+
 import { Request, Response, NextFunction } from 'express';
 import { adminAuth } from '../firebase.js';
 
+/**
+ * @purpose Express Request interface augmented with authenticated Firebase user ID and email.
+ */
 export interface AuthenticatedRequest extends Request {
     userId?: string;
     userEmail?: string;
 }
 
 /**
- * Authentication Middleware
- * Validates the Firebase Auth ID Token sent in the Authorization header.
- * Attaches verified userId to the Express Request object.
+ * @purpose Authentication middleware validating Firebase ID tokens and attaching verified user identity to the request.
  */
 export async function authenticateToken(
     req: AuthenticatedRequest,

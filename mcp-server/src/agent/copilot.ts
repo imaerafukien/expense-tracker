@@ -1,3 +1,13 @@
+/**
+ * @purpose Declarative ADK LlmAgent setup for the Expense Tracker copilot agent, configuring system instructions and tools.
+ *
+ * @primitive Copilot Agent Factory
+ *
+ * @invariant Operates strictly within personal finance domain, enforces positive transaction amounts and tool-based calculations.
+ *
+ * @sideEffects Pure factory function configuring ADK LlmAgent instance with Gemini model client.
+ */
+
 import {
     LlmAgent,
     Gemini,
@@ -7,6 +17,9 @@ import { createCopilotTools } from './tools.js';
 import type { ResolvedAgentConfig } from '../config/registry.js';
 import { GEMINI_DEFAULT_MODEL } from '../config/models.js';
 
+/**
+ * @purpose Core system prompt defining the persona, operating rules, guardrails, and tool usage protocols for the copilot.
+ */
 export const COPILOT_SYSTEM_INSTRUCTION = `You are an expert personal financial assistant for an expense tracker application.
 Your role is to help users understand their spending, look up accounts, categorize expenses, and record transactions safely.
 
@@ -31,8 +44,7 @@ Operating Rules & Guardrails:
 - When asked to record a debt payment or repayment (e.g. 'Dave paid ₱500 for his dinner share', 'I paid Sarah ₱1,000 for rent'), call record_debt_payment.`;
 
 /**
- * Instantiates a declarative ADK 2.0 LlmAgent configured with Gemini 3.5 Flash-Lite,
- * user-scoped financial management tools, and optional pluggable skills.
+ * @purpose Instantiates a declarative ADK LlmAgent configured with Gemini model, scoped financial tools, and skills.
  */
 export function createCopilotAgent(
     userId: string,

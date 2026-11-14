@@ -1,3 +1,15 @@
+/**
+ * @purpose Main Express and Model Context Protocol (MCP) server entry point for Expense Tracker.
+ *          Exposes JSON-RPC MCP tools, SSE/HTTP streamable transports, agent chat endpoints,
+ *          multimodal receipt OCR, voice transcription, and action staging endpoints.
+ *
+ * @primitive MCP Server Entry Point
+ *
+ * @invariant All mutating endpoints require valid Bearer authentication and pass through anti-abuse rate limiters.
+ *
+ * @sideEffects Starts HTTP server listening on configured PORT; mounts MCP transports and REST API routes.
+ */
+
 import express, { Response } from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';

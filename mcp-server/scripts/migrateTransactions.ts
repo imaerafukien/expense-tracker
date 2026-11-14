@@ -1,3 +1,12 @@
+/**
+ * @purpose Migration utility for moving root-level Firestore transactions into per-user subcollections (users/{userId}/transactions).
+ *          Safeguards user isolation and supports optional cleanup of legacy root documents.
+ *
+ * @primitive Transaction Migration Utility
+ *
+ * @sideEffects Reads from root /transactions collection and batch-writes to users/{userId}/transactions; optionally deletes source documents.
+ */
+
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import * as fs from 'fs';

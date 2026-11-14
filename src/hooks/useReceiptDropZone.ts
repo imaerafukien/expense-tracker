@@ -1,3 +1,13 @@
+/**
+ * @purpose Drag-and-Drop Receipt File Dropzone Hook.
+ *          Handles HTML5 dragover, dragleave, and drop events across containers with child bubbling
+ *          protection and image MIME type validation.
+ *
+ * @primitive DropZoneState (Domain: EXP)
+ *
+ * @sideEffects Intercepts browser drag-and-drop events and invokes upload callbacks.
+ */
+
 import { useState, useCallback } from 'react';
 
 interface UseReceiptDropZoneOptions {
@@ -6,14 +16,10 @@ interface UseReceiptDropZoneOptions {
 }
 
 /**
- * Custom hook to handle drag-and-drop receipt upload across whole pages or containers.
+ * @purpose Custom hook to handle drag-and-drop receipt upload across whole pages or containers with child event bubbling protection.
  *
- * Rationale for junior devs:
- * 1. HTML5 Drag and Drop events (dragenter, dragover, dragleave, drop) bubble through child nodes.
- *    By checking `!e.currentTarget.contains(e.relatedTarget as Node)`, we prevent false `dragleave`
- *    triggers when the cursor hovers over nested children.
- * 2. `e.preventDefault()` must be called on `dragover` so the browser permits dropping files.
- * 3. We validate mime type and extension before invoking `onFileDropped`.
+ * @param options Drop callback and disabled flag.
+ * @returns Object with isDragging flag and drag event listener props.
  */
 export function useReceiptDropZone({ onFileDropped, disabled = false }: UseReceiptDropZoneOptions) {
     const [isDragging, setIsDragging] = useState(false);

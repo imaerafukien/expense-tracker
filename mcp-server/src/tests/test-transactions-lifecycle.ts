@@ -1,3 +1,15 @@
+/**
+ * @purpose End-to-end integration test suite verifying transaction, split, and balance lifecycle invariants.
+ *
+ * @primitive Transaction Lifecycle Test Suite
+ *
+ * @invariant Account balances, debt remaining balances, and category aggregations must remain consistent across create, update, delete, and split operations.
+ *
+ * @sideEffects In-memory mock Firestore operations; sets and resets testing hooks across transactions, staging, and index tools.
+ *
+ * @whyNot decompose: End-to-end integration test suite verifying transaction, split, and balance lifecycle invariants.
+ */
+
 import { Timestamp } from 'firebase-admin/firestore';
 import {
     GetTransactionsSchema,

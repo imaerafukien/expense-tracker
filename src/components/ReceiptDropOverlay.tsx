@@ -1,3 +1,12 @@
+/**
+ * @purpose Full-Page Drag-and-Drop Visual Overlay.
+ *          Renders dashed boundary backdrop and call-to-action card when a receipt image file is dragged over the viewport.
+ *
+ * @primitive DropOverlayComponent (Domain: EXP)
+ *
+ * @invariant Uses pointerEvents: 'none' to prevent drag event cancellation as cursor moves over the overlay.
+ */
+
 import React from 'react';
 import { UploadCloud } from 'lucide-react';
 
@@ -6,8 +15,7 @@ interface ReceiptDropOverlayProps {
 }
 
 /**
- * Visual drop overlay rendered when an image file is dragged over the page.
- * Uses `pointerEvents: 'none'` so dragging continues smoothly over the overlay itself.
+ * @purpose Visual drop overlay rendered when an image file is dragged over the page with pointer-events pass-through.
  */
 export const ReceiptDropOverlay: React.FC<ReceiptDropOverlayProps> = ({ isVisible }) => {
     if (!isVisible) return null;

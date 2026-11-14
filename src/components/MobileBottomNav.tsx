@@ -1,8 +1,17 @@
+/**
+ * @purpose Mobile bottom navigation bar providing quick tab switching and one-touch AI voice recording trigger.
+ */
+
 import { NavLink } from 'react-router-dom';
 import { Home, LineChart, Mic, HandCoins, Settings } from 'lucide-react';
 import { primeMicrophoneStream } from '../hooks/useAudioTranscription';
 import './MobileBottomNav.css';
 
+/**
+ * @purpose Render responsive bottom bar with quick routes and mic activator for voice expense logging.
+ * @primitive MobileBottomNav React component.
+ * @sideEffects Primes audio stream and dispatches 'open-ai-copilot' custom event on record click.
+ */
 export default function MobileBottomNav() {
     const handleQuickRecord = () => {
         primeMicrophoneStream();

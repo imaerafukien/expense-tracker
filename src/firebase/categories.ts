@@ -1,3 +1,19 @@
+/**
+ * @purpose Financial Category Taxonomy and Hierarchy Repository.
+ *          Manages multi-tier category taxonomy, self-parenting prevention, safe orphan reparenting
+ *          during deletions, and real-time reactive Firestore listeners.
+ *
+ * @primitive Category (Domain: EXP)
+ *
+ * @invariant 1. Categories cannot be parented to themselves.
+ * @invariant 2. Category deletion atomically reparents direct children to grandparent or root to prevent orphan drift.
+ *
+ * @sideEffects Mutates documents in `users/{userId}/categories` subcollection in Cloud Firestore.
+ *
+ * @whyNot Hard-coded static categories: Dynamic user-created categories and subcategories enable custom
+ *         taxonomies while maintaining institutional accounting classifications.
+ */
+
 import {
     collection,
     addDoc,
@@ -16,8 +32,14 @@ import {
 import { db } from './config';
 import { cleanFirestoreData } from './helpers';
 
+/**
+ * @purpose Core accounting classification element (expense, income, liability, equity, asset).
+ */
 export type AccountingElement = 'expense' | 'income' | 'liability' | 'equity' | 'asset';
 
+/**
+ * @purpose Category domain entity representing a spending or income bucket in the financial taxonomy.
+ */
 export interface Category {
     id?: string;
     userId: string;
@@ -30,6 +52,16 @@ export interface Category {
     createdAt?: Date;
 }
 
+/**
+ * @purpose Retrieves all categories for a user sorted alphabetically by name.
+ *
+ * @primitive Category (Domain: EXP)
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @returns Array of Category objects.
+ */
 export const getCategories = async (userId: string): Promise<Category[]> => {
     try {
         const q = query(collection(db, 'users', userId, 'categories'), orderBy('name', 'asc'));
@@ -45,6 +77,16 @@ export const getCategories = async (userId: string): Promise<Category[]> => {
     }
 };
 
+/**
+ * @purpose Adds a new financial category document to Firestore with sanitized payload and timestamp.
+ *
+ * @primitive Category (Domain: EXP)
+ *
+ * @sideEffects Writes a new document to `users/{userId}/categories`.
+ *
+ * @param category Category data to create.
+ * @returns Created Firestore document ID.
+ */
 export const addCategory = async (category: Category) => {
     try {
         const rawPayload = {
@@ -62,6 +104,19 @@ export const addCategory = async (category: Category) => {
     }
 };
 
+/**
+ * @purpose Updates an existing category document with partial updates and validates self-parenting guardrails.
+ *
+ * @primitive Category (Domain: EXP)
+ *
+ * @invariant Category cannot set its parentCategoryId to its own categoryId.
+ *
+ * @sideEffects Updates Firestore document at `users/{userId}/categories/{categoryId}`.
+ *
+ * @param userId Target user UID.
+ * @param categoryId Target category document ID.
+ * @param updates Partial category fields to update.
+ */
 export const updateCategory = async (userId: string, categoryId: string, updates: Partial<Category> & { parentCategoryId?: string | null }) => {
     try {
         if (updates.parentCategoryId && updates.parentCategoryId === categoryId) {
@@ -80,6 +135,19 @@ export const updateCategory = async (userId: string, categoryId: string, updates
     }
 };
 
+/**
+ * @purpose Deletes a category and atomically reparents its child categories to prevent orphan or phantom root nodes.
+ *
+ * @primitive Category (Domain: EXP)
+ *
+ * @invariant Children are reparented in the same atomic writeBatch before the parent is deleted.
+ *
+ * @sideEffects Commits writeBatch updating children and deleting target document in Firestore.
+ *
+ * @param userId Target user UID.
+ * @param categoryId Target category document ID to delete.
+ * @param reparentTargetId Optional explicit parent ID to assign children; defaults to grandparent.
+ */
 export const deleteCategory = async (
     userId: string,
     categoryId: string,
@@ -118,6 +186,18 @@ export const deleteCategory = async (
     }
 };
 
+/**
+ * @purpose Subscribes to real-time changes in user categories collection sorted alphabetically by name.
+ *
+ * @primitive Category (Domain: EXP)
+ *
+ * @sideEffects Establishes Firestore onSnapshot real-time listener.
+ *
+ * @param userId Target user UID.
+ * @param callback Observer callback invoked on collection updates.
+ * @param onError Optional error handler.
+ * @returns Unsubscribe teardown function.
+ */
 export const subscribeToCategories = (
     userId: string,
     callback: (categories: Category[]) => void,
@@ -140,4 +220,3 @@ export const subscribeToCategories = (
         }
     );
 };
-

@@ -1,3 +1,17 @@
+/**
+ * @purpose User-scoped ADK FunctionTool factory binding financial domain operations (transactions, categories, accounts, analytics, debts) to the copilot agent.
+ *
+ * @primitive Copilot Financial Toolset
+ *
+ * @invariant 1. All tool invocations are strictly bound to the authenticated user's ID.
+ * @invariant 2. High-value mutations exceeding the policy threshold require explicit user confirmation.
+ * @invariant 3. Transaction and debt amounts must be positive numbers.
+ *
+ * @sideEffects Dispatches reads and writes to Firestore collections for transactions, accounts, categories, and debts.
+ *
+ * @whyNot Direct API routes: Packaging functions as ADK FunctionTools allows declarative schema enforcement, runtime validation, and transparent agent invocation.
+ */
+
 import { FunctionTool, type Context } from '@google/adk';
 import { z } from 'zod';
 import {
@@ -44,17 +58,11 @@ import {
  */
 const DEFAULT_HITL_THRESHOLD_PHP = 25000;
 
-/**
- * Creates user-scoped ADK 2.0 FunctionTools for financial management.
- * Leverages ToolContext for session state and confirmation tracking.
- *
- * @param userId - The authenticated user's Firebase UID.
- * @param policyCapPhp - The high-value transaction threshold from the resolved
- *   policy config. This eliminates the old hardcoded 5000 that conflicted with
- *   the 25000 in copilot.ts and the values in policy YAML files.
- */
 type ToolParams = ConstructorParameters<typeof FunctionTool>[0]['parameters'];
 
+/**
+ * @purpose Creates user-scoped ADK FunctionTools for financial management including transactions, accounts, and analytics.
+ */
 export function createCopilotTools(userId: string, policyCapPhp?: number): FunctionTool[] {
     const cap = policyCapPhp ?? DEFAULT_HITL_THRESHOLD_PHP;
 

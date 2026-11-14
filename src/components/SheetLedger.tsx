@@ -1,3 +1,7 @@
+/**
+ * @purpose Tabular financial spreadsheet ledger component rendering transaction rows, status bars, and inline actions.
+ */
+
 import React, { useState, useRef, useEffect } from 'react';
 import { format } from 'date-fns';
 import {
@@ -27,7 +31,7 @@ interface SheetLedgerProps {
 }
 
 /**
- * SheetLedger Component
+ * @purpose Render high-density spreadsheet grid with frozen headers, category Primer dots, and tabular monetary alignment.
  * 
  * Replaces disconnected floating transaction cards with a professional, high-density
  * spreadsheet data grid. Features:

@@ -1,3 +1,11 @@
+/**
+ * @purpose Financial KPI Summary Ribbon Component.
+ *          Renders institutional spreadsheet-style frozen metric cells (total inflow, total outflow,
+ *          net cash flow, savings rate margin, credit liabilities) with tabular numerals.
+ *
+ * @primitive SheetSummaryRibbonComponent (Domain: EXP)
+ */
+
 import React from 'react';
 import { formatCurrency } from '../utils/formatters';
 import './SheetSummaryRibbon.css';
@@ -12,11 +20,7 @@ interface SheetSummaryRibbonProps {
 }
 
 /**
- * SheetSummaryRibbon
- * 
- * Replaces disconnected floating summary cards with an integrated, spreadsheet-style
- * frozen KPI ribbon. Aligns directly with the sheet coordinate plane, utilizing
- * monospace tabular numerals, hairline cell dividers, and micro status pips.
+ * @purpose SheetSummaryRibbon component rendering spreadsheet-style frozen KPI ribbons for inflows, outflows, and margin.
  */
 export const SheetSummaryRibbon: React.FC<SheetSummaryRibbonProps> = ({
     periodLabel,

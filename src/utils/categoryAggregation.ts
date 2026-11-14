@@ -1,5 +1,25 @@
+/**
+ * @purpose Category Aggregation and Split Breakdown Engine.
+ *          Calculates net operational expenses per category by stripping out Accounts Receivable
+ *          shares from split transactions and reconciling line discrepancies.
+ *
+ * @primitive CategoryAmount (Domain: EXP)
+ *
+ * @invariant 1. Items marked isReceivable: true or category === 'Account Receivable' are stripped from category output.
+ * @invariant 2. Discrepancy reconciliation compares (tx.amount - sum(receivableSplits)) against sum(operatingItems).
+ *               Under no circumstances are receivable amounts added back into 'General Expense'.
+ *
+ * @sideEffects Pure calculation functions; zero mutations to transaction data.
+ *
+ * @whyNot Direct single-category summation: Split transactions and OCR receipts distribute a single payment
+ *         across multiple categories and debtors. Aggregating splits ensures accurate P&L statements.
+ */
+
 import type { Transaction } from '../firebase/transactions';
 
+/**
+ * @purpose Category amount breakdown line representing total expenditure assigned to a specific category.
+ */
 export interface CategoryAmount {
     category: string;
     categoryId?: string;
@@ -7,7 +27,18 @@ export interface CategoryAmount {
 }
 
 /**
- * Extracts total receivable split amount from a transaction's splits or itemizedBreakdown.
+ * @purpose Extracts total receivable split amount from a transaction's category splits or itemized breakdown lines.
+ *
+ * @primitive Transaction (Domain: EXP)
+ *
+ * @invariant Accurately sums all items with isReceivable === true or category matching 'Account Receivable' / 'Debt / Receivable'.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @whyNot Hardcoded split filter: Transactions support both structured categorySplits and legacy/OCR itemizedBreakdown lines.
+ *
+ * @param tx Transaction to inspect.
+ * @returns Total monetary amount attributable to Accounts Receivable.
  */
 export function getReceivableSplitAmount(tx: Transaction): number {
     let total = 0;
@@ -39,12 +70,20 @@ export function getReceivableSplitAmount(tx: Transaction): number {
 }
 
 /**
- * Breaks down a transaction into its category-level amounts, EXCLUDING receivable split rows.
+ * @purpose Breaks down a transaction into its category-level amounts, strictly excluding receivable split rows.
  *
- * Invariants:
- * 1. Items marked isReceivable: true or category === 'Account Receivable' are stripped from category output.
- * 2. Discrepancy reconciliation compares (tx.amount - sum(receivableSplits)) against sum(operatingItems).
- *    Under no circumstances are receivable amounts added back into 'General Expense'.
+ * @primitive CategoryAmount (Domain: EXP)
+ *
+ * @invariant 1. Items marked isReceivable: true or category === 'Account Receivable' are stripped from category output.
+ * @invariant 2. Discrepancy reconciliation compares (tx.amount - sum(receivableSplits)) against sum(operatingItems).
+ *               Under no circumstances are receivable amounts added back into 'General Expense'.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @whyNot Simple map of splits: Taxes, tips, or untracked residual amounts must be reconciled against the parent transaction total.
+ *
+ * @param tx Transaction containing single category or multi-item splits.
+ * @returns Array of CategoryAmount objects with non-zero positive amounts.
  */
 export function getCategoryAmounts(tx: Transaction): CategoryAmount[] {
     const receivableSum = getReceivableSplitAmount(tx);

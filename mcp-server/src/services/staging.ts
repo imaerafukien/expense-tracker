@@ -1,3 +1,18 @@
+/**
+ * @purpose Manages the lifecycle of staged actions (provisional mutations requiring explicit human confirmation)
+ *          with 5-minute time-to-live enforcement, payload validation, and execution dispatching.
+ *
+ * @primitive Staged Action Lifecycle Engine
+ *
+ * @invariant 1. High-value or mutating copilot actions must be staged in pending state before execution.
+ * @invariant 2. Staged actions must expire strictly after 5 minutes (TTL) and reject execution.
+ * @invariant 3. Double confirmation is prevented by atomically marking pending actions as confirmed upon execution.
+ *
+ * @sideEffects Creates and updates documents under users/{userId}/staged_actions; dispatches mutations to underlying tools.
+ *
+ * @whyNot Direct execution: Unconfirmed LLM mutations risk executing hallucinated amounts or accounts without user oversight.
+ */
+
 import { Timestamp } from 'firebase-admin/firestore';
 import type { z } from 'zod';
 import { adminDb } from '../firebase.js';
@@ -22,9 +37,19 @@ type UpdateTransactionInput = z.infer<typeof UpdateTransactionSchema>;
 type DeleteTransactionInput = z.infer<typeof DeleteTransactionSchema>;
 type RecordDebtPaymentInput = z.infer<typeof RecordDebtPaymentSchema>;
 
+/**
+ * @purpose Permitted action types supported by the copilot staging pipeline.
+ */
 export type StagedActionType = 'add_transaction' | 'record_debt' | 'update_transaction' | 'delete_transaction' | 'record_debt_payment' | string;
+
+/**
+ * @purpose Lifecycle states for staged copilot actions.
+ */
 export type StagedActionStatus = 'pending' | 'confirmed' | 'cancelled' | 'expired';
 
+/**
+ * @purpose Document schema for a staged financial action awaiting human confirmation.
+ */
 export interface StagedAction {
     id: string;
     userId: string;
@@ -41,6 +66,9 @@ export interface StagedAction {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let firestoreDb: any = adminDb;
 
+/**
+ * @purpose Injects a custom Firestore database mock for unit and integration testing.
+ */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function setFirestoreDbForTesting(customDb: any): void {
     firestoreDb = customDb;
@@ -53,6 +81,9 @@ let updateTransactionExecutor = handleUpdateTransaction;
 let deleteTransactionExecutor = handleDeleteTransaction;
 let recordDebtPaymentExecutor = handleRecordDebtPayment;
 
+/**
+ * @purpose Injects mock execution handlers for staged actions during unit tests.
+ */
 export function setExecutorsForTesting(executors: {
     addTransaction?: typeof handleAddTransaction;
     recordDebt?: typeof handleRecordDebt;
@@ -67,6 +98,9 @@ export function setExecutorsForTesting(executors: {
     if (executors.recordDebtPayment) recordDebtPaymentExecutor = executors.recordDebtPayment;
 }
 
+/**
+ * @purpose Resets execution handlers to production tool functions after testing.
+ */
 export function resetExecutorsForTesting(): void {
     addTransactionExecutor = handleAddTransaction;
     recordDebtExecutor = handleRecordDebt;
@@ -75,6 +109,9 @@ export function resetExecutorsForTesting(): void {
     recordDebtPaymentExecutor = handleRecordDebtPayment;
 }
 
+/**
+ * @purpose Resets the Firestore database reference and execution handlers to production defaults.
+ */
 export function resetFirestoreDbForTesting(): void {
     firestoreDb = adminDb;
     resetExecutorsForTesting();
@@ -99,7 +136,7 @@ function getTimestampMillis(ts: any): number {
 }
 
 /**
- * Formats a clean human-readable summary of the staged financial action.
+ * @purpose Formats a clean human-readable summary of the staged financial action.
  */
 export function formatDefaultDescription(actionType: string, payload: Record<string, unknown>): string {
     if (actionType === 'add_transaction') {
@@ -126,12 +163,14 @@ export function formatDefaultDescription(actionType: string, payload: Record<str
     return `Action: ${actionType}`;
 }
 
-/** Action types that clients may stage directly via the REST staging endpoint. */
+/**
+ * @purpose Action types that clients may stage directly via the REST staging endpoint.
+ */
 export const CLIENT_STAGEABLE_ACTION_TYPES = ['add_transaction'] as const;
 
 /**
- * Validates a client-submitted staged action before persisting it.
- * Returns a normalized payload on success, or a human-readable error.
+ * @purpose Validates a client-submitted staged action before persisting it.
+ *          Returns a normalized payload on success, or a human-readable error.
  */
 export function validateClientStagedAction(
     actionType: unknown,
@@ -196,7 +235,7 @@ export function validateClientStagedAction(
 }
 
 /**
- * Stages a sensitive or high-value action in Firestore with a 5-minute TTL.
+ * @purpose Stages a sensitive or high-value action in Firestore with a 5-minute TTL.
  */
 export async function stageAction(
     userId: string,
@@ -229,7 +268,7 @@ export async function stageAction(
 }
 
 /**
- * Retrieves a staged action by ID, automatically flagging it as expired if past its TTL.
+ * @purpose Retrieves a staged action by ID, automatically flagging it as expired if past its TTL.
  */
 export async function getStagedAction(userId: string, actionId: string): Promise<StagedAction | null> {
     const docRef = firestoreDb.collection('users').doc(userId).collection('staged_actions').doc(actionId);
@@ -259,7 +298,7 @@ export async function getStagedAction(userId: string, actionId: string): Promise
 }
 
 /**
- * Confirms and executes a pending staged action within its active TTL.
+ * @purpose Confirms and executes a pending staged action within its active TTL.
  */
 export async function confirmStagedAction(
     userId: string,
@@ -338,7 +377,7 @@ export async function confirmStagedAction(
 }
 
 /**
- * Cancels a pending staged action.
+ * @purpose Cancels a pending staged action in Firestore.
  */
 export async function cancelStagedAction(
     userId: string,
@@ -368,7 +407,7 @@ export async function cancelStagedAction(
 }
 
 /**
- * Retrieves all currently active pending actions for the user, expiring outdated ones.
+ * @purpose Retrieves all currently active pending actions for the user, expiring outdated ones.
  */
 export async function getPendingStagedActions(userId: string): Promise<StagedAction[]> {
     const colRef = firestoreDb.collection('users').doc(userId).collection('staged_actions');
@@ -400,9 +439,7 @@ export async function getPendingStagedActions(userId: string): Promise<StagedAct
 }
 
 /**
- * Automatically marks pending staged actions as confirmed when the action is executed
- * directly via chat confirmation (e.g. user replies "yes, approve it" instead of clicking UI card),
- * preventing dual-confirmation race conditions.
+ * @purpose Automatically marks pending staged actions as confirmed when executed directly via chat confirmation.
  */
 export async function resolvePendingStagedActionsForTool(
     userId: string,

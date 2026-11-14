@@ -1,12 +1,23 @@
 /**
- * Centralized Form Validation & Data Sanitization Engine
+ * @purpose Centralized Form Validation and Data Sanitization Engine.
+ *          Provides boundary-level input cleaning, field-level error mapping, currency rounding,
+ *          and domain schema invariants before Firestore persistence.
  *
- * First Principles:
- * 1. Never trust raw user input: Clean, trim, and normalize data at the application boundary.
- * 2. Field-level error mapping: Return specific error messages tied to field keys for clear UI feedback.
- * 3. Financial precision: Guard against NaN, zero, negatives (where prohibited), and floating-point fractional cents.
+ * @primitive ValidationResult (Domain: EXP)
+ *
+ * @invariant 1. Financial amounts must be finite, strictly positive, and rounded to two decimal places.
+ * @invariant 2. Never trusts raw user input; strips leading/trailing whitespace and enforces maximum length ceilings.
+ * @invariant 3. Transfer transactions require distinct source and destination accounts.
+ *
+ * @sideEffects Pure validation functions; zero mutations to database or global state.
+ *
+ * @whyNot Inline component validation: Decentralized validation in React components causes schema drift,
+ *         unhandled NaN amounts, and inconsistent error messages across modals and drawers.
  */
 
+/**
+ * @purpose Generic result container holding validation boolean state, field-level error messages, and sanitized payload.
+ */
 export interface ValidationResult<T> {
     isValid: boolean;
     errors: Record<string, string>;
@@ -18,7 +29,11 @@ export interface ValidationResult<T> {
 // -----------------------------------------------------------------------------
 
 /**
- * Strips whitespace and ensures string length constraints
+ * @purpose Trims whitespace and clamps string length to enforce boundary sanitization.
+ *
+ * @param value Raw input value to sanitize.
+ * @param maxLength Upper character limit ceiling (default: 255).
+ * @returns Sanitized and clamped string.
  */
 export function sanitizeText(value: unknown, maxLength: number = 255): string {
     if (typeof value !== 'string') return '';
@@ -26,11 +41,17 @@ export function sanitizeText(value: unknown, maxLength: number = 255): string {
 }
 
 /**
- * Validates and normalizes currency amounts:
- * - Must be a valid finite number
- * - Must be strictly greater than 0
- * - Rounded to 2 decimal places (cents)
- * - Has an upper ceiling to prevent overflow
+ * @purpose Validates that a monetary input is a finite, positive number and rounds to two decimal places.
+ *
+ * @primitive CurrencyAmount (Domain: EXP)
+ *
+ * @invariant Input must be strictly greater than 0 and below maxLimit; fractional cents rounded to 2 decimals.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param value String or numeric currency input.
+ * @param fieldName Human-readable field label for error messages.
+ * @param maxLimit Upper monetary boundary ceiling (default: 1,000,000,000).
  */
 export function validatePositiveAmount(
     value: string | number | undefined | null,
@@ -61,7 +82,12 @@ export function validatePositiveAmount(
 }
 
 /**
- * Validates required text with min and max length
+ * @purpose Validates non-empty text within minimum and maximum length boundaries.
+ *
+ * @param value Input text value.
+ * @param fieldName Label for error messages.
+ * @param minLength Minimum character length (default: 1).
+ * @param maxLength Maximum character length (default: 100).
  */
 export function validateRequiredText(
     value: unknown,
@@ -84,7 +110,10 @@ export function validateRequiredText(
 }
 
 /**
- * Validates ISO date format YYYY-MM-DD and ensures it is a real calendar date
+ * @purpose Validates YYYY-MM-DD ISO date format and verifies calendar date validity.
+ *
+ * @param dateStr Raw date string.
+ * @param fieldName Label for error reporting.
  */
 export function validateDateString(
     dateStr: unknown,
@@ -109,7 +138,9 @@ export function validateDateString(
 }
 
 /**
- * Validates email format if provided
+ * @purpose Validates standard email address syntax if provided; permits empty/undefined values.
+ *
+ * @param email Raw email string.
  */
 export function validateOptionalEmail(
     email: unknown
@@ -132,6 +163,9 @@ export function validateOptionalEmail(
 // 2. FORM-SPECIFIC VALIDATORS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Raw input model for transaction creation and editing forms.
+ */
 export interface TransactionFormData {
     type: 'expense' | 'income' | 'transfer';
     amount: string | number;
@@ -146,6 +180,9 @@ export interface TransactionFormData {
     date: string;
 }
 
+/**
+ * @purpose Sanitized and typed transaction form data ready for Firestore persistence.
+ */
 export interface SanitizedTransactionData {
     type: 'expense' | 'income' | 'transfer';
     amount: number;
@@ -160,6 +197,17 @@ export interface SanitizedTransactionData {
     date: Date;
 }
 
+/**
+ * @purpose Validates and sanitizes transaction form inputs enforcing amount, account, and transfer invariants.
+ *
+ * @primitive Transaction (Domain: EXP)
+ *
+ * @invariant Transfer source and destination accounts must not be identical.
+ *
+ * @sideEffects Pure validation; zero mutations.
+ *
+ * @param data Raw transaction form data.
+ */
 export function validateTransactionForm(data: TransactionFormData): ValidationResult<SanitizedTransactionData> {
     const errors: Record<string, string> = {};
 
@@ -234,6 +282,9 @@ export function validateTransactionForm(data: TransactionFormData): ValidationRe
 // 3. DEBT & CONTACT VALIDATORS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Raw form input model for debt obligation creation.
+ */
 export interface DebtFormData {
     contactId: string;
     contactName: string;
@@ -242,6 +293,9 @@ export interface DebtFormData {
     notes?: string;
 }
 
+/**
+ * @purpose Sanitized debt data ready for debt record creation.
+ */
 export interface SanitizedDebtData {
     contactId: string;
     contactName: string;
@@ -250,6 +304,13 @@ export interface SanitizedDebtData {
     notes?: string;
 }
 
+/**
+ * @purpose Validates debt record creation form ensuring contact selection and positive amounts.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @param data Raw debt form inputs.
+ */
 export function validateDebtForm(data: DebtFormData): ValidationResult<SanitizedDebtData> {
     const errors: Record<string, string> = {};
 
@@ -281,6 +342,9 @@ export function validateDebtForm(data: DebtFormData): ValidationResult<Sanitized
     };
 }
 
+/**
+ * @purpose Raw form input model for contact creation and updates.
+ */
 export interface ContactFormData {
     name: string;
     email?: string;
@@ -289,6 +353,9 @@ export interface ContactFormData {
     notes?: string;
 }
 
+/**
+ * @purpose Sanitized contact data ready for contact record persistence.
+ */
 export interface SanitizedContactData {
     name: string;
     email?: string;
@@ -297,6 +364,13 @@ export interface SanitizedContactData {
     notes?: string;
 }
 
+/**
+ * @purpose Validates contact creation and editing form ensuring minimum name length and email formatting.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @param data Raw contact form inputs.
+ */
 export function validateContactForm(data: ContactFormData): ValidationResult<SanitizedContactData> {
     const errors: Record<string, string> = {};
 
@@ -329,6 +403,9 @@ export function validateContactForm(data: ContactFormData): ValidationResult<San
     };
 }
 
+/**
+ * @purpose Raw form inputs for optional opening balance debt during contact creation.
+ */
 export interface OpeningDebtFormData {
     enabled: boolean;
     type: 'receivable' | 'payable';
@@ -338,6 +415,9 @@ export interface OpeningDebtFormData {
     dueDate?: string;
 }
 
+/**
+ * @purpose Sanitized opening debt parameters ready for contact onboarding transaction.
+ */
 export interface SanitizedOpeningDebtData {
     type: 'receivable' | 'payable';
     amount: number;
@@ -346,6 +426,13 @@ export interface SanitizedOpeningDebtData {
     dueDate?: Date | null;
 }
 
+/**
+ * @purpose Validates optional opening debt form inputs during contact creation workflow.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @param data Raw opening debt form inputs.
+ */
 export function validateOpeningDebtForm(data: OpeningDebtFormData): ValidationResult<SanitizedOpeningDebtData | null> {
     if (!data.enabled) {
         return { isValid: true, errors: {}, sanitizedData: null };
@@ -384,6 +471,9 @@ export function validateOpeningDebtForm(data: OpeningDebtFormData): ValidationRe
     };
 }
 
+/**
+ * @purpose Raw form inputs for modifying existing debt records.
+ */
 export interface EditDebtFormData {
     notes?: string;
     dueDate?: string | null;
@@ -393,6 +483,9 @@ export interface EditDebtFormData {
     isPrincipalLocked: boolean;
 }
 
+/**
+ * @purpose Sanitized debt modification data ready for partial update operations.
+ */
 export interface SanitizedEditDebtData {
     notes?: string;
     dueDate?: Date | null;
@@ -401,6 +494,13 @@ export interface SanitizedEditDebtData {
     accountId?: string;
 }
 
+/**
+ * @purpose Validates debt modification form respecting principal lock and due date formatting.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @param data Raw edit debt form inputs.
+ */
 export function validateEditDebtForm(data: EditDebtFormData): ValidationResult<SanitizedEditDebtData> {
     const errors: Record<string, string> = {};
 

@@ -1,11 +1,33 @@
+/**
+ * @purpose Hierarchical Account Organization Engine.
+ *          Structures flat Firestore accounts into multi-tier parent-child trees and selects,
+ *          preventing double-counting in net worth calculations.
+ *
+ * @primitive AccountHierarchy (Domain: EXP)
+ *
+ * @invariant 1. Parent accounts display aggregated balances of children; only leaf accounts are transactable.
+ * @invariant 2. Net worth and asset calculations must strictly aggregate leaf accounts to eliminate double-counting.
+ *
+ * @sideEffects Pure calculation functions; zero mutations to account state.
+ *
+ * @whyNot Direct recursive tree in Firestore: Flat account collections simplify queries and indexed updates,
+ *         while computing the hierarchy in memory maintains sub-millisecond UI rendering speeds.
+ */
+
 import type { Account } from '../firebase/accounts';
 
+/**
+ * @purpose Represents a parent account node containing child sub-accounts and their aggregated balance.
+ */
 export interface AccountGroupNode {
     account: Account;
     children: Account[];
     totalBalance: number;
 }
 
+/**
+ * @purpose Structural representation of organized accounts categorized into parent groups, standalone accounts, and transactable leaves.
+ */
 export interface AccountHierarchy {
     /** Parent accounts / groups that contain one or more sub-accounts */
     parentGroups: AccountGroupNode[];
@@ -16,13 +38,16 @@ export interface AccountHierarchy {
 }
 
 /**
- * Organizes a flat list of accounts into a hierarchical structure.
+ * @purpose Organizes a flat list of accounts into a hierarchical structure of parent groups, standalone accounts, and transactable leaves.
  *
- * Concepts:
- * - Parent Account / Group: An account with `parentAccountId === undefined` that has one or more children.
- * - Sub-Account: An account with `parentAccountId` pointing to its parent account group.
- *   Sub-accounts can be of any type (e.g. Bank, Wallet, Credit Card, Cash).
- * - Standalone: An account with no parent and no children (e.g. "Cash on Hand" or standalone "GCash").
+ * @primitive AccountHierarchy (Domain: EXP)
+ *
+ * @invariant 1. Accounts with children become parent groups; accounts without parent or children become standalone accounts.
+ * @invariant 2. Children balances aggregate into parent group totalBalance without mutating child records.
+ *
+ * @sideEffects Pure in-memory transformation; zero filesystem or database side effects.
+ *
+ * @whyNot Dynamic subcollections in Firestore: Resolving subcollections requires N+1 roundtrips. In-memory grouping scales across hundreds of accounts instantly.
  *
  * @param accounts The target set of accounts to organize (e.g. all accounts, or filtered asset/liability accounts)
  * @param allAccounts Optional complete accounts list used to resolve cross-type parent groups
@@ -96,9 +121,18 @@ export function buildAccountHierarchy(accounts: Account[], allAccounts?: Account
 }
 
 /**
- * Returns only the leaf/transactable accounts to prevent double-counting parent balances.
- * Parent groups display the aggregated total of their children, so only leaf accounts
- * are counted towards net worth and asset calculations.
+ * @purpose Returns only the leaf/transactable accounts to prevent double-counting parent balances in net worth calculations.
+ *
+ * @primitive Account (Domain: EXP)
+ *
+ * @invariant Only accounts whose IDs do not appear as parentAccountId in the account set are returned.
+ *
+ * @sideEffects Pure filter operation; zero side effects.
+ *
+ * @whyNot Boolean isParent flag on document: Derived hierarchy prevents desynchronization when child accounts are deleted or reparented.
+ *
+ * @param accounts Account list to filter.
+ * @param allAccounts Optional context account list to identify parent IDs.
  */
 export function getLeafAccounts(accounts: Account[], allAccounts?: Account[]): Account[] {
     const context = allAccounts || accounts;
@@ -106,6 +140,9 @@ export function getLeafAccounts(accounts: Account[], allAccounts?: Account[]): A
     return accounts.filter(a => !a.id || !parentIds.has(a.id));
 }
 
+/**
+ * @purpose Formatted option model for combobox and select dropdowns supporting visual hierarchy indentation and disabling.
+ */
 export interface AccountSelectOption {
     id: string;
     label: string;
@@ -115,6 +152,9 @@ export interface AccountSelectOption {
     isHeader?: boolean;
 }
 
+/**
+ * @purpose Configuration options for formatting account selection dropdown options including exclusions and liability semantics.
+ */
 export interface AccountSelectOptionsConfig {
     excludeAccountId?: string;      // shown disabled with sublabel '(Source)'
     isTransferDestination?: boolean; // liabilities header/labels say 'Credit Card Payment'
@@ -157,8 +197,15 @@ function pushAccountOption(
 }
 
 /**
- * Builds flat combobox options for account selection from a list of accounts,
- * organized into Liquid Assets and Liabilities sections with hierarchy support.
+ * @purpose Builds flat combobox options for account selection from accounts, partitioned into Liquid Assets and Liabilities sections with hierarchy indentation.
+ *
+ * @primitive AccountSelectOption (Domain: EXP)
+ *
+ * @invariant Group headers are non-selectable (isHeader: true); excluded source accounts are disabled.
+ *
+ * @sideEffects Pure in-memory projection; zero side effects.
+ *
+ * @whyNot Native optgroup: HTML optgroup lacks styling flexibility, nesting depth, and searchability required by institutional finance comboboxes.
  *
  * @param accounts The list of all available accounts.
  * @param config Optional configuration for exclusions, transfer destination formatting, and type sublabels.
@@ -225,4 +272,3 @@ export function buildAccountSelectOptions(
 
     return options;
 }
-

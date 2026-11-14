@@ -1,5 +1,20 @@
+/**
+ * @purpose Accounting Period Selection and Temporal Boundary Context.
+ *          Provides application-wide fiscal year and calendar month filtering,
+ *          boundary timestamp calculation, and persistence across user sessions.
+ *
+ * @primitive AccountingPeriod (Domain: EXP)
+ *
+ * @invariant Start and end dates encapsulate the complete selected month or full year boundary.
+ *
+ * @sideEffects Reads and writes selected period state to browser localStorage under 'expense_tracker_accounting_period'.
+ */
+
 import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
 
+/**
+ * @purpose Accounting period context state and selector methods interface.
+ */
 export interface PeriodContextType {
     selectedYear: number;
     selectedMonth: number | null; // 1-12, or null for Full Year
@@ -33,6 +48,9 @@ const MONTH_NAMES = [
 
 const PeriodContext = createContext<PeriodContextType | undefined>(undefined);
 
+/**
+ * @purpose React Context Provider supplying active accounting period dates and selection modifiers.
+ */
 export const PeriodProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     // Default to 2026 (matching stakeholder workbook cycle) and current active month or Jan
     const [selectedYear, setSelectedYearState] = useState<number>(() => {
@@ -137,6 +155,9 @@ export const PeriodProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
 };
 
+/**
+ * @purpose Hook to consume active accounting period parameters, date ranges, and period filter predicates.
+ */
 // eslint-disable-next-line react-refresh/only-export-components
 export const usePeriod = (): PeriodContextType => {
     const context = useContext(PeriodContext);

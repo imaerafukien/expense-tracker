@@ -1,7 +1,14 @@
+/**
+ * @purpose Inline sub-account creation form row nested directly beneath a parent account in settings.
+ */
+
 import React from 'react';
 import { CornerDownRight, Check, X } from 'lucide-react';
 import type { Account } from '../../firebase/accounts';
 
+/**
+ * @purpose Component properties for QuickAddSubAccountForm configuring parent account, field states, and submit callbacks.
+ */
 export interface QuickAddSubAccountFormProps {
     parentAccount: Account;
     section: 'asset' | 'liability';
@@ -16,6 +23,10 @@ export interface QuickAddSubAccountFormProps {
     onCancel: () => void;
 }
 
+/**
+ * @purpose Render compact indented sub-account creation form with keyboard shortcut handling (Enter/Escape).
+ * @primitive QuickAddSubAccountForm React component.
+ */
 export const QuickAddSubAccountForm: React.FC<QuickAddSubAccountFormProps> = ({
     parentAccount,
     section,

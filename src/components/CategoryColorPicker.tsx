@@ -1,7 +1,14 @@
+/**
+ * @purpose Dark-mode calibrated color swatch picker supporting curated palette selection and custom hex picking.
+ */
+
 import React, { useRef } from 'react';
 import { PRIMER_CATEGORY_SWATCHES, isValidHexColor } from '../utils/categoryColors';
 import './CategoryColorPicker.css';
 
+/**
+ * @purpose Component properties for CategoryColorPicker specifying active hex value, size, and change handler.
+ */
 export interface CategoryColorPickerProps {
     value: string;
     onChange: (colorHex: string) => void;
@@ -12,7 +19,7 @@ export interface CategoryColorPickerProps {
 }
 
 /**
- * CategoryColorPicker
+ * @purpose Render color swatches and native color dialog trigger for assigning category display colors.
  *
  * Provides a curated grid of 30+ dark-mode calibrated colors, plus a custom
  * color picker trigger allowing developers and users to select any hex color code.

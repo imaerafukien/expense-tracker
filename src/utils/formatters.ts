@@ -1,16 +1,22 @@
 /**
- * Internationalization & Value Formatting Utilities
- * 
- * Best Practices Applied:
- * - Single Source of Truth: Centralized locale and currency formatting logic
- * - High Performance Caching: Caches Intl.NumberFormat instances in a Map to avoid
- *   expensive object instantiations during component re-renders and table iterations
- * - Defensive / Null-Safe: Gracefully handles null, undefined, NaN, and string inputs
+ * @purpose Internationalization and Value Formatting Utilities.
+ *          Provides high-performance cached currency, numeric, percentage, and localized date
+ *          formatters with defensive null and NaN safeguards.
+ *
+ * @primitive FormatterUtilities (Domain: EXP)
+ *
+ * @invariant 1. Never throws on null, undefined, or NaN inputs; defaults safely to zero representations.
+ * @invariant 2. formatLocalDateToInput uses local timezone parts to prevent UTC midnight rollover date shifts.
+ *
+ * @sideEffects Maintains in-memory Intl.NumberFormat instance caches for sub-millisecond repeated calls.
  */
 
 const currencyFormatterCache = new Map<string, Intl.NumberFormat>();
 const numberFormatterCache = new Map<string, Intl.NumberFormat>();
 
+/**
+ * @purpose Formatting options for currency representation including locale, currency code, and fraction digits.
+ */
 export interface FormatCurrencyOptions {
     currency?: string;
     locale?: string;
@@ -19,7 +25,7 @@ export interface FormatCurrencyOptions {
 }
 
 /**
- * Formats a numeric value into a localized currency string (default: PHP / ₱).
+ * @purpose Formats a numeric value into a localized currency string (default: PHP / ₱) using cached Intl formatters.
  * 
  * @example
  * formatCurrency(1250) // "₱1,250.00"
@@ -55,7 +61,7 @@ export function formatCurrency(
 }
 
 /**
- * Formats a plain number with thousand separators.
+ * @purpose Formats a numeric value with thousand separators and configurable fraction digits.
  * 
  * @example
  * formatNumber(1250000) // "1,250,000"
@@ -84,8 +90,7 @@ export function formatNumber(
 }
 
 /**
- * Formats large currency amounts into compact notation (e.g. ₱1.5M, ₱25k).
- * Ideal for charts, axis labels, and tight summary cards.
+ * @purpose Formats large currency amounts into compact notation (e.g. ₱1.5M, ₱25k) for charts and summary ribbons.
  */
 export function formatCompactCurrency(
     value: number | null | undefined,
@@ -106,7 +111,7 @@ export function formatCompactCurrency(
 }
 
 /**
- * Formats percentage numbers with optional explicit +/- signs.
+ * @purpose Formats numeric percentage values with configurable decimals and optional explicit +/- polarity prefix.
  * 
  * @example
  * formatPercentage(12.345, 1) // "12.3%"
@@ -129,8 +134,7 @@ export function formatPercentage(
 }
 
 /**
- * Formats a Date object or date string into an HTML date input value (YYYY-MM-DD)
- * using LOCAL timezone parts instead of UTC.
+ * @purpose Formats a Date object or date string into an HTML date input value (YYYY-MM-DD) using LOCAL timezone parts.
  * 
  * Prevents the classic UTC boundary bug where early morning local timestamps (e.g. 7:00 AM UTC+8)
  * shift backward to yesterday when using `.toISOString().split('T')[0]`.
@@ -157,4 +161,3 @@ export function formatLocalDateToInput(date?: Date | string | null): string {
 
     return `${year}-${month}-${day}`;
 }
-

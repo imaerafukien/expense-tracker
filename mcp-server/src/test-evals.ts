@@ -1,3 +1,12 @@
+/**
+ * @purpose Evaluation harness for testing Expense Tracker AI agent performance, tool call accuracy,
+ *          and policy guardrails across tiered test suites.
+ *
+ * @primitive Agent Evaluation Suite
+ *
+ * @sideEffects Seeds temporary test fixtures in Firestore and invokes Gemini agent workflow turns.
+ */
+
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -97,6 +106,9 @@ const mcpServerRoot = path.resolve(__dirname, '..');
 dotenv.config({ path: path.resolve(mcpServerRoot, '.env') });
 process.env.ENFORCE_USAGE_LIMITS = 'false';
 
+/**
+ * @purpose Represents a single evaluation test case containing prompt input, expected tool invocations, and validation criteria.
+ */
 export interface EvalCase {
     id: string;
     category: string;
@@ -112,6 +124,9 @@ export interface EvalCase {
     required_keywords?: string[];
 }
 
+/**
+ * @purpose Represents a grouped collection of evaluation test cases belonging to a domain or test tier.
+ */
 export interface EvalSet {
     eval_set_id: string;
     name: string;
@@ -120,6 +135,9 @@ export interface EvalSet {
     evals: EvalCase[];
 }
 
+/**
+ * @purpose Execution configuration options for running evaluation suites including pacing and retry parameters.
+ */
 export interface EvalConfig {
     defaultTier: string;
     pacingDelayMs: number;
@@ -128,6 +146,9 @@ export interface EvalConfig {
     suitesDir: string;
 }
 
+/**
+ * @purpose Outcome and diagnostic metrics from executing an evaluation case.
+ */
 export interface EvalResult {
     id: string;
     domain: string;

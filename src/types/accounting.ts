@@ -1,19 +1,36 @@
 /**
- * Accounting & Financial Data Models
+ * @purpose Accounting & Financial Data Models.
+ *          Designed for institutional double-entry integrity while preserving
+ *          backward-compatibility with existing Firestore collections.
  *
- * Designed for institutional double-entry integrity while preserving
- * backward-compatibility with existing Firestore collections.
+ * @primitive AccountingModels (Domain: EXP)
+ *
+ * @invariant 1. Double-entry balance: Journal entries must satisfy sum(debit.amount) === sum(credit.amount).
+ * @invariant 2. Balance sheet equality: Assets === Liabilities + Equity.
  */
 
 // -----------------------------------------------------------------------------
 // 1. CORE ACCOUNTING CLASSIFICATIONS (GAAP / IFRS Aligned)
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Fundamental balance sheet account classification (asset, liability, or equity).
+ */
 export type AccountClass = 'asset' | 'liability' | 'equity';
+
+/**
+ * @purpose Fundamental income statement classification (revenue or expense).
+ */
 export type CategoryClass = 'revenue' | 'expense';
 
+/**
+ * @purpose Supported account sub-types for operational tracking and UI categorization.
+ */
 export type AccountType = 'bank' | 'wallet' | 'cash' | 'credit';
 
+/**
+ * @purpose Account ledger entity representing financial repositories (bank accounts, wallets, credit lines).
+ */
 export interface AccountEntity {
     id?: string;
     userId: string;
@@ -33,6 +50,9 @@ export interface AccountEntity {
     updatedAt?: Date;
 }
 
+/**
+ * @purpose Category ledger entity for classifying transactions into income and expense buckets.
+ */
 export interface CategoryEntity {
     id?: string;
     userId: string;
@@ -50,6 +70,9 @@ export interface CategoryEntity {
 // 2. CONTACTS & ACCOUNTS RECEIVABLE / PAYABLE (DEBT TRACKING)
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Default predefined categories for classifying contacts and counterparty relationships.
+ */
 export const DEFAULT_CONTACT_CATEGORIES = [
     'Person',
     'Bank',
@@ -58,8 +81,14 @@ export const DEFAULT_CONTACT_CATEGORIES = [
     'Other'
 ] as const;
 
+/**
+ * @purpose Union type of predefined contact category literals.
+ */
 export type DefaultContactCategory = typeof DEFAULT_CONTACT_CATEGORIES[number];
 
+/**
+ * @purpose Counterparty contact entity representing debtors, creditors, merchants, or financial institutions.
+ */
 export interface Contact {
     id?: string;
     userId: string;
@@ -77,12 +106,22 @@ export interface Contact {
     updatedAt?: Date;
 }
 
+/**
+ * @purpose Debt directional classification: receivable (owed to user) or payable (owed by user).
+ */
 export type DebtType = 'receivable' | 'payable';
+
+/**
+ * @purpose Lifecycle status of an individual debt obligation: pending, partially settled, or settled.
+ */
 export type DebtStatus = 'pending' | 'partial' | 'settled';
 
 // -----------------------------------------------------------------------------
 // CategorySplit: Itemized breakdown line with Accounts Receivable attribution
 // -----------------------------------------------------------------------------
+/**
+ * @purpose Itemized breakdown line within a transaction with optional Accounts Receivable attribution.
+ */
 export interface CategorySplit {
     id?: string;
     category: string;
@@ -95,6 +134,9 @@ export interface CategorySplit {
     debtRecordId?: string;        // Linked debt_records document ID
 }
 
+/**
+ * @purpose Debt obligation ledger entity tracking outstanding receivables or payables against contacts.
+ */
 export interface DebtRecord {
     id?: string;
     userId: string;
@@ -117,6 +159,9 @@ export interface DebtRecord {
     updatedAt?: Date;
 }
 
+/**
+ * @purpose Debt settlement payment event linking an account cash movement to a debt obligation.
+ */
 export interface DebtPayment {
     id?: string;
     userId: string;
@@ -137,6 +182,9 @@ export interface DebtPayment {
 // 3. DOUBLE-ENTRY JOURNAL ENTRIES
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Granular debit or credit leg of a double-entry journal entry.
+ */
 export interface JournalLine {
     accountId: string;
     accountName: string;
@@ -145,6 +193,9 @@ export interface JournalLine {
     amount: number;
 }
 
+/**
+ * @purpose Double-entry transaction ledger entry containing balanced debit and credit lines.
+ */
 export interface JournalEntry {
     id?: string;
     userId: string;
@@ -160,6 +211,9 @@ export interface JournalEntry {
 // 4. RECEIPT BILL-SPLIT ASSIGNMENT
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Granular receipt line assignment allocating item costs to specific contacts for bill splitting.
+ */
 export interface SplitItemAssignment {
     itemId: string;
     itemName: string;
@@ -173,6 +227,9 @@ export interface SplitItemAssignment {
 // 5. ACCOUNTING PERIODS & REPORTING
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Temporal reporting boundary specifying year, month, date ranges, and formatted period labels.
+ */
 export interface AccountingPeriod {
     year: number;
     month: number | null; // 1-12, or null for Full Year
@@ -185,12 +242,18 @@ export interface AccountingPeriod {
 // 6. GAAP-ALIGNED FINANCIAL STATEMENTS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Line item within an income statement representing category total and relative percentage.
+ */
 export interface IncomeStatementItem {
     category: string;
     amount: number;
     percentage: number;
 }
 
+/**
+ * @purpose Aggregated income statement statement dataset containing revenues, expenses, net income, and savings rate.
+ */
 export interface IncomeStatementData {
     periodLabel: string;
     revenues: IncomeStatementItem[];
@@ -201,6 +264,9 @@ export interface IncomeStatementData {
     savingsRate: number; // (netIncome / totalRevenue) * 100
 }
 
+/**
+ * @purpose Balance sheet statement structure containing assets, liabilities, equity, and balance verification.
+ */
 export interface BalanceSheetData {
     asOfDate: Date;
     periodLabel: string;
@@ -230,6 +296,9 @@ export interface BalanceSheetData {
 // 7. INVESTMENT PORTFOLIO SUB-LEDGER
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Portfolio investment category definition (e.g. Stocks, Pag-IBIG MP2, Crypto) with UI styling metadata.
+ */
 export interface InvestmentCategory {
     id: string;
     userId: string;
@@ -240,6 +309,9 @@ export interface InvestmentCategory {
     createdAt?: Date;
 }
 
+/**
+ * @purpose Sub-lot institutional broker allocation specifying invested capital and shares per broker/platform.
+ */
 export interface BrokerAllocation {
     institution: string;     // e.g. "Coins.ph", "Direct", "COL Financial", "Binance"
     investedAmount: number;  // PHP amount invested in this institution
@@ -247,6 +319,9 @@ export interface BrokerAllocation {
     notes?: string;          // Optional notes (e.g. "Payroll auto-debit")
 }
 
+/**
+ * @purpose Investment asset holding representing a specific investment position, cost basis, and valuation.
+ */
 export interface InvestmentHolding {
     id?: string;
     userId: string;
@@ -264,6 +339,9 @@ export interface InvestmentHolding {
     createdAt?: Date;
 }
 
+/**
+ * @purpose Audit log and cash flow entry tracking contributions, withdrawals, dividends, or valuation updates.
+ */
 export interface InvestmentLog {
     id?: string;
     userId: string;
@@ -278,11 +356,17 @@ export interface InvestmentLog {
     createdAt?: Date;
 }
 
+/**
+ * @purpose Temporal cash flow record utilized for XIRR calculation and performance tracking.
+ */
 export interface CashFlow {
     amount: number; // Negative for capital outflows (cost basis), positive for inflows (dividends/valuation)
     date: Date;
 }
 
+/**
+ * @purpose Return on investment analytical metrics including simple ROI, annualized XIRR, and dividend yield.
+ */
 export interface HoldingRoiMetrics {
     simpleRoiAmount: number;          // currentValue - totalInvested
     simpleRoiPct: number;             // (currentValue - totalInvested) / totalInvested * 100
@@ -297,6 +381,9 @@ export interface HoldingRoiMetrics {
 // 8. 12-MONTH ANNUAL OVERVIEW DATA MODELS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Monthly financial aggregation summarizing income, expense, net savings, and savings rate.
+ */
 export interface MonthSummary {
     monthIndex: number; // 0 = Jan, 11 = Dec
     monthName: string;  // "Jan", "Feb", ...
@@ -306,6 +393,9 @@ export interface MonthSummary {
     savingsRate: number;
 }
 
+/**
+ * @purpose Annual financial overview dataset containing 12-month aggregations and category trend breakdowns.
+ */
 export interface AnnualOverviewData {
     year: number;
     months: MonthSummary[];
@@ -321,4 +411,3 @@ export interface AnnualOverviewData {
         totalAmount: number;
     }[];
 }
-

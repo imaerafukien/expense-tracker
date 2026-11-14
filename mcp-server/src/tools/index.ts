@@ -1,3 +1,15 @@
+/**
+ * @purpose Root tool registry and handlers for transactions, categories, and AI usage metering in the MCP server.
+ *          Re-exports analytics, contacts, debts, and transaction lifecycle tools.
+ *
+ * @primitive Core Tool Registry Layer
+ *
+ * @invariant 1. Transaction additions must be positive, finite numbers.
+ * @invariant 2. Account balances update atomically alongside transaction writes.
+ *
+ * @sideEffects Creates and updates Firestore transaction and account documents; records category additions.
+ */
+
 import { z } from 'zod';
 import { adminDb } from '../firebase.js';
 import { Timestamp, FieldValue } from 'firebase-admin/firestore';
@@ -25,11 +37,17 @@ export {
 // 1. ZOD VALIDATION SCHEMAS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Zod schema for get_categories tool parameters.
+ */
 export const GetCategoriesSchema = z.object({
     type: z.enum(['income', 'expense', 'all']).optional().default('all')
         .describe("Filter categories by type ('income', 'expense', or 'all').")
 });
 
+/**
+ * @purpose Zod schema for create_category tool parameters.
+ */
 export const CreateCategorySchema = z.object({
     name: z.string().min(1)
         .describe("The name of the category to create (e.g. 'Freelance / Gig', 'Pet Care')."),
@@ -39,8 +57,14 @@ export const CreateCategorySchema = z.object({
         .describe("Optional parent category ID to nest this category under.")
 });
 
+/**
+ * @purpose Zod schema for get_usage tool parameters.
+ */
 export const GetUsageSchema = z.object({});
 
+/**
+ * @purpose Zod schema for add_transaction tool parameters including itemized breakdown and staging confirmation.
+ */
 export const AddTransactionSchema = z.object({
     type: z.enum(['income', 'expense', 'transfer'])
         .describe("The classification of the transaction."),
@@ -98,8 +122,8 @@ interface CategoryDoc {
 
 
 /**
- * Enriches a flat list of category documents with parent names, breadcrumb paths,
- * depth levels, and child indicators.
+ * @purpose Enriches a flat list of category documents with parent names, breadcrumb paths,
+ *          depth levels, and child indicators.
  */
 export function enrichCategoriesWithHierarchy(rawCategories: CategoryDoc[]): CategoryDoc[] {
     const catMap = new Map<string, CategoryDoc>();
@@ -145,6 +169,9 @@ export function enrichCategoriesWithHierarchy(rawCategories: CategoryDoc[]): Cat
     });
 }
 
+/**
+ * @purpose Retrieves user categories with hierarchical tree enrichment and type filtering from Firestore.
+ */
 export async function handleGetCategories(userId: string, args: z.infer<typeof GetCategoriesSchema>) {
     const categoriesRef = adminDb.collection('users').doc(userId).collection('categories');
     const snapshot = await categoriesRef.orderBy('name', 'asc').get();
@@ -177,9 +204,9 @@ export async function handleGetCategories(userId: string, args: z.infer<typeof G
 }
 
 /**
- * Formats a raw user-provided category name to clean Title Case,
- * handling slashes, ampersands, and spaces gracefully.
- * e.g. "freelance/gig" -> "Freelance / Gig", "food & dining" -> "Food & Dining"
+ * @purpose Formats a raw user-provided category name to clean Title Case,
+ *          handling slashes, ampersands, and spaces gracefully.
+ *          e.g. "freelance/gig" -> "Freelance / Gig", "food & dining" -> "Food & Dining"
  */
 export function formatCategoryName(raw: string): string {
     const trimmed = raw.trim();
@@ -190,6 +217,9 @@ export function formatCategoryName(raw: string): string {
         .join(' / ');
 }
 
+/**
+ * @purpose Creates a new custom spending or income category in Firestore, returning existing if already present.
+ */
 export async function handleCreateCategory(userId: string, args: z.infer<typeof CreateCategorySchema>) {
     const categoriesRef = adminDb.collection('users').doc(userId).collection('categories');
     const formattedName = formatCategoryName(args.name);
@@ -233,14 +263,23 @@ export async function handleCreateCategory(userId: string, args: z.infer<typeof 
 
 let indexFirestoreDb: typeof adminDb = adminDb;
 
+/**
+ * @purpose Injects a custom Firestore mock database for index tool operations during unit testing.
+ */
 export function setIndexFirestoreDbForTesting(customDb: unknown): void {
     indexFirestoreDb = customDb as typeof adminDb;
 }
 
+/**
+ * @purpose Resets the index tools Firestore database reference to production adminDb.
+ */
 export function resetIndexFirestoreDbForTesting(): void {
     indexFirestoreDb = adminDb;
 }
 
+/**
+ * @purpose Records a new transaction atomically updating source and destination account balances in Firestore.
+ */
 export async function handleAddTransaction(userId: string, args: z.infer<typeof AddTransactionSchema>) {
     if (args.confirmed === false) {
         throw new Error('Transaction requires explicit user confirmation before execution. Ask the user to confirm.');
@@ -538,6 +577,9 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
     };
 }
 
+/**
+ * @purpose Retrieves the authenticated user's current AI usage summary and token meters from Firestore.
+ */
 export async function handleGetUsage(userId: string) {
     const summary = await getUserUsageSummary(userId);
     return {

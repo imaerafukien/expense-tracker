@@ -1,3 +1,13 @@
+/**
+ * @purpose Application Configuration, Account Hierarchies, and Category Management Page.
+ *          Provides configuration interfaces for managing accounts, category trees,
+ *          sub-account parenting, and dev mock data emulator seeding.
+ *
+ * @primitive SettingsPage (Domain: EXP)
+ *
+ * @sideEffects Mutates accounts, categories, and seeds emulator database collections.
+ */
+
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
     Wallet,
@@ -85,6 +95,9 @@ function buildParentAccountOptions(
     ];
 }
 
+/**
+ * @purpose Main SettingsPage component rendering account configuration, category trees, and emulator tools.
+ */
 export default function SettingsPage() {
     const { user } = useAuth();
     const { accounts, categories, refreshAccounts, refreshCategories } = useFinancialData();

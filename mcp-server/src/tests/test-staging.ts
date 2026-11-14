@@ -1,3 +1,15 @@
+/**
+ * @purpose End-to-end integration test suite verifying copilot action staging, validation, confirmation, and cancellation lifecycle.
+ *
+ * @primitive Staging Lifecycle Test Suite
+ *
+ * @invariant Staged actions must transition monotonically through pending, confirmed, or cancelled states without leaking unconfirmed mutations.
+ *
+ * @sideEffects In-memory mock Firestore operations; sets and resets testing hooks in staging service.
+ *
+ * @whyNot decompose: End-to-end integration test suite verifying copilot staging and confirmation lifecycle.
+ */
+
 import { Timestamp } from 'firebase-admin/firestore';
 import { handleAddTransaction, handleRecordDebt } from '../tools/index.js';
 import {

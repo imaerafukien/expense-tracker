@@ -1,7 +1,15 @@
+/**
+ * @purpose Reusable accessible hybrid combobox widget providing typeahead filtering, hierarchical groups, and inline creation.
+ * @whyNot decompose: Cohesive reusable accessible Combobox widget (504 code lines); splitting keyboard navigation, portal positioning, and hierarchical group rendering would create shallow micro-files.
+ */
+
 import React, { useState, useRef, useEffect, useMemo, useCallback, useId } from 'react';
 import { ChevronDown, X, Plus, Check } from 'lucide-react';
 import './Combobox.css';
 
+/**
+ * @purpose Data structure defining an individual option item, header divider, or hierarchical child within a Combobox.
+ */
 export interface ComboboxOption {
     id: string;
     label: string;
@@ -13,6 +21,9 @@ export interface ComboboxOption {
     isHeader?: boolean;         // Non-selectable group separator
 }
 
+/**
+ * @purpose Component properties configuring Combobox values, options list, keyboard behaviors, and on-demand item creation.
+ */
 export interface ComboboxProps {
     value: string;
     onChange: (value: string, selectedOption?: ComboboxOption) => void;
@@ -54,6 +65,8 @@ function formatCustomLabel(text: string): string {
 }
 
 /**
+ * @purpose Render accessible ARIA combobox supporting typeahead search, keyboard traversal, and dynamic option synthesis.
+ *
  * Reusable Hybrid Combobox (Type + Select + Dynamic Item Creation)
  *
  * Designed to provide:

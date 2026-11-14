@@ -1,3 +1,8 @@
+/**
+ * @purpose ESLint configuration for expense-tracker root workspace and mcp-server.
+ *          Enforces TypeScript, React Hooks, and React Refresh linting rules across browser and Node environments.
+ */
+
 import js from '@eslint/js'
 import globals from 'globals'
 import reactHooks from 'eslint-plugin-react-hooks'

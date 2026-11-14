@@ -1,6 +1,25 @@
+/**
+ * @purpose Quick-Add Command Natural Language Parsing and Entity Resolution Engine.
+ *          Extracts amounts, merchants, account hints, and categories from unstructured shorthand input
+ *          and safely maps them to verified leaf accounts and categories.
+ *
+ * @primitive ParsedActionPreview (Domain: EXP)
+ *
+ * @invariant 1. Only resolves hints to leaf transactable accounts; parent groups are never charged.
+ * @invariant 2. Ambiguous substring matches return empty string to prevent misallocations.
+ *
+ * @sideEffects Pure heuristic parsing; zero side effects.
+ *
+ * @whyNot Regex-only execution: Ambiguous matches could charge incorrect accounts. Strict leaf verification
+ *         ensures high-confidence parsing before triggering database mutations.
+ */
+
 import type { Account, Category } from '../firebase/db';
 import { getLeafAccounts } from './accountHierarchy';
 
+/**
+ * @purpose Preview container holding parsed financial transaction intent extracted from natural text.
+ */
 export interface ParsedActionPreview {
     rawPrompt: string;
     merchant: string;
@@ -10,8 +29,10 @@ export interface ParsedActionPreview {
 }
 
 /**
- * Simple client-side heuristic parser for quick "Add" commands
- * Provides an immediate local action confirmation preview before dispatching.
+ * @purpose Simple client-side heuristic parser for quick "Add" commands providing an immediate local action confirmation preview.
+ *
+ * @param text Natural language quick-add string (e.g. "Add ₱1,850 Wildflour on BPI Visa").
+ * @returns ParsedActionPreview or null if text does not match supported syntax.
  */
 export function parseQuickAddCommand(text: string): ParsedActionPreview | null {
     const trimmed = text.trim();
@@ -53,7 +74,7 @@ export function parseQuickAddCommand(text: string): ParsedActionPreview | null {
 }
 
 /**
- * Resolves an account name/hint strictly to a single leaf account.
+ * @purpose Resolves an account name/hint strictly to a single leaf account.
  *
  * Rules:
  * - Empty or 'default' hints return the user's configured default leaf account name if one exists, otherwise empty string ('').
@@ -105,7 +126,7 @@ export function resolveLeafAccountName(
 }
 
 /**
- * Resolves a category name/hint against existing categories.
+ * @purpose Resolves a category name/hint against existing categories.
  *
  * Rules:
  * - Empty or whitespace hints return empty string ('').

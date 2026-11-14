@@ -1,3 +1,7 @@
+/**
+ * @purpose Application top navigation bar providing global search, copilot drawer triggers, and profile controls.
+ */
+
 import { useState, useRef, useEffect } from 'react';
 
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -11,6 +15,11 @@ import AiChatDrawer from './AiChatDrawer';
 
 import './Topbar.css';
 
+/**
+ * @purpose Render application top bar with search shortcut, AI Copilot activator, notifications, and user avatar.
+ * @primitive Topbar React functional component.
+ * @sideEffects Dispatches global search/copilot events and handles user logout.
+ */
 export default function Topbar() {
     const { user, logout } = useAuth();
     const navigate = useNavigate();

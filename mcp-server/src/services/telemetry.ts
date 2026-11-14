@@ -1,3 +1,11 @@
+/**
+ * @purpose Telemetry and observability service for structured Cloud Logging, cost estimation, and Cloud Pub/Sub security alerts.
+ *
+ * @primitive Telemetry & Alerting Service
+ *
+ * @sideEffects Emits JSON logs to stdout; publishes security alert messages to Google Cloud Pub/Sub.
+ */
+
 import { PubSub } from '@google-cloud/pubsub';
 import { GEMINI_DEFAULT_MODEL } from '../config/models.js';
 
@@ -28,6 +36,9 @@ function getPubSub(): PubSub | null {
 // TYPES
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Enumeration of actionable security and quota alert event types.
+ */
 export type AlertType =
     | 'ALERT_USER_QUOTA_EXHAUSTED'
     | 'ALERT_PROJECT_CIRCUIT_BREAKER'
@@ -37,6 +48,9 @@ export type AlertType =
     | 'ALERT_MALICIOUS_PAYLOAD'
     | 'ALERT_TOOL_LOOP_DETECTED';
 
+/**
+ * @purpose Structured schema for security, quota exhaustion, and abuse alerts dispatched to Pub/Sub.
+ */
 export interface SecurityAlertEvent {
     alertType: AlertType;
     timestamp: string;
@@ -46,6 +60,9 @@ export interface SecurityAlertEvent {
     severity: 'WARNING' | 'CRITICAL';
 }
 
+/**
+ * @purpose Structured turn log schema for Cloud Logging ingestion capturing model metrics, tokens, and cost.
+ */
 export interface StructuredTurnLog {
     severity: 'INFO' | 'WARNING' | 'ERROR';
     message: string;
@@ -67,8 +84,7 @@ export interface StructuredTurnLog {
 // -----------------------------------------------------------------------------
 
 /**
- * Calculates estimated cost in USD based on Gemini 3.5 Flash-Lite pricing.
- * Rates: $0.30 / 1M prompt tokens, $2.50 / 1M candidate tokens.
+ * @purpose Calculates estimated cost in USD based on Gemini model pricing and token counts.
  */
 export function estimateGeminiCost(
     promptTokens: number,
@@ -85,9 +101,7 @@ export function estimateGeminiCost(
 // -----------------------------------------------------------------------------
 
 /**
- * Emits a structured JSON log entry to stdout.
- * On Google Cloud Run, stdout JSON payloads are automatically ingested
- * by Google Cloud Logging and parsed into indexed queryable fields for free.
+ * @purpose Emits a structured JSON log entry to stdout for automated Google Cloud Logging ingestion.
  */
 export function logStructured(entry: Record<string, unknown>): void {
     const payload = {
@@ -102,8 +116,7 @@ export function logStructured(entry: Record<string, unknown>): void {
 // -----------------------------------------------------------------------------
 
 /**
- * Publishes an actionable security or quota alert event to Google Cloud Pub/Sub.
- * Non-blocking: logs any publishing error to stdout without failing client requests.
+ * @purpose Publishes an actionable security or quota alert event to Google Cloud Pub/Sub and Cloud Logging.
  */
 export async function publishSecurityAlert(alert: SecurityAlertEvent): Promise<void> {
     // 1. Always emit to Cloud Logging with structured severity

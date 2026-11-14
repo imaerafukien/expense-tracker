@@ -1,3 +1,18 @@
+/**
+ * @purpose In-memory multi-tier anti-abuse and bot defense middleware enforcing concurrency turn locks,
+ *          human typing intervals, sliding-window rate limits, and prompt injection filters.
+ *
+ * @primitive Anti-Abuse Defense Shield
+ *
+ * @invariant 1. A user may have at most one concurrent in-flight query turn.
+ * @invariant 2. Rapid bursts exceeding burst and rate limits must be rejected with HTTP 429.
+ * @invariant 3. Three abuse strikes trigger a temporary 3-minute suspension and security alert.
+ *
+ * @sideEffects Mutates in-memory rate-limiting Maps and Sets; dispatches security alert events to Cloud Pub/Sub.
+ *
+ * @whyNot Distributed cache (Redis/Memorystore): Process memory provides sub-millisecond local lock acquisition with zero network latency overhead, with scheduled eviction protecting against memory growth.
+ */
+
 import { Response, NextFunction } from 'express';
 import { AuthenticatedRequest } from './auth.js';
 import { publishSecurityAlert } from '../services/telemetry.js';
@@ -84,6 +99,9 @@ const PROMPT_INJECTION_REGEX = /(ignore\s+(all\s+)?(previous\s+)?instructions|yo
 // UTILITY FUNCTIONS (Exported for Unit & Eval Testing)
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Resets all in-memory anti-abuse locks, rate limits, and strike records for testing isolation.
+ */
 export function resetAntiAbuseStateForTesting(): void {
     activeTurns.clear();
     lastTurnCompletion.clear();
@@ -92,7 +110,7 @@ export function resetAntiAbuseStateForTesting(): void {
 }
 
 /**
- * Checks whether a user is currently suspended from AI queries.
+ * @purpose Checks whether a user is currently suspended from AI queries due to accumulated abuse strikes.
  */
 export function isUserSuspended(userId: string): { suspended: boolean; remainingSeconds?: number } {
     const record = userStrikes.get(userId);
@@ -109,8 +127,8 @@ export function isUserSuspended(userId: string): { suspended: boolean; remaining
 }
 
 /**
- * Records an out-of-scope or injection strike against a user.
- * 3 strikes within 10 minutes triggers a 15-minute suspension and a Pub/Sub alert.
+ * @purpose Records an out-of-scope or injection strike against a user.
+ *          3 strikes within 10 minutes triggers a 15-minute suspension and a Pub/Sub alert.
  */
 export async function recordAbuseStrike(
     userId: string,
@@ -153,7 +171,7 @@ export async function recordAbuseStrike(
 }
 
 /**
- * Attempts to acquire the in-flight mutex lock for a user's turn.
+ * @purpose Attempts to acquire the in-flight mutex lock for a user's turn.
  */
 export function acquireInFlightTurn(userId: string): boolean {
     if (activeTurns.has(userId)) {
@@ -164,7 +182,7 @@ export function acquireInFlightTurn(userId: string): boolean {
 }
 
 /**
- * Releases the in-flight mutex lock and records completion timestamp.
+ * @purpose Releases the in-flight mutex lock and records completion timestamp.
  */
 export function releaseInFlightTurn(userId: string): void {
     activeTurns.delete(userId);
@@ -172,7 +190,7 @@ export function releaseInFlightTurn(userId: string): void {
 }
 
 /**
- * Validates request payload sizes before sending to Gemini.
+ * @purpose Validates request payload sizes before sending to Gemini.
  */
 export function checkPayloadLimits(body: Record<string, unknown> | null | undefined): { allowed: boolean; error?: string } {
     if (!body || typeof body !== 'object') {
@@ -220,7 +238,7 @@ export function checkPayloadLimits(body: Record<string, unknown> | null | undefi
 }
 
 /**
- * Evaluates sliding window rate limits and typing delays for a user.
+ * @purpose Evaluates sliding window rate limits and typing delays for a user.
  */
 export function checkRateLimits(
     userId: string,
@@ -293,11 +311,7 @@ export function checkRateLimits(
 // -----------------------------------------------------------------------------
 
 /**
- * Express middleware applying the full multi-tier anti-abuse shield:
- * - Payload size and injection regex checks
- * - In-flight turn locking
- * - Sliding window rate limiting
- * - Pub/Sub alert dispatching upon breach
+ * @purpose Express middleware applying multi-tier anti-abuse defenses, turn locking, and automated Pub/Sub alert dispatching.
  */
 export async function antiAbuseMiddleware(
     req: AuthenticatedRequest,

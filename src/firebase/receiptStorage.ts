@@ -1,19 +1,17 @@
 /**
- * Receipt Storage Lifecycle & Quota Management
- * 
- * SWE Architectural Rationale:
- * 1. Financial Ledger Preservation:
- *    Auto-purge NEVER deletes financial records. It only removes the photographic
- *    attachment (`receiptUrl: null`) and marks `receiptPurged: true`.
- * 
- * 2. Idempotent 404-Tolerant Storage Deletion:
- *    Distributed systems hazard: If a file in Cloud Storage was already deleted,
- *    `deleteObject` throws `storage/object-not-found`. This routine treats 404 as
- *    an idempotent success so stale references never block the purge loop.
- * 
- * 3. Atomic Batching:
- *    Firestore updates are committed in batch, ensuring ledger pointers are updated
- *    consistently.
+ * @purpose Receipt Storage Lifecycle and Quota Management Engine.
+ *          Enforces tier storage limits, conducts 404-tolerant idempotent photographic blob purges,
+ *          and uploads optimized receipt images while strictly preserving financial ledger entries.
+ *
+ * @primitive ReceiptStorageQuota (Domain: EXP)
+ *
+ * @invariant 1. Auto-purge never deletes financial transaction records; only clears receiptUrl and marks receiptPurged: true.
+ * @invariant 2. Storage blob deletion is idempotent; 404 storage/object-not-found errors are treated as success.
+ *
+ * @sideEffects Mutates Cloud Storage blobs and updates Firestore transaction documents in atomic batches.
+ *
+ * @whyNot Hard delete transactions: Ledger consistency requires financial data to remain immutable even when
+ *         ephemeral receipt photos are pruned to respect storage quotas.
  */
 
 import { db, storage } from './config';
@@ -31,6 +29,9 @@ import {
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { getUserEntitlements } from '../utils/entitlements';
 
+/**
+ * @purpose Storage quota status representing allowed state, current count, and purge requirement.
+ */
 export interface QuotaStatus {
     allowed: boolean;
     currentCount: number;
@@ -38,13 +39,20 @@ export interface QuotaStatus {
     requiresPurge: boolean;
 }
 
+/**
+ * @purpose Result metrics of a receipt storage purge operation.
+ */
 export interface PurgeResult {
     purgedCount: number;
     transactionIds: string[];
 }
 
 /**
- * Checks whether a user can store additional receipt photos under their entitlement tier.
+ * @purpose Checks whether a user can store additional receipt photos under their entitlement tier.
+ *
+ * @param userId User UID.
+ * @param tier Subscription tier (default: 'free').
+ * @returns QuotaStatus indicating current usage and capacity.
  */
 export async function checkReceiptStorageQuota(
     userId: string,
@@ -70,9 +78,17 @@ export async function checkReceiptStorageQuota(
 }
 
 /**
- * Purges the oldest N receipt photos to reclaim storage quota.
- * Removes the Cloud Storage blob and sets `receiptUrl: null` on the transaction document.
- * The core transaction details (amount, items, merchant, split) remain 100% intact.
+ * @purpose Purges the oldest N receipt photos to reclaim storage quota while preserving financial ledger rows.
+ *
+ * @primitive PurgeResult (Domain: EXP)
+ *
+ * @invariant Preserves all transaction accounting data (amount, items, split) while nullifying receiptUrl.
+ *
+ * @sideEffects Deletes files from Cloud Storage and updates Firestore transaction documents.
+ *
+ * @param userId Target user UID.
+ * @param countToPurge Number of oldest receipt photos to remove (default: 5).
+ * @returns PurgeResult detailing purged count and affected transaction IDs.
  */
 export async function purgeOldestReceiptPhotos(
     userId: string,
@@ -142,8 +158,12 @@ export async function purgeOldestReceiptPhotos(
 }
 
 /**
- * Uploads an optimized receipt photo to Firebase Storage.
- * Generates an isolated path scoped to the user: `receipts/{userId}/{transactionId}_receipt.{ext}`.
+ * @purpose Uploads an optimized receipt photo to Firebase Storage under user-isolated path.
+ *
+ * @param userId User UID.
+ * @param transactionId Transaction entity ID.
+ * @param file File or Blob to upload.
+ * @returns Download URL and storage reference path.
  */
 export async function uploadReceiptPhoto(
     userId: string,

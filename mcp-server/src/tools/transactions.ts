@@ -1,3 +1,15 @@
+/**
+ * @purpose Financial transactions lifecycle management tool providing retrieval, atomic updates, balance restorations upon deletion, and debt payment settlement.
+ *
+ * @primitive Transaction Lifecycle Tool
+ *
+ * @invariant 1. Transaction deletions atomically revert linked account balances.
+ * @invariant 2. Transaction updates and debt repayments execute inside Firestore transactions.
+ * @invariant 3. Positive monetary amounts are strictly enforced.
+ *
+ * @sideEffects Reads, creates, updates, and deletes documents in transactions, accounts, contacts, and debt_records.
+ */
+
 import { z } from 'zod';
 import { adminDb } from '../firebase.js';
 import { Timestamp } from 'firebase-admin/firestore';
@@ -8,6 +20,9 @@ import { enrichAccountsWithHierarchy, resolveAccountFromList, type AccountDoc } 
 // 1. ZOD VALIDATION SCHEMAS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Zod schema for get_transactions tool querying and filtering.
+ */
 export const GetTransactionsSchema = z.object({
     searchQuery: z.string().optional().describe("Optional search query to filter by merchant, category, notes, or account name."),
     type: z.enum(['income', 'expense', 'transfer', 'all']).optional().default('all').describe("Filter by transaction classification ('income', 'expense', 'transfer', or 'all')."),
@@ -18,9 +33,19 @@ export const GetTransactionsSchema = z.object({
     limit: z.number().optional().default(20).describe("Maximum number of transactions to return (default 20, max 100).")
 });
 
+/**
+ * @purpose Input type for get_transactions schema.
+ */
 export type GetTransactionsInput = z.input<typeof GetTransactionsSchema>;
+
+/**
+ * @purpose Output type for get_transactions schema.
+ */
 export type GetTransactionsOutput = z.output<typeof GetTransactionsSchema>;
 
+/**
+ * @purpose Formatted representation of a transaction record returned by get_transactions.
+ */
 export interface TransactionFormatted {
     id: string;
     date: string;
@@ -33,6 +58,9 @@ export interface TransactionFormatted {
     note?: string;
 }
 
+/**
+ * @purpose Zod schema for update_transaction tool parameters.
+ */
 export const UpdateTransactionSchema = z.object({
     transactionId: z.string().min(1).describe("The unique ID of the transaction to update."),
     amount: z.number().refine(val => val > 0, { message: "Updated transaction amount must be strictly greater than 0." }).optional().describe("Updated transaction amount in PHP (must be strictly greater than 0)."),
@@ -47,15 +75,27 @@ export const UpdateTransactionSchema = z.object({
     confirmed: z.boolean().optional().describe("Set to true if user has confirmed a high-value update.")
 });
 
+/**
+ * @purpose Inferred input type for update_transaction schema.
+ */
 export type UpdateTransactionInput = z.infer<typeof UpdateTransactionSchema>;
 
+/**
+ * @purpose Zod schema for delete_transaction tool parameters.
+ */
 export const DeleteTransactionSchema = z.object({
     transactionId: z.string().min(1).describe("The unique ID of the transaction to delete."),
     confirmed: z.boolean().optional().describe("Set to true if user has explicitly confirmed deletion.")
 });
 
+/**
+ * @purpose Inferred input type for delete_transaction schema.
+ */
 export type DeleteTransactionInput = z.infer<typeof DeleteTransactionSchema>;
 
+/**
+ * @purpose Zod schema for record_debt_payment tool parameters.
+ */
 export const RecordDebtPaymentSchema = z.object({
     debtId: z.string().min(1).describe("The unique ID of the debt record being paid."),
     amount: z.number().refine(val => val > 0, { message: "Payment amount in PHP must be strictly greater than 0." }).describe("Payment amount in PHP"),
@@ -65,6 +105,9 @@ export const RecordDebtPaymentSchema = z.object({
     confirmed: z.boolean().optional().describe("Set to true if user has confirmed a high-value payment.")
 });
 
+/**
+ * @purpose Inferred input type for record_debt_payment schema.
+ */
 export type RecordDebtPaymentInput = z.infer<typeof RecordDebtPaymentSchema>;
 
 // -----------------------------------------------------------------------------
@@ -72,7 +115,7 @@ export type RecordDebtPaymentInput = z.infer<typeof RecordDebtPaymentSchema>;
 // -----------------------------------------------------------------------------
 
 /**
- * Calculates the balance delta for an account based on GAAP rules.
+ * @purpose Calculates the balance delta for an account based on GAAP rules.
  *
  * Asset accounts (bank, cash, wallet):
  * - Income/inflow increases balance (+amount)
@@ -117,11 +160,17 @@ export function calculateAccountBalanceDelta(
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let firestoreDb: any = adminDb;
 
+/**
+ * @purpose Injects a custom Firestore mock database for transaction operations in unit tests.
+ */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function setFirestoreDbForTesting(customDb: any): void {
     firestoreDb = customDb;
 }
 
+/**
+ * @purpose Resets the transaction Firestore database reference to production adminDb.
+ */
 export function resetFirestoreDbForTesting(): void {
     firestoreDb = adminDb;
 }
@@ -142,6 +191,9 @@ interface TransactionExecutor {
 // 4. TOOL HANDLERS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Retrieves user transactions with flexible filtering by merchant, category, account, dates, and search query.
+ */
 export async function handleGetTransactions(
     userId: string,
     rawArgs?: GetTransactionsInput
@@ -247,6 +299,9 @@ export async function handleGetTransactions(
     };
 }
 
+/**
+ * @purpose Updates an existing transaction and atomically reconciles account balance adjustments within a Firestore transaction.
+ */
 export async function handleUpdateTransaction(userId: string, args: UpdateTransactionInput) {
     if (args.amount !== undefined && (!Number.isFinite(args.amount) || args.amount <= 0)) {
         throw new Error('Transaction amount must be a positive number greater than 0.');
@@ -411,6 +466,9 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
     });
 }
 
+/**
+ * @purpose Deletes a transaction and atomically restores the associated account balances within a Firestore transaction.
+ */
 export async function handleDeleteTransaction(userId: string, args: DeleteTransactionInput) {
     return await firestoreDb.runTransaction(async (txn: TransactionExecutor) => {
         // --- 1. ALL READS FIRST (Firestore requirement: no reads after any write) ---
@@ -472,6 +530,9 @@ export async function handleDeleteTransaction(userId: string, args: DeleteTransa
     });
 }
 
+/**
+ * @purpose Records a payment against an active debt, adjusting remaining debt amount and user account balances atomically.
+ */
 export async function handleRecordDebtPayment(userId: string, args: RecordDebtPaymentInput) {
     const paymentAmount = roundCentavos(args.amount);
     if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {

@@ -1,3 +1,7 @@
+/**
+ * @purpose Batch transaction entry and editing dialog supporting multi-row input, category splitting, transfers, and debt linkage.
+ */
+
 import React, { useState, useEffect, useMemo, useCallback, useRef, useId } from 'react';
 import { X, Plus, Trash2, ChevronDown } from 'lucide-react';
 
@@ -28,6 +32,9 @@ interface AddTransactionModalProps {
     transactionToEdit?: Transaction | null;
 }
 
+/**
+ * @purpose State representation for an individual split item within a multi-category split transaction.
+ */
 export interface SplitRowState {
     id: string;
     category: string;
@@ -38,6 +45,9 @@ export interface SplitRowState {
     contactName?: string;
 }
 
+/**
+ * @purpose Form state model for an individual transaction row in the batch creation grid.
+ */
 export interface TransactionRow {
     rowId: string;
     type: 'expense' | 'income' | 'transfer' | 'debt';
@@ -103,6 +113,11 @@ function isRowUntouched(row: TransactionRow): boolean {
     );
 }
 
+/**
+ * @purpose Render batch transaction entry modal with real-time validation, category splitting, and debt generation.
+ * @primitive AddTransactionModal React component.
+ * @sideEffects Commits batch transaction mutations to Firestore and updates financial context.
+ */
 export default function AddTransactionModal({ isOpen, onClose, transactionToEdit }: AddTransactionModalProps) {
     const { user } = useAuth();
     const {

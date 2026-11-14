@@ -1,3 +1,13 @@
+/**
+ * @purpose Financial analytics tools and Zod schemas for spending summaries, period comparisons, GAAP balance sheets, and debt summaries.
+ *
+ * @primitive Analytics MCP Tools
+ *
+ * @invariant Uses deterministic aggregation functions from engine.ts; bounds queries with 500-doc safety caps.
+ *
+ * @sideEffects Reads transactions, accounts, categories, and contacts from Firestore.
+ */
+
 import { z } from 'zod';
 import {
     resolveTimeframe,
@@ -17,6 +27,9 @@ import {
 // 1. ZOD VALIDATION SCHEMAS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Zod validation schema for get_spending_summary tool inputs.
+ */
 export const GetSpendingSummarySchema = z.object({
     timeframe: z.enum([
         'today',
@@ -43,6 +56,9 @@ export const GetSpendingSummarySchema = z.object({
         .describe("Number of top categories to return in the breakdown.")
 });
 
+/**
+ * @purpose Zod validation schema for compare_spending_periods tool inputs.
+ */
 export const CompareSpendingPeriodsSchema = z.object({
     periodA: z.enum([
         'today',
@@ -79,8 +95,14 @@ export const CompareSpendingPeriodsSchema = z.object({
     }).optional().describe("Date range for periodB if periodB is 'custom'.")
 });
 
+/**
+ * @purpose Zod validation schema for get_balance_sheet_summary tool inputs.
+ */
 export const GetBalanceSheetSummarySchema = z.object({});
 
+/**
+ * @purpose Zod validation schema for get_debt_summary tool inputs.
+ */
 export const GetDebtSummarySchema = z.object({
     type: z.enum(['receivable', 'payable', 'all']).optional().default('receivable')
         .describe("'receivable' = people who owe you; 'payable' = people you owe; 'all' = both."),
@@ -95,7 +117,7 @@ export const GetDebtSummarySchema = z.object({
 // -----------------------------------------------------------------------------
 
 /**
- * Deterministically aggregates spending, income, and category breakdowns for a user.
+ * @purpose Deterministically aggregates spending, income, and category breakdowns for a user.
  */
 export async function handleGetSpendingSummary(
     userId: string,
@@ -129,7 +151,7 @@ export async function handleGetSpendingSummary(
 }
 
 /**
- * Compares spending across two distinct periods with percentage changes and trend analysis.
+ * @purpose Compares spending across two distinct periods with percentage changes and trend analysis.
  */
 export async function handleCompareSpendingPeriods(
     userId: string,
@@ -173,7 +195,7 @@ export async function handleCompareSpendingPeriods(
 }
 
 /**
- * Computes an institutional GAAP Balance Sheet summary (Assets = Liabilities + Equity).
+ * @purpose Computes an institutional GAAP Balance Sheet summary (Assets = Liabilities + Equity).
  */
 export async function handleGetBalanceSheetSummary(
     userId: string,
@@ -183,7 +205,7 @@ export async function handleGetBalanceSheetSummary(
 }
 
 /**
- * Computes accounts receivable (who owes you) and accounts payable (who you owe).
+ * @purpose Computes accounts receivable (who owes you) and accounts payable (who you owe).
  */
 export async function handleGetDebtSummary(
     userId: string,

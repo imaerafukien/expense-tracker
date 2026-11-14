@@ -1,11 +1,27 @@
+/**
+ * @purpose ADK workflow post-turn policy audit node enforcing human-in-the-loop (HITL) confirmation for high-value actions.
+ *
+ * @primitive Agent Policy Audit Node
+ *
+ * @invariant Unconfirmed transactions exceeding configured HITL caps must append confirmation warnings and flag audit status.
+ *
+ * @sideEffects Inspects and updates session state with audit status and pending confirmation flags.
+ */
+
 import { FunctionNode, type NodeContext } from '@google/adk';
 import type { PolicyConfig } from '../../config/registry.js';
 
+/**
+ * @purpose Input payload for policy audit containing agent turn replies or tool outputs.
+ */
 export interface AuditInput {
     reply: string;
     [key: string]: unknown;
 }
 
+/**
+ * @purpose Output payload of policy audit including flagged audit status and confirmation requirements.
+ */
 export interface AuditOutput {
     reply: string;
     auditStatus: 'PASSED' | 'FLAGGED';
@@ -13,6 +29,9 @@ export interface AuditOutput {
     confirmationDetails?: Record<string, unknown>;
 }
 
+/**
+ * @purpose Factory function creating an ADK FunctionNode that checks session state against financial policies.
+ */
 export function createPolicyAuditNode(policy: PolicyConfig): FunctionNode<AuditInput, string> {
     return new FunctionNode<AuditInput, string>(
         'policy_audit',

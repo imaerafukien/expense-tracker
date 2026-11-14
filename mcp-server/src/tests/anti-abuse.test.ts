@@ -1,3 +1,11 @@
+/**
+ * @purpose Unit test suite for anti-abuse middleware verifying concurrency locks, rate limits, payload guards, and strike suspensions.
+ *
+ * @primitive Anti-Abuse Test Suite
+ *
+ * @sideEffects Resets in-memory rate limiting and suspension states during test execution.
+ */
+
 import {
     acquireInFlightTurn,
     releaseInFlightTurn,

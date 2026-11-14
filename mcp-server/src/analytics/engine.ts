@@ -1,3 +1,17 @@
+/**
+ * @purpose Deterministic financial analytics aggregation engine computing spending summaries, period comparisons, GAAP balance sheets, and debt summaries.
+ *
+ * @primitive Financial Analytics Aggregation Engine
+ *
+ * @invariant 1. Sum of category amounts must strictly equal transaction amount (residual apportioned to parent).
+ * @invariant 2. Debt repayments are excluded from operating P&L (GAAP financing flows).
+ * @invariant 3. Parent account groups are excluded from balance sheets to prevent double counting.
+ *
+ * @sideEffects Reads transactions, accounts, contacts, and investments from Firestore; zero mutations.
+ *
+ * @whyNot decompose: Cohesive Ousterhout Deep Module for financial analytics aggregation (spending summaries, period comparisons, balance sheet, and debt summaries) sharing centavo rounding and category hierarchy helpers.
+ */
+
 import { adminDb } from '../firebase.js';
 import { Timestamp } from 'firebase-admin/firestore';
 import type { ResolvedTimeframe } from './timeframes.js';
@@ -6,6 +20,9 @@ import type { ResolvedTimeframe } from './timeframes.js';
 // 1. DATA TYPES & INTERFACES
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Raw Firestore document representation of a financial transaction.
+ */
 export interface RawTransactionDoc {
     id: string;
     userId: string;
@@ -29,6 +46,9 @@ export interface RawTransactionDoc {
     }>;
 }
 
+/**
+ * @purpose Raw Firestore document representation of a financial account.
+ */
 export interface RawAccountDoc {
     id: string;
     name?: string;
@@ -38,6 +58,9 @@ export interface RawAccountDoc {
     creditLimit?: number;
 }
 
+/**
+ * @purpose Raw Firestore document representation of a contact entity for debt tracking.
+ */
 export interface RawContactDoc {
     id: string;
     name?: string;
@@ -47,6 +70,9 @@ export interface RawContactDoc {
     phone?: string;
 }
 
+/**
+ * @purpose Raw Firestore document representation of an investment asset.
+ */
 export interface RawInvestmentDoc {
     id: string;
     name?: string;
@@ -54,6 +80,9 @@ export interface RawInvestmentDoc {
     costBasis?: number;
 }
 
+/**
+ * @purpose Raw Firestore document representation of a spending or income category.
+ */
 export interface RawCategoryDoc {
     id: string;
     name: string;
@@ -61,12 +90,18 @@ export interface RawCategoryDoc {
     parentCategoryId?: string | null;
 }
 
+/**
+ * @purpose Represents a category-specific portion of a transaction amount.
+ */
 export interface CategoryAmount {
     category: string;
     categoryId?: string;
     amount: number;
 }
 
+/**
+ * @purpose Aggregated category spending summary with centavo amount and percentage share.
+ */
 export interface SpendingCategoryBreakdown {
     category: string;
     categoryId?: string;
@@ -74,6 +109,9 @@ export interface SpendingCategoryBreakdown {
     percentage: number;
 }
 
+/**
+ * @purpose Comprehensive spending and savings summary for a specific timeframe.
+ */
 export interface SpendingSummary {
     timeframe: string;
     label: string;
@@ -91,6 +129,9 @@ export interface SpendingSummary {
     isCapped: boolean;
 }
 
+/**
+ * @purpose Comparative financial metric analysis between two discrete time periods.
+ */
 export interface PeriodComparison {
     metric: string;
     periodA: {
@@ -113,6 +154,9 @@ export interface PeriodComparison {
     pacingNote: string;
 }
 
+/**
+ * @purpose Institutional GAAP balance sheet summary aggregating assets, liabilities, and net worth.
+ */
 export interface BalanceSheetSummary {
     asOf: string;
     currency: string;
@@ -139,6 +183,9 @@ export interface BalanceSheetSummary {
     isBalanced: boolean;
 }
 
+/**
+ * @purpose Itemized debt summary record for a specific debtor or creditor contact.
+ */
 export interface DebtSummaryItem {
     contactId: string;
     contactName: string;
@@ -146,6 +193,9 @@ export interface DebtSummaryItem {
     notes?: string;
 }
 
+/**
+ * @purpose High-level summary of outstanding receivables, payables, and net debt position.
+ */
 export interface DebtSummary {
     type: 'receivable' | 'payable' | 'all';
     totalOutstanding?: number;
@@ -162,23 +212,16 @@ export interface DebtSummary {
 // -----------------------------------------------------------------------------
 
 /**
- * Rounds a floating-point number to exact 2 decimal places (centavos),
- * avoiding common JavaScript floating-point representation anomalies.
+ * @purpose Rounds a floating-point number to exact 2 decimal places (centavos),
+ *          avoiding common JavaScript floating-point representation anomalies.
  */
 export function roundToCentavos(val: number): number {
     return Math.round((val + Number.EPSILON) * 100) / 100;
 }
 
 /**
- * Breaks down a transaction into its category-level amounts with itemized proration.
- * Mirrors `getCategoryAmounts` from `src/utils/categoryAggregation.ts`.
- *
- * 1. If `itemizedBreakdown` exists with items, each item contributes its
- *    prorated total (or price) to its respective category.
- * 2. If there are residual differences between item sums and `tx.amount`
- *    (e.g., small rounding cents or unallocated charges), the difference is
- *    apportioned to the top-level category so sum(amounts) strictly equals tx.amount.
- * 3. For non-receipt/standard transactions, it returns a single item with `tx.category`.
+ * @purpose Breaks down a transaction into its category-level amounts with itemized proration.
+ *          Apportions residual discrepancies to parent category so sum(amounts) strictly equals tx.amount.
  */
 export function getCategoryAmounts(tx: RawTransactionDoc): CategoryAmount[] {
     if (!tx.itemizedBreakdown || tx.itemizedBreakdown.length === 0) {
@@ -244,8 +287,8 @@ export function getCategoryAmounts(tx: RawTransactionDoc): CategoryAmount[] {
 // -----------------------------------------------------------------------------
 
 /**
- * Queries Firestore transactions collection for a user within a bounded timestamp range.
- * Applies a strict 500-document safety limit to prevent memory spikes and unbounded queries.
+ * @purpose Queries Firestore transactions collection for a user within a bounded timestamp range.
+ *          Applies a strict 500-document safety limit to prevent memory spikes and unbounded queries.
  */
 export async function queryTransactionsInRange(
     userId: string,
@@ -271,7 +314,7 @@ export async function queryTransactionsInRange(
 }
 
 /**
- * Fetches all categories for a user to allow hierarchical category tree resolution.
+ * @purpose Fetches all categories for a user from Firestore to allow hierarchical category tree resolution.
  */
 export async function queryUserCategories(userId: string): Promise<RawCategoryDoc[]> {
     const categoriesRef = adminDb.collection('users').doc(userId).collection('categories');
@@ -288,6 +331,9 @@ export async function queryUserCategories(userId: string): Promise<RawCategoryDo
 // 4. SPENDING & REVENUE AGGREGATION ENGINE
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Resolved set of category IDs and normalized names representing a target category and its descendants.
+ */
 export interface ResolvedCategoryFilter {
     categoryIds: Set<string>;
     categoryNames: Set<string>;
@@ -295,9 +341,7 @@ export interface ResolvedCategoryFilter {
 }
 
 /**
- * Resolves a category search filter against the user's category hierarchy.
- * If a parent category matches (e.g. "Food & Dining"), all its descendant subcategories
- * (e.g. "Groceries & Supermarket", "Coffee & Cafes") are included in the filter.
+ * @purpose Resolves a category search filter against the user's category hierarchy, including all descendant subcategories.
  */
 export function resolveCategoryFilter(
     categories: RawCategoryDoc[] = [],
@@ -356,6 +400,9 @@ export function resolveCategoryFilter(
     };
 }
 
+/**
+ * @purpose Checks whether a transaction category name or ID matches a resolved hierarchical category filter.
+ */
 export function matchesCategoryFilter(
     catName: string | undefined,
     catId: string | undefined,
@@ -373,6 +420,9 @@ export function matchesCategoryFilter(
     return false;
 }
 
+/**
+ * @purpose Configuration options for aggregating spending across timeframes, categories, and accounts.
+ */
 export interface AggregateSpendingOptions {
     timeframe: ResolvedTimeframe;
     categoryId?: string;
@@ -384,12 +434,8 @@ export interface AggregateSpendingOptions {
 }
 
 /**
- * Deterministically aggregates financial transactions in a given time window:
- * - Prorates receipt items across categories using `getCategoryAmounts`
- * - Excludes `category === 'Debt Repayment'` from operating P&L (GAAP financing flows)
- * - Excludes account transfers
- * - Filters by optional category or account
- * - Calculates top categories, top merchant, transaction counts, and net savings
+ * @purpose Deterministically aggregates financial transactions in a given time window into an institutional spending summary.
+ *          Prorates receipt items across categories, excludes debt repayments and transfers, and determines top categories.
  */
 export function aggregateSpendingSummary(
     transactions: RawTransactionDoc[],
@@ -543,7 +589,7 @@ export function aggregateSpendingSummary(
 // -----------------------------------------------------------------------------
 
 /**
- * Compares spending between two resolved periods.
+ * @purpose Compares spending and savings metrics between two resolved periods to determine trends and pacing notes.
  */
 export function comparePeriods(
     summaryA: SpendingSummary,
@@ -609,8 +655,8 @@ export function comparePeriods(
 // -----------------------------------------------------------------------------
 
 /**
- * Queries accounts, contacts, and investments to compute a real-time GAAP balance sheet.
- * Filters out parent account groups to prevent double-counting.
+ * @purpose Queries accounts, contacts, and investments from Firestore to compute a real-time institutional GAAP balance sheet.
+ *          Filters out parent account groups to prevent double-counting.
  */
 export async function calculateBalanceSheet(userId: string): Promise<BalanceSheetSummary> {
     const accountsRef = adminDb.collection('users').doc(userId).collection('accounts');
@@ -719,6 +765,9 @@ export async function calculateBalanceSheet(userId: string): Promise<BalanceShee
 // 7. DEBT (AR/AP) SUMMARY ENGINE
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Filtering and pagination options for aggregating accounts receivable and accounts payable.
+ */
 export interface AggregateDebtOptions {
     type?: 'receivable' | 'payable' | 'all';
     contactName?: string;
@@ -726,7 +775,7 @@ export interface AggregateDebtOptions {
 }
 
 /**
- * Queries contacts to provide a deterministic summary of accounts receivable and payable.
+ * @purpose Queries contacts from Firestore to provide a deterministic summary of accounts receivable and payable.
  */
 export async function calculateDebtSummary(
     userId: string,

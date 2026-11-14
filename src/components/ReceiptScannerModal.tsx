@@ -1,3 +1,7 @@
+/**
+ * @purpose Receipt capture, OCR optical parsing, itemized breakdown verification, and bill splitting modal.
+ */
+
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 
 import {
@@ -72,6 +76,11 @@ function parseReceiptDate(rawDate?: string | null): { dateStr: string; isEstimat
     return { dateStr: formatLocalDateToInput(), isEstimated: true };
 }
 
+/**
+ * @purpose Render receipt scanning modal with image optimization, Gemini OCR extraction, item assignment, and bill splitting.
+ * @primitive ReceiptScannerModal React component.
+ * @sideEffects Uploads image to Firebase Storage, queries Gemini extraction endpoints, and commits transactions.
+ */
 export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdded, initialFile }: ReceiptScannerModalProps) {
     const { user } = useAuth();
 

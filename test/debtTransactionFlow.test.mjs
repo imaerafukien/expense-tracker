@@ -1,3 +1,9 @@
+/**
+ * @purpose End-to-end integration and invariant tests for debt transaction flows,
+ *          verifying balance delta calculations, category aggregation exclusion of receivables,
+ *          settlement reversals, and contact deletion safety guards.
+ */
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {

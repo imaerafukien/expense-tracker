@@ -1,3 +1,11 @@
+/**
+ * @purpose Manual verification test for Gemini multimodal receipt OCR extraction and bill-splitting proration against image fixtures.
+ *
+ * @primitive Receipt OCR Test
+ *
+ * @sideEffects Reads image fixture from disk and invokes Gemini multimodal API.
+ */
+
 import fs from 'fs';
 import { parseReceiptWithGemini } from './services/gemini.js';
 

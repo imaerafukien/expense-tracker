@@ -1,9 +1,24 @@
+/**
+ * @purpose Backend API Client and Gateway Service.
+ *          Provides type-safe HTTP communication with Cloud Run and Gemini AI services,
+ *          supporting automated Bearer ID token injection, exponential timeouts, and ApiError wrapping.
+ *
+ * @primitive ApiGateway (Domain: EXP)
+ *
+ * @invariant Production builds strictly forbid localhost endpoint routing.
+ *
+ * @sideEffects Issues HTTP fetch network requests to backend services.
+ */
+
 import type { User } from 'firebase/auth';
 import type { ReceiptBreakdown } from '../types/receipt';
 
 // Relative reverse-proxy URL by default:
 // In development: Vite proxies /api/* -> http://localhost:8080/api/*
 // In production/staging: Firebase Hosting rewrites /api/** -> Cloud Run
+/**
+ * @purpose Base URL for backend reverse proxy or Cloud Run service.
+ */
 export const API_BASE_URL = import.meta.env.VITE_MCP_SERVER_URL || '';
 
 // Fail-fast assertion: Prevent production builds from ever accidentally targeting localhost
@@ -16,8 +31,20 @@ if (import.meta.env.PROD && API_BASE_URL.includes('localhost')) {
 // -----------------------------------------------------------------------------
 // 1. TIMEOUT DEFAULTS
 // -----------------------------------------------------------------------------
+
+/**
+ * @purpose Default request timeout duration in milliseconds (30 seconds).
+ */
 export const DEFAULT_TIMEOUT_MS = 30_000;      // 30 seconds for standard requests
+
+/**
+ * @purpose Extended timeout duration in milliseconds for multimodal OCR receipt analysis (120 seconds).
+ */
 export const RECEIPT_TIMEOUT_MS = 120_000;     // 120 seconds (2 mins) for Gemini OCR on dense receipts & cold starts
+
+/**
+ * @purpose Timeout duration in milliseconds for AI copilot multi-turn chat generation (45 seconds).
+ */
 export const CHAT_TIMEOUT_MS = 45_000;         // 45 seconds for agentic LLM reasoning
 
 // -----------------------------------------------------------------------------
@@ -25,8 +52,7 @@ export const CHAT_TIMEOUT_MS = 45_000;         // 45 seconds for agentic LLM rea
 // -----------------------------------------------------------------------------
 
 /**
- * Standardized API Error class preserving HTTP status codes, error codes,
- * and discriminating between network outages, timeouts, and server errors.
+ * @purpose Standardized API Error class preserving HTTP status codes, error codes, and failure classification.
  */
 export class ApiError extends Error {
     readonly status?: number;
@@ -72,6 +98,9 @@ export class ApiError extends Error {
 // 3. TYPES & DATA TRANSFER OBJECTS (DTOs)
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Request configuration options for HTTP client dispatch including auth user and timeout overrides.
+ */
 export interface RequestOptions {
     /** Authenticated Firebase user (used to obtain Bearer ID token) */
     user?: User | null;
@@ -89,38 +118,59 @@ export interface RequestOptions {
     _isRetry?: boolean;
 }
 
+/**
+ * @purpose Request payload for receipt image analysis including base64 image and user categories.
+ */
 export interface ParseReceiptPayload {
     imageBase64: string;
     mimeType?: string;
     userCategories?: string[];
 }
 
+/**
+ * @purpose Backend response containing parsed receipt breakdown structure.
+ */
 export interface ParseReceiptResponse {
     success: boolean;
     breakdown: ReceiptBreakdown;
 }
 
+/**
+ * @purpose Request payload for voice audio transcription including base64 audio data and phonetic hints.
+ */
 export interface TranscribeVoicePayload {
     audioBase64: string;
     mimeType?: string;
     hints?: string[];
 }
 
+/**
+ * @purpose Backend response containing verbatim speech transcription text.
+ */
 export interface TranscribeVoiceResponse {
     success: boolean;
     text: string;
 }
 
+/**
+ * @purpose Individual chat history message exchange between user and conversational AI model.
+ */
 export interface ChatMessage {
     role: 'user' | 'model';
     text: string;
 }
 
+/**
+ * @purpose Request payload for AI chat query including conversation history.
+ */
 export interface ChatPayload {
     history: ChatMessage[];
     message: string;
 }
 
+/**
+ * @purpose Server-staged high-value financial action requiring user confirmation.
+ */
 export interface StagedActionDto {
     id: string;
     actionType: string;
@@ -130,6 +180,9 @@ export interface StagedActionDto {
     status: 'pending' | 'confirmed' | 'cancelled' | 'expired';
 }
 
+/**
+ * @purpose Response from AI copilot containing assistant reply, tool executions, and staged actions.
+ */
 export interface ChatResponse {
     success: boolean;
     reply: string;
@@ -139,6 +192,9 @@ export interface ChatResponse {
     resolvedActionIds?: string[];
 }
 
+/**
+ * @purpose Weekly token and quota consumption metrics for the current user.
+ */
 export interface UsageSummary {
     weekKey?: string;
     totalTokensThisWeek: number;
@@ -147,6 +203,9 @@ export interface UsageSummary {
     lastUpdated?: string;
 }
 
+/**
+ * @purpose API response wrapper for weekly usage statistics.
+ */
 export interface UsageResponse {
     success: boolean;
     summary: UsageSummary;
@@ -199,8 +258,11 @@ async function buildHeaders(options: RequestOptions, forceRefresh: boolean = fal
 // -----------------------------------------------------------------------------
 
 /**
- * Generic, type-safe HTTP client function with timeout, abort signal forwarding,
- * and rich ApiError extraction.
+ * @purpose Generic, type-safe HTTP client function with timeout, abort signal forwarding, and rich ApiError extraction.
+ *
+ * @param endpoint Target API path.
+ * @param options Request options including method, body, user auth, and timeout.
+ * @returns Parsed JSON response of type TResponse.
  */
 export async function request<TResponse>(
     endpoint: string,
@@ -313,6 +375,9 @@ export async function request<TResponse>(
 // 6. DOMAIN API CLIENT
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Domain API client object exposing methods for receipt parsing, voice transcription, AI chat, and staged actions.
+ */
 export const api = {
     /**
      * Low-level generic HTTP request wrapper for custom endpoints.

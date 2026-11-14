@@ -1,15 +1,27 @@
 /**
- * Curated Dark Mode Color Palette for Categories
+ * @purpose Curated Dark Mode Color Palette and Hex Validation Utilities for Categories.
+ *          Calibrated specifically for dark mode luminance (WCAG AA compliant contrast)
+ *          to prevent jarring neon colors while ensuring distinct, easily recognizable
+ *          category color dots and badges across the application.
  *
- * Calibrated specifically for dark mode luminance (WCAG AA compliant contrast)
- * to prevent jarring neon colors while ensuring distinct, easily recognizable
- * category color dots and badges across the application.
+ * @primitive CategoryColorSwatch (Domain: EXP)
+ *
+ * @invariant Swatches must maintain readable contrast ratios against dark backgrounds (#0D1117 / #161B22).
+ *
+ * @sideEffects Pure constants and validation functions; zero mutations.
+ */
+
+/**
+ * @purpose Represents an accessible named color swatch with label and hexadecimal color code.
  */
 export interface CategoryColorSwatch {
     label: string;
     value: string;
 }
 
+/**
+ * @purpose Preset palette of WCAG AA contrast swatches tailored for financial categories.
+ */
 export const PRIMER_CATEGORY_SWATCHES: CategoryColorSwatch[] = [
     // Blues & Cyans
     { label: 'Blue (Tech / Software)', value: '#58A6FF' },
@@ -58,12 +70,17 @@ export const PRIMER_CATEGORY_SWATCHES: CategoryColorSwatch[] = [
     { label: 'Gray (General / Miscellaneous)', value: '#8B949E' }
 ];
 
+/**
+ * @purpose Default category accent color code when none is explicitly assigned.
+ */
 export const DEFAULT_CATEGORY_COLOR = '#58A6FF';
 
 /**
- * Validates whether a given string is a valid 6-character or 3-character hex color code.
+ * @purpose Validates whether a given string is a valid 6-character or 3-character hex color code.
+ *
+ * @param color Color hex string to test.
+ * @returns True if string matches valid hex color pattern.
  */
 export function isValidHexColor(color: string): boolean {
     return /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/.test(color);
 }
-

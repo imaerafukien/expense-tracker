@@ -1,3 +1,13 @@
+/**
+ * @purpose Contacts management tool providing contact creation, directory retrieval, search filtering, and balance aggregation.
+ *
+ * @primitive Contacts Management Tool
+ *
+ * @invariant Contact names must be non-empty; duplicate names within a user's directory resolve to the existing contact document.
+ *
+ * @sideEffects Reads and creates contact documents in Firestore under users/{userId}/contacts.
+ */
+
 import { z } from 'zod';
 import { adminDb } from '../firebase.js';
 import { Timestamp } from 'firebase-admin/firestore';
@@ -6,12 +16,18 @@ import { Timestamp } from 'firebase-admin/firestore';
 // 1. ZOD VALIDATION SCHEMAS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Zod validation schema for get_contacts tool inputs.
+ */
 export const GetContactsSchema = z.object({
     searchQuery: z.string().optional().describe("Optional substring search to filter contacts by name or notes."),
     hasBalance: z.boolean().optional().describe("If true, only return contacts with a non-zero balance (|balance| > 0.01)."),
     limit: z.number().optional().default(20).describe("Maximum number of contacts to return (default 20, max 100).")
 });
 
+/**
+ * @purpose Zod validation schema for create_contact tool inputs.
+ */
 export const CreateContactSchema = z.object({
     name: z.string().min(1).describe("Full name or nickname of the contact (e.g. 'Marco', 'Sarah Connor')."),
     email: z.string().optional().refine(val => !val || z.string().email().safeParse(val).success, { message: "Invalid email address format." }).describe("Optional email address."),
@@ -23,6 +39,9 @@ export const CreateContactSchema = z.object({
 // 2. HELPER FUNCTIONS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Rounds a floating-point number to exact 2 decimal places (centavos).
+ */
 export function roundCentavos(amount: number): number {
     return Math.round((amount + Number.EPSILON) * 100) / 100;
 }
@@ -31,6 +50,9 @@ export function roundCentavos(amount: number): number {
 // 3. TOOL HANDLERS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Retrieves user contacts with optional substring searching, balance filtering, and receivable/payable totals.
+ */
 export async function handleGetContacts(userId: string, args: z.infer<typeof GetContactsSchema>) {
     const contactsRef = adminDb.collection('users').doc(userId).collection('contacts');
     const snapshot = await contactsRef.orderBy('name', 'asc').get();
@@ -92,6 +114,9 @@ export async function handleGetContacts(userId: string, args: z.infer<typeof Get
     };
 }
 
+/**
+ * @purpose Creates a new contact in Firestore, or returns the existing contact if a matching name already exists.
+ */
 export async function handleCreateContact(userId: string, args: z.infer<typeof CreateContactSchema>) {
     const contactsRef = adminDb.collection('users').doc(userId).collection('contacts');
 

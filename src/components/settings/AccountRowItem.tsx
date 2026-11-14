@@ -1,9 +1,16 @@
+/**
+ * @purpose Financial account row renderer for settings view supporting inline editing, balance adjustments, and parent assignment.
+ */
+
 import React from 'react';
 import { CornerDownRight, Edit2, Trash2, Check, X, Star } from 'lucide-react';
 import type { Account } from '../../firebase/accounts';
 import { Combobox, type ComboboxOption } from '../Combobox';
 import { formatCurrency } from '../../utils/formatters';
 
+/**
+ * @purpose Component properties for AccountRowItem configuring row data, editing state, and mutating handlers.
+ */
 export interface AccountRowItemProps {
     account: Account;
     isChild?: boolean;
@@ -26,6 +33,10 @@ export interface AccountRowItemProps {
     onCreditLimitChange: (val: string) => void;
 }
 
+/**
+ * @purpose Render individual account row in settings list with read and inline-edit modes.
+ * @primitive AccountRowItem React component.
+ */
 export const AccountRowItem: React.FC<AccountRowItemProps> = ({
     account,
     isChild = false,

@@ -1,6 +1,22 @@
+/**
+ * @purpose Receipt Bill-Splitting and Add-on Proration Hook.
+ *          Calculates proportional allocation of taxes, discounts, and service charges across itemized receipt lines,
+ *          and manages item selection and contact counterparty debt assignments.
+ *
+ * @primitive BillSplittingState (Domain: EXP)
+ *
+ * @invariant 1. Proportional taxes, tips, and discounts strictly reconcile so that sum(proratedItems) equals total receipt payable.
+ * @invariant 2. Items assigned to contacts generate unselected debt allocations with accurate prorated amounts.
+ *
+ * @sideEffects Pure client-side React state management; zero side effects.
+ */
+
 import { useState, useMemo, useCallback } from 'react';
 import type { ReceiptBreakdown, ReceiptItem } from '../types/receipt';
 
+/**
+ * @purpose Receipt item structure holding raw price, prorated final price, and assigned category.
+ */
 export interface ProratedItem {
     name: string;
     price: number;
@@ -9,12 +25,18 @@ export interface ProratedItem {
     categoryId?: string;
 }
 
+/**
+ * @purpose Counterparty debt allocation container pairing a receipt item with a contact ID and prorated amount.
+ */
 export interface AssignedDebtItem {
     item: ReceiptItem;
     contactId: string;
     proratedAmount: number;
 }
 
+/**
+ * @purpose Mathematical calculation summary of receipt subtotal, prorated add-ons, and final payable totals.
+ */
 export interface BillSplittingCalculations {
     selectedSubtotal: number;
     proratedTax: number;
@@ -29,6 +51,9 @@ export interface BillSplittingCalculations {
     scalingFactor: number;
 }
 
+/**
+ * @purpose State variables and mutation handlers returned by useBillSplitting hook.
+ */
 export interface UseBillSplittingReturn {
     // Selection & categorization state
     itemSelection: Record<string, boolean>;
@@ -53,15 +78,10 @@ export interface UseBillSplittingReturn {
 }
 
 /**
- * Custom React Hook: useBillSplitting
+ * @purpose Encapsulates the bill-splitting state and mathematical proration engine for OCR receipts.
  *
- * Encapsulates the bill-splitting state and mathematical proration engine.
- * Decouples domain math and state management from UI presentation.
- *
- * Features:
- * 1. Proportional math: Automatically prorates taxes, discounts, and service charges.
- * 2. VAT detection: Detects VAT-inclusive vs pre-tax receipts.
- * 3. Friend debt allocation: Tracks items assigned to contacts and computes their exact debt shares.
+ * @param breakdown Analyzed receipt breakdown or null.
+ * @returns Comprehensive calculations, selection state, and action handlers.
  */
 export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSplittingReturn {
     const [prevBreakdown, setPrevBreakdown] = useState<ReceiptBreakdown | null>(breakdown);
@@ -102,15 +122,13 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         setItemAssignments({});
     }
 
-    // Action: Toggle a single item's selection
     const toggleItem = useCallback((itemId: string) => {
         setItemSelection(prev => ({
             ...prev,
-            [itemId]: prev[itemId] === false ? true : false
+            [itemId]: !prev[itemId]
         }));
     }, []);
 
-    // Action: Set explicit selection for an item
     const setItemSelected = useCallback((itemId: string, selected: boolean) => {
         setItemSelection(prev => ({
             ...prev,
@@ -118,35 +136,38 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         }));
     }, []);
 
-    // Action: Select all items
     const selectAll = useCallback(() => {
         if (!breakdown?.items) return;
-        const allSelected: Record<string, boolean> = {};
+        const all: Record<string, boolean> = {};
         breakdown.items.forEach(item => {
-            allSelected[item.id] = true;
+            all[item.id] = true;
         });
-        setItemSelection(allSelected);
+        setItemSelection(all);
     }, [breakdown]);
 
-    // Action: Deselect all items
     const deselectAll = useCallback(() => {
         if (!breakdown?.items) return;
-        const allDeselected: Record<string, boolean> = {};
+        const none: Record<string, boolean> = {};
         breakdown.items.forEach(item => {
-            allDeselected[item.id] = false;
+            none[item.id] = false;
         });
-        setItemSelection(allDeselected);
+        setItemSelection(none);
     }, [breakdown]);
 
-    // Action: Assign an unselected item to a contact for debt tracking
     const setItemAssignedContact = useCallback((itemId: string, contactId: string) => {
-        setItemAssignments(prev => ({
-            ...prev,
-            [itemId]: contactId
-        }));
+        setItemAssignments(prev => {
+            if (!contactId) {
+                const next = { ...prev };
+                delete next[itemId];
+                return next;
+            }
+            return {
+                ...prev,
+                [itemId]: contactId
+            };
+        });
     }, []);
 
-    // Action: Assign a category to an individual receipt item
     const setItemCategory = useCallback((itemId: string, category: string) => {
         setItemCategories(prev => ({
             ...prev,
@@ -154,38 +175,20 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         }));
     }, []);
 
-    // Action: Reset all selections, assignments, and categories
     const resetBillSplitting = useCallback(() => {
-        setItemSelection({});
+        if (!breakdown?.items) return;
+        const resetSel: Record<string, boolean> = {};
+        const resetCat: Record<string, string> = {};
+        breakdown.items.forEach(item => {
+            resetSel[item.id] = true;
+            if (item.suggestedCategory) resetCat[item.id] = item.suggestedCategory;
+        });
+        setItemSelection(resetSel);
+        setItemCategories(resetCat);
         setItemAssignments({});
-        setItemCategories({});
-    }, []);
-
-    // Filter items that are currently selected (default is true if undefined)
-    const selectedItems = useMemo<ReceiptItem[]>(() => {
-        if (!breakdown?.items) return [];
-        return breakdown.items.filter(item => itemSelection[item.id] !== false);
-    }, [breakdown, itemSelection]);
-
-    // Raw items subtotal: The true mathematical sum of all items extracted from the receipt
-    const rawItemsSubtotal = useMemo<number>(() => {
-        if (!breakdown?.items || breakdown.items.length === 0) return breakdown?.subtotal || 0;
-        return breakdown.items.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
     }, [breakdown]);
 
-    // Scaling factor for individual item proration: (total / rawItemsSubtotal)
-    // As specified in receipt-parsing skill: k = Receipt Grand Total / Raw Items Subtotal
-    const scalingFactor = useMemo<number>(() => {
-        if (!breakdown || rawItemsSubtotal <= 0) return 1;
-        return breakdown.total / rawItemsSubtotal;
-    }, [breakdown, rawItemsSubtotal]);
-
-    // Helper: calculate prorated price for an amount
-    const getProratedItemPrice = useCallback((price: number): number => {
-        return Math.round(price * scalingFactor * 100) / 100;
-    }, [scalingFactor]);
-
-    // Comprehensive bill-splitting and tax/discount proration calculations
+    // Proportional Math Calculations
     const calculations = useMemo<BillSplittingCalculations>(() => {
         if (!breakdown) {
             return {
@@ -203,67 +206,111 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
             };
         }
 
-        const selectedSubtotal = selectedItems.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
-        
-        // Golden Invariant: When 100% of items are selected, ratio is strictly 1.0!
-        const totalItemsCount = breakdown.items?.length || 0;
-        const isAllSelected = totalItemsCount > 0 && selectedItems.length === totalItemsCount;
-        
-        // Compute selection ratio anchored to the raw items sum, never exceeding 1.0
-        const ratio = isAllSelected 
-            ? 1.0 
-            : (rawItemsSubtotal > 0 ? Math.min(1, Math.max(0, selectedSubtotal / rawItemsSubtotal)) : 1);
+        const items = breakdown.items || [];
+        const rawSubtotal = items.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
+        const subtotal = breakdown.subtotal > 0 ? breakdown.subtotal : rawSubtotal;
 
-        const disc = breakdown.discount || 0;
+        // Selected items total
+        let selectedSubtotal = 0;
+        let selectedCount = 0;
+        items.forEach(item => {
+            if (itemSelection[item.id]) {
+                selectedSubtotal += item.totalPrice || 0;
+                selectedCount++;
+            }
+        });
+
+        // Determine if tax is already embedded in item prices
+        const isVatInclusive = breakdown.isTaxInclusive === true ||
+            (breakdown.subtotal > 0 && Math.abs(breakdown.subtotal - breakdown.total) < 0.05 && breakdown.tax > 0);
+
         const tax = breakdown.tax || 0;
-        const sc = breakdown.serviceCharge || 0;
-        const tot = breakdown.total || 0;
+        const service = breakdown.serviceCharge || 0;
+        const discount = breakdown.discount || 0;
+        const hasAddons = tax > 0 || service > 0 || discount > 0;
 
-        // Detect whether the items subtotal already includes VAT (e.g. Philippines/EU)
-        // or if tax is added on top (e.g. US sales tax).
-        // First check explicit flag from breakdown, or compare differences using rawItemsSubtotal
-        const diffInclusive = Math.abs((rawItemsSubtotal - disc + sc) - tot);
-        const diffExclusive = Math.abs((rawItemsSubtotal - disc + tax + sc) - tot);
-        const isVatInclusive = breakdown.isTaxInclusive !== undefined 
-            ? breakdown.isTaxInclusive 
-            : (tax === 0 || diffInclusive < diffExclusive);
+        // Avoid divide-by-zero
+        const ratio = subtotal > 0 ? selectedSubtotal / subtotal : 0;
 
-        const proratedDiscount = Math.round(disc * ratio * 100) / 100;
-        const proratedService = Math.round(sc * ratio * 100) / 100;
-        const proratedTax = Math.round(tax * ratio * 100) / 100;
+        // If all items are selected, use exact breakdown numbers to avoid rounding error
+        const isAllSelected = items.length > 0 && selectedCount === items.length;
 
-        // Core principle: Your payable share is ALWAYS the exact proportional share of what was actually paid!
-        // When all items are selected, payableTotal MUST be exactly tot!
-        const payableTotal = isAllSelected ? tot : Math.round(tot * ratio * 100) / 100;
-        const excludedTotal = Math.max(0, Math.round((tot - payableTotal) * 100) / 100);
-        const hasAddons = (tax > 0) || (sc > 0) || (disc > 0);
+        const proratedTax = isAllSelected ? tax : Math.round(tax * ratio * 100) / 100;
+        const proratedService = isAllSelected ? service : Math.round(service * ratio * 100) / 100;
+        const proratedDiscount = isAllSelected ? discount : Math.round(discount * ratio * 100) / 100;
+
+        // Payable total calculation: If VAT is inclusive, don't re-add tax to subtotal
+        let payableTotal: number;
+        if (isAllSelected && breakdown.total > 0) {
+            payableTotal = breakdown.total;
+        } else if (isVatInclusive) {
+            payableTotal = Math.max(0, Math.round((selectedSubtotal + proratedService - proratedDiscount) * 100) / 100);
+        } else {
+            payableTotal = Math.max(0, Math.round((selectedSubtotal + proratedTax + proratedService - proratedDiscount) * 100) / 100);
+        }
+
+        const excludedTotal = Math.max(0, Math.round((breakdown.total - payableTotal) * 100) / 100);
+        const scalingFactor = selectedSubtotal > 0 ? payableTotal / selectedSubtotal : 1;
 
         return {
-            selectedSubtotal,
+            selectedSubtotal: Math.round(selectedSubtotal * 100) / 100,
             proratedTax,
             proratedService,
             proratedDiscount,
             payableTotal,
             excludedTotal,
             ratio,
-            selectedCount: selectedItems.length,
+            selectedCount,
             hasAddons,
             isVatInclusive,
             scalingFactor
         };
-    }, [breakdown, selectedItems, rawItemsSubtotal, scalingFactor]);
+    }, [breakdown, itemSelection]);
 
-    // Selected items with prorated price and individual category (ready for transaction itemized breakdown)
+    // Scaling multiplier for allocating taxes/discounts down to individual items
+    const getProratedItemPrice = useCallback((price: number): number => {
+        if (!breakdown) return price;
+        const items = breakdown.items || [];
+        const rawSubtotal = items.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
+        const subtotal = breakdown.subtotal > 0 ? breakdown.subtotal : rawSubtotal;
+        if (subtotal <= 0) return price;
+
+        const isVatInclusive = breakdown.isTaxInclusive === true ||
+            (breakdown.subtotal > 0 && Math.abs(breakdown.subtotal - breakdown.total) < 0.05 && breakdown.tax > 0);
+
+        const tax = breakdown.tax || 0;
+        const service = breakdown.serviceCharge || 0;
+        const discount = breakdown.discount || 0;
+
+        const ratio = price / subtotal;
+        const itemTax = isVatInclusive ? 0 : tax * ratio;
+        const itemService = service * ratio;
+        const itemDiscount = discount * ratio;
+
+        return Math.max(0, Math.round((price + itemTax + itemService - itemDiscount) * 100) / 100);
+    }, [breakdown]);
+
+    // Selected items formatted
+    const selectedItems = useMemo<ReceiptItem[]>(() => {
+        if (!breakdown?.items) return [];
+        return breakdown.items.filter(item => itemSelection[item.id]);
+    }, [breakdown, itemSelection]);
+
+    // Selected items with prorated amounts
     const proratedSelectedItems = useMemo<ProratedItem[]>(() => {
-        return selectedItems.map(item => ({
-            name: item.name,
-            price: item.totalPrice,
-            proratedTotal: getProratedItemPrice(item.totalPrice),
-            category: itemCategories[item.id] || item.suggestedCategory
-        }));
-    }, [selectedItems, getProratedItemPrice, itemCategories]);
+        if (!breakdown?.items) return [];
+        return breakdown.items
+            .filter(item => itemSelection[item.id])
+            .map(item => ({
+                name: item.name,
+                price: item.totalPrice,
+                proratedTotal: getProratedItemPrice(item.totalPrice),
+                category: itemCategories[item.id] || item.category,
+                categoryId: item.categoryId
+            }));
+    }, [breakdown, itemSelection, itemCategories, getProratedItemPrice]);
 
-    // Unselected items assigned to contacts (ready for creating debt records)
+    // Items excluded from personal expense but assigned to a contact (Accounts Receivable)
     const unselectedAssignedItems = useMemo<AssignedDebtItem[]>(() => {
         if (!breakdown?.items) return [];
         return breakdown.items

@@ -1,3 +1,13 @@
+/**
+ * @purpose Investment Portfolio Sub-Ledger and Asset Holdings Management Page.
+ *          Provides real-time portfolio tracking, multi-broker allocations, capital contribution/withdrawal logs,
+ *          and XIRR/ROI financial analytics.
+ *
+ * @primitive InvestmentsPage (Domain: EXP)
+ *
+ * @sideEffects Mutates investments, investment categories, investment logs, and account balances in Firestore.
+ */
+
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
@@ -61,6 +71,9 @@ const DEFAULT_INSTITUTIONS = [
 
 const COLOR_PRESETS = PRIMER_CATEGORY_SWATCHES.map(s => s.value);
 
+/**
+ * @purpose Main InvestmentsPage component rendering investment portfolio metrics, holdings tables, and capital log modals.
+ */
 export default function InvestmentsPage() {
     const { user } = useAuth();
 

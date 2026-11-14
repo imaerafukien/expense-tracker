@@ -1,7 +1,17 @@
+/**
+ * @purpose Timeframe resolution and timezone math engine converting preset ranges and custom dates into deterministic UTC boundaries.
+ *
+ * @primitive Timeframe Resolution Engine
+ *
+ * @invariant Start date must precede or equal end date; all boundaries must map to exact local midnight and end-of-day instants.
+ *
+ * @sideEffects Pure in-memory date calculations; zero filesystem or database side effects.
+ */
+
 import { Timestamp } from 'firebase-admin/firestore';
 
 /**
- * Supported timeframe presets for deterministic financial analytics.
+ * @purpose Supported timeframe preset identifiers for financial analytics querying.
  */
 export type TimeframePreset =
     | 'today'
@@ -14,6 +24,9 @@ export type TimeframePreset =
     | 'this_year'
     | 'custom';
 
+/**
+ * @purpose Resolved date range with UTC Date objects, Firestore Timestamps, and ISO formatted strings.
+ */
 export interface ResolvedTimeframe {
     timeframe: string;
     startDate: Date;
@@ -26,6 +39,9 @@ export interface ResolvedTimeframe {
     timezone: string;
 }
 
+/**
+ * @purpose Configuration options for timeframe resolution including timezone, reference date, and custom bounds.
+ */
 export interface ResolveTimeframeOptions {
     timeZone?: string;
     startDate?: string; // YYYY-MM-DD for 'custom'
@@ -34,16 +50,7 @@ export interface ResolveTimeframeOptions {
 }
 
 /**
- * Creates an exact UTC Javascript Date representing a specific local calendar
- * instant (year, month, day, hour, minute, second, ms) within a specific IANA time zone.
- *
- * Why this is necessary:
- * Cloud Run servers run in UTC. If the server does `new Date(year, month, day)`,
- * it interprets those numbers in the server's local environment, which introduces an 8-hour
- * drift when serving users in Manila (UTC+8).
- *
- * This function iteratively converges on the exact UTC instant whose local representation
- * in `timeZone` equals the desired calendar components.
+ * @purpose Creates an exact UTC Javascript Date representing a specific local calendar instant in a target IANA timezone.
  */
 export function createTzDate(
     year: number,
@@ -87,7 +94,7 @@ export function createTzDate(
 }
 
 /**
- * Formats a Date object as YYYY-MM-DD according to the specified timezone.
+ * @purpose Formats a Date object as YYYY-MM-DD according to the specified timezone.
  */
 export function formatDateIso(date: Date, timeZone: string): string {
     return new Intl.DateTimeFormat('en-CA', {
@@ -139,8 +146,7 @@ const MONTH_NAMES = [
 ];
 
 /**
- * Resolves predefined or custom timeframes into deterministic UTC start/end boundaries,
- * Firestore Timestamps, and human-readable labels grounded in the user's timezone.
+ * @purpose Resolves predefined or custom timeframes into deterministic UTC start/end boundaries and Firestore Timestamps.
  */
 export function resolveTimeframe(
     timeframe: TimeframePreset | string,
@@ -299,8 +305,7 @@ export function resolveTimeframe(
 }
 
 /**
- * Computes the immediately preceding contiguous period of equal length
- * for comparative analytics (e.g., for 'prior_period').
+ * @purpose Computes the immediately preceding contiguous period of equal length for comparative analytics.
  */
 export function resolvePriorPeriod(resolved: ResolvedTimeframe): ResolvedTimeframe {
     const durationMs = resolved.endDate.getTime() - resolved.startDate.getTime() + 1;

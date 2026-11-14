@@ -1,3 +1,17 @@
+/**
+ * @purpose Deterministic ADK graph workflow pipeline orchestrating input guards, fast refusals, agent turns, and post-execution policy audits.
+ *
+ * @primitive Copilot Execution Workflow Pipeline
+ *
+ * @invariant 1. Input guardrail checks must execute before invoking any LLM agent turns.
+ * @invariant 2. Blocked prompts must short-circuit to fast refusal without LLM token cost.
+ * @invariant 3. Output from agent must pass through policy audit node.
+ *
+ * @sideEffects Pure workflow orchestrator connecting ADK nodes.
+ *
+ * @whyNot Single monolithic agent prompt: Slicing guardrails and policy auditing into discrete graph nodes guarantees deterministic zero-cost short-circuiting on abusive inputs.
+ */
+
 import { Workflow, node, type NodeContext, type SkillToolset } from '@google/adk';
 import { createInputGuardNode, type GuardInput, type GuardOutput } from './nodes/inputGuard.js';
 import { createFastRefusalNode } from './nodes/fastRefusal.js';
@@ -5,6 +19,9 @@ import { createPolicyAuditNode } from './nodes/policyAudit.js';
 import { createCopilotAgent } from './copilot.js';
 import type { ResolvedAgentConfig } from '../config/registry.js';
 
+/**
+ * @purpose Input payload for workflow pipeline execution containing message, user ID, and optional client IP.
+ */
 export interface WorkflowExecutionInput {
     message: string;
     userId: string;
@@ -12,9 +29,7 @@ export interface WorkflowExecutionInput {
 }
 
 /**
- * Creates the deterministic ADK 2.0 Graph Workflow pipeline:
- * START -> InputGuardNode -> (if blocked) -> FastRefusalNode
- *                         -> (if allowed) -> CopilotAgentNode -> PolicyAuditNode
+ * @purpose Constructs an ADK Graph Workflow connecting input guards, fast refusal, agent node, and policy audit.
  */
 export function createExpenseCopilotWorkflow(
     userId: string,

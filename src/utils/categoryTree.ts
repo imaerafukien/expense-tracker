@@ -1,5 +1,24 @@
+/**
+ * @purpose Hierarchical Category Tree, Cycle Detection, and Roll-up Aggregation Engine.
+ *          Transforms flat category entities into recursive tree structures, pre-order flattened lists,
+ *          and hierarchical breakdown rows for annual matrices and P&L charts.
+ *
+ * @primitive CategoryTree (Domain: EXP)
+ *
+ * @invariant 1. Circular relationships between parent and child categories are strictly prevented via ancestor chain traversal.
+ * @invariant 2. Roll-up totals of parent categories must equal the sum of direct child spending plus direct parent spending.
+ *
+ * @sideEffects Pure in-memory tree traversal and aggregation; zero database writes.
+ *
+ * @whyNot Nested Firestore subcollections: Flat category documents enable fast global querying and single-document mutations,
+ *         while recursive tree construction in memory executes in sub-millisecond times without network waterfall latency.
+ */
+
 import type { Category, AccountingElement } from '../firebase/categories';
 
+/**
+ * @purpose Recursive tree node representing a category, its hierarchy depth, breadcrumb path, and child nodes.
+ */
 export interface CategoryNode {
     category: Category;
     id: string;
@@ -9,6 +28,9 @@ export interface CategoryNode {
     children: CategoryNode[];
 }
 
+/**
+ * @purpose Flattened category representation formatted for select dropdowns and indented tree lists.
+ */
 export interface FlattenedCategoryItem {
     category: Category;
     id: string;
@@ -20,7 +42,7 @@ export interface FlattenedCategoryItem {
 }
 
 /**
- * Builds a hierarchical tree from a flat list of categories using the adjacency list pattern.
+ * @purpose Builds a hierarchical tree from a flat list of categories using the adjacency list pattern.
  *
  * Each category's `parentCategoryId` points to its parent category.
  * If `parentCategoryId` is null, undefined, or points to a non-existent category, it is a root node.
@@ -106,7 +128,7 @@ export function buildCategoryTree(
 }
 
 /**
- * Flattens a category tree using pre-order traversal (Parent followed immediately by its children).
+ * @purpose Flattens a category tree using pre-order traversal (Parent followed immediately by its children).
  *
  * This flattened list is ideal for:
  * - Rendering indented `<option>` elements in HTML `<select>` dropdowns.
@@ -140,7 +162,7 @@ export function flattenCategoryTree(tree: CategoryNode[]): FlattenedCategoryItem
 }
 
 /**
- * Validates if setting `newParentId` as the parent of `categoryId` would create a circular loop.
+ * @purpose Validates if setting `newParentId` as the parent of `categoryId` would create a circular loop.
  * Walks up the ancestor chain from the proposed `newParentId` — if `categoryId` is encountered, it is a cycle.
  *
  * A cycle occurs if:
@@ -183,7 +205,7 @@ export function wouldCreateCycle(
 }
 
 /**
- * Validates if setting `targetParentId` as the parent of `categoryId` would create a circular loop.
+ * @purpose Validates if setting `targetParentId` as the parent of `categoryId` would create a circular loop.
  * Backwards-compatible wrapper around `wouldCreateCycle`.
  */
 export function detectCycle(
@@ -195,7 +217,7 @@ export function detectCycle(
 }
 
 /**
- * Returns all descendant IDs (children, grandchildren, etc.) for a given category.
+ * @purpose Returns all descendant IDs (children, grandchildren, etc.) for a given category.
  * Used for referential integrity checks (e.g. preventing deletion if descendants have transactions).
  */
 export function getDescendantCategoryIds(categoryId: string, categories: Category[]): string[] {
@@ -221,7 +243,7 @@ export function getDescendantCategoryIds(categoryId: string, categories: Categor
 }
 
 /**
- * Resolves the full breadcrumb path string for a category ID (e.g. "Food & Dining > Restaurants > Coffee").
+ * @purpose Resolves the full breadcrumb path string for a category ID (e.g. "Food & Dining > Restaurants > Coffee").
  */
 export function getCategoryFullPath(categoryId: string | undefined, categories: Category[]): string {
     if (!categoryId) return '';
@@ -244,12 +266,18 @@ export function getCategoryFullPath(categoryId: string | undefined, categories: 
     return segments.join(' > ');
 }
 
+/**
+ * @purpose Category spending entry input for hierarchical roll-up aggregations.
+ */
 export interface CategoryAmountEntry {
     categoryName: string;
     categoryId?: string;
     amount: number;
 }
 
+/**
+ * @purpose Flattened category breakdown row for rendering hierarchically indented spending tables.
+ */
 export interface FlattenedBreakdownRow {
     id: string;
     name: string;
@@ -263,6 +291,9 @@ export interface FlattenedBreakdownRow {
     directAmount: number;
 }
 
+/**
+ * @purpose Monthly spending entry input for 12-month annual overview matrix generation.
+ */
 export interface MatrixAmountEntry {
     categoryName: string;
     categoryId?: string;
@@ -270,6 +301,9 @@ export interface MatrixAmountEntry {
     amount: number;
 }
 
+/**
+ * @purpose Flattened annual overview row displaying monthly spending array and roll-up total.
+ */
 export interface FlattenedMatrixRow {
     id: string;
     name: string;
@@ -282,9 +316,7 @@ export interface FlattenedMatrixRow {
 }
 
 /**
- * Takes a flat list of category documents and an array of category spending amounts,
- * organizes them into a hierarchical tree, calculates roll-up totals for parent categories,
- * and flattens them in pre-order traversal so children render directly under their parents with indentation.
+ * @purpose Takes a flat list of category documents and spending amounts, builds a hierarchical roll-up tree, and flattens into pre-order display rows.
  *
  * If a parent category has children AND also has direct spending (e.g. transactions logged directly
  * to the parent node), a sub-row `[Parent Name] (Direct)` is included so that direct spending is
@@ -471,7 +503,7 @@ export function buildHierarchicalCategoryBreakdown(
 }
 
 /**
- * Takes 12-month transaction entries and builds hierarchical rows for the annual overview matrix.
+ * @purpose Takes 12-month transaction entries and builds hierarchical rows for the annual overview matrix.
  * Parent categories roll up monthly spending from all child categories and direct transactions.
  */
 export function buildHierarchicalMatrixRows(
@@ -638,4 +670,3 @@ export function buildHierarchicalMatrixRows(
 
     return rows;
 }
-

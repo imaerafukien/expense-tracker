@@ -1,7 +1,13 @@
 /**
- * Receipt OCR and Bill-Splitting Data Models
+ * @purpose Receipt OCR and Bill-Splitting Data Models.
+ *          Defines granular line-item receipt breakdown structures for AI parsing and debt allocation.
+ *
+ * @primitive ReceiptBreakdown (Domain: EXP)
  */
 
+/**
+ * @purpose Granular line-item extracted from an analyzed receipt with pricing, quantity, and suggested categorization.
+ */
 export interface ReceiptItem {
     id: string;
     name: string;
@@ -14,6 +20,9 @@ export interface ReceiptItem {
     categoryId?: string;
 }
 
+/**
+ * @purpose Comprehensive receipt breakdown containing merchant metadata, totals, taxes, discounts, and itemized lines.
+ */
 export interface ReceiptBreakdown {
     merchant: string;
     date: string;

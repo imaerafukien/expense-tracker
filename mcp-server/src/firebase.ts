@@ -1,3 +1,12 @@
+/**
+ * @purpose Firebase Admin SDK initialization and service export module for Authentication and Firestore.
+ *          Supports Application Default Credentials (ADC), service account keys, and local emulator routing.
+ *
+ * @primitive Firebase Infrastructure Layer
+ *
+ * @sideEffects Initializes Firebase Admin SDK singleton; sets emulator host environment variables when enabled.
+ */
+
 import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -45,6 +54,13 @@ if (getApps().length === 0) {
     }
 }
 
+/**
+ * @purpose Firebase Admin Auth service instance for validating user ID tokens and managing sessions.
+ */
 export const adminAuth = getAuth();
 const firestoreDbId = process.env.FIRESTORE_DATABASE_ID || '(default)';
+
+/**
+ * @purpose Firebase Admin Firestore database instance connected to the configured target database ID.
+ */
 export const adminDb = getFirestore(firestoreDbId);

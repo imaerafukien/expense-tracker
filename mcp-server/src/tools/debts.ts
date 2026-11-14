@@ -1,3 +1,13 @@
+/**
+ * @purpose Debt records management tool providing atomic creation, status tracking, and query filtering for receivables and payables.
+ *
+ * @primitive Debt Records Domain Tool
+ *
+ * @invariant Debt amounts must be strictly positive; contact balances and debt records update atomically in a Firestore transaction.
+ *
+ * @sideEffects Reads, creates, and updates debt_records and contacts documents in Firestore.
+ */
+
 import { z } from 'zod';
 import { adminDb } from '../firebase.js';
 import { Timestamp } from 'firebase-admin/firestore';
@@ -7,6 +17,9 @@ import { roundCentavos } from './contacts.js';
 // 1. ZOD VALIDATION SCHEMAS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Zod validation schema for get_debts tool query parameters.
+ */
 export const GetDebtsSchema = z.object({
     contactId: z.string().optional().describe("Filter debts for a specific contact ID."),
     contactName: z.string().optional().describe("Filter debts by contact name substring."),
@@ -15,6 +28,9 @@ export const GetDebtsSchema = z.object({
     limit: z.number().optional().default(20).describe("Maximum number of debt records to return (default 20, max 100).")
 });
 
+/**
+ * @purpose Zod validation schema for record_debt tool mutation parameters.
+ */
 export const RecordDebtSchema = z.object({
     contactId: z.string().optional().describe("ID of the contact. If omitted, contactName must be provided to find or create the contact."),
     contactName: z.string().optional().describe("Name of the contact if contactId is not known."),
@@ -29,6 +45,9 @@ export const RecordDebtSchema = z.object({
 // 2. TOOL HANDLERS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Formatted representation of an unsettled or settled debt record.
+ */
 export interface DebtRecordFormatted {
     id: string;
     contactId: string;
@@ -44,6 +63,9 @@ export interface DebtRecordFormatted {
     settledAt?: string;
 }
 
+/**
+ * @purpose Retrieves debt records with contact filtering, type scoping (receivable/payable), and status matching.
+ */
 export async function handleGetDebts(userId: string, args: z.infer<typeof GetDebtsSchema>) {
     const debtsRef = adminDb.collection('users').doc(userId).collection('debt_records');
     const snapshot = await debtsRef.orderBy('createdAt', 'desc').limit(100).get();
@@ -119,6 +141,9 @@ export async function handleGetDebts(userId: string, args: z.infer<typeof GetDeb
     };
 }
 
+/**
+ * @purpose Records a new receivable or payable debt atomically updating contact balance and debt status in Firestore.
+ */
 export async function handleRecordDebt(userId: string, args: z.infer<typeof RecordDebtSchema>) {
     if (!Number.isFinite(args.amount) || args.amount <= 0) {
         throw new Error('Debt amount must be a positive number greater than 0.');

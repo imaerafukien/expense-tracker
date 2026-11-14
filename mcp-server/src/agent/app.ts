@@ -1,3 +1,14 @@
+/**
+ * @purpose ADK runner orchestration application managing multi-turn agent turns, financial policy enforcement,
+ *          skill progressive disclosure, telemetry logging, and action staging.
+ *
+ * @primitive Agent Application Orchestrator
+ *
+ * @invariant High-value actions or deletions must adhere to FinancialPolicyEngine confirmation requirements.
+ *
+ * @sideEffects Evaluates turn workflows, stages actions in Firestore, and emits structured turn logs.
+ */
+
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -27,6 +38,9 @@ import { stageAction, resolvePendingStagedActionsForTool } from '../services/sta
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+/**
+ * @purpose Execution options for a single agent turn including session ID, history, and variant overrides.
+ */
 export interface AgentTurnOptions {
     overrideVariant?: string;
     clientIp?: string;
@@ -34,11 +48,17 @@ export interface AgentTurnOptions {
     history?: Array<{ role: 'user' | 'model'; text: string }>;
 }
 
+/**
+ * @purpose Captured record of an executed tool invocation with name and arguments.
+ */
 export interface ToolCallRecord {
     name: string;
     args?: Record<string, unknown>;
 }
 
+/**
+ * @purpose Response payload returned from an agent turn execution including reply, tools, and staged actions.
+ */
 export interface AgentTurnResponse {
     reply: string;
     toolCallsExecuted: string[];
@@ -130,6 +150,9 @@ class FinancialPolicyEngine implements BasePolicyEngine {
     }
 }
 
+/**
+ * @purpose ADK runner application managing agent workflow execution, sessions, policy engines, and staging.
+ */
 export class ExpenseTrackerAgentApp {
     private configRegistry: ConfigRegistry;
     private sessionService: InMemorySessionService;
@@ -429,6 +452,9 @@ export class ExpenseTrackerAgentApp {
 // Global Singleton Application Instance
 let globalAppInstance: ExpenseTrackerAgentApp | null = null;
 
+/**
+ * @purpose Returns the global singleton instance of the Expense Tracker agent application.
+ */
 export async function getExpenseAgentApp(): Promise<ExpenseTrackerAgentApp> {
     if (!globalAppInstance) {
         globalAppInstance = new ExpenseTrackerAgentApp();

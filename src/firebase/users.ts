@@ -1,3 +1,15 @@
+/**
+ * @purpose User Profile and Default Financial Entity Provisioning Engine.
+ *          Initializes user profile documents and seeds starter accounts (Cash, BPI, GCash, Maya)
+ *          and default expense/income categories for newly authenticated users.
+ *
+ * @primitive UserProfile (Domain: EXP)
+ *
+ * @invariant Only seeds default accounts and categories if the user has 0 existing accounts or categories.
+ *
+ * @sideEffects Writes user document and seeds account and category documents in Firestore.
+ */
+
 import { doc, getDoc, collection, writeBatch, Timestamp } from 'firebase/firestore';
 import { db } from './config';
 import { getAccounts } from './accounts';
@@ -5,6 +17,11 @@ import type { Account } from './accounts';
 import { getCategories } from './categories';
 import type { Category } from './categories';
 
+/**
+ * @purpose Seeds initial user metadata, default cash/bank accounts, and baseline expense/income categories in an atomic batch.
+ *
+ * @param userId Authenticated user UID.
+ */
 export const initializeUserData = async (userId: string) => {
     try {
         const batch = writeBatch(db);

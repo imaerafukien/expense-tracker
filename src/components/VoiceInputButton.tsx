@@ -1,8 +1,15 @@
+/**
+ * @purpose Audio recording button with duration counter and live feedback for Gemini voice transcription.
+ */
+
 import React, { useEffect } from 'react';
 import { Mic, Square, Loader2, AlertCircle } from 'lucide-react';
 import { useAudioTranscription } from '../hooks/useAudioTranscription';
 import './VoiceInputButton.css';
 
+/**
+ * @purpose Component properties for VoiceInputButton configuring transcription callbacks, speech hints, and autostart.
+ */
 export interface VoiceInputButtonProps {
     /** Callback invoked with verbatim transcribed text from Gemini */
     onTranscribed: (text: string) => void;
@@ -30,7 +37,7 @@ function formatDuration(seconds: number): string {
 }
 
 /**
- * Reusable Voice Input Button
+ * @purpose Render accessible microphone trigger managing speech capture, elapsed timer, and transcription state.
  *
  * Provides one-tap speech-to-text recording with animated recording indicators,
  * live duration timer, loading spinner during Gemini transcription, and

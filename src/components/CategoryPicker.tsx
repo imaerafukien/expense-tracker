@@ -1,9 +1,16 @@
+/**
+ * @purpose Inline interactive category selector popover with live search filtering and on-the-fly category creation.
+ */
+
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Edit2, Plus, Search, Check, X } from 'lucide-react';
 import type { Category } from '../firebase/categories';
 import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
 import './CategoryPicker.css';
 
+/**
+ * @purpose Component properties for CategoryPicker configuring active selection, tree options, and create callbacks.
+ */
 export interface CategoryPickerProps {
     currentCategory: string;
     categories: Category[];
@@ -14,7 +21,7 @@ export interface CategoryPickerProps {
 }
 
 /**
- * Reusable, accessible inline Category Picker
+ * @purpose Render accessible pill badge and search dropdown for quick hierarchical category assignment.
  *
  * Provides:
  * 1. An interactive pill badge displaying the category name with a subtle pencil icon (✏️).

@@ -1,3 +1,15 @@
+/**
+ * @purpose AI usage metering, quota enforcement, and project-wide circuit breaker governance service.
+ *          Tracks weekly token consumption, agent calls, receipt scans, and voice transcriptions per user.
+ *
+ * @primitive Usage & Quota Governance Layer
+ *
+ * @invariant 1. Operations exceeding weekly user limits or daily project token caps must be rejected.
+ * @invariant 2. Token counts and action counters are incremented atomically using Firestore FieldValue.increment.
+ *
+ * @sideEffects Writes usage logs and summary counters to Firestore; dispatches Pub/Sub quota alerts.
+ */
+
 import { adminDb } from './firebase.js';
 import { Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { publishSecurityAlert } from './services/telemetry.js';
@@ -7,8 +19,7 @@ import { publishSecurityAlert } from './services/telemetry.js';
 // -----------------------------------------------------------------------------
 
 /**
- * Whether to enforce usage limits. Evaluated dynamically at runtime so test
- * environments can reliably disable limit checks regardless of ESM import hoisting.
+ * @purpose Evaluates whether AI usage quotas and circuit breakers are currently enforced.
  */
 export const isUsageLimitsEnforced = (): boolean => process.env.ENFORCE_USAGE_LIMITS !== 'false';
 
@@ -31,8 +42,14 @@ const DAILY_PROJECT_TOKEN_CAP = parseInt(process.env.DAILY_PROJECT_TOKEN_CAP || 
 // TYPES
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Supported action types subject to AI usage metering.
+ */
 export type UsageAction = 'receipt_scan' | 'agent_chat' | 'voice_transcription';
 
+/**
+ * @purpose Audit log record capturing individual AI interaction token counts and timestamps.
+ */
 export interface UsageLogEntry {
     timestamp: Timestamp;
     action: UsageAction;
@@ -43,6 +60,9 @@ export interface UsageLogEntry {
     weekKey: string;
 }
 
+/**
+ * @purpose Current weekly usage summary tracking aggregated tokens and action counts.
+ */
 export interface UsageSummary {
     weekKey: string;
     totalTokensThisWeek: number;
@@ -52,6 +72,9 @@ export interface UsageSummary {
     lastUpdated: Timestamp;
 }
 
+/**
+ * @purpose Evaluation result indicating whether an action is permitted under usage quotas.
+ */
 export interface UsageLimitResult {
     allowed: boolean;
     reason?: string;
@@ -63,13 +86,7 @@ export interface UsageLimitResult {
 // -----------------------------------------------------------------------------
 
 /**
- * Returns an ISO week key like "2026-W35".
- * This is used to group usage by calendar week (Monday–Sunday).
- *
- * How it works:
- * 1. Find the Thursday of the current week (ISO weeks are defined by Thursday).
- * 2. Calculate which week number that Thursday falls in.
- * 3. Format as "YYYY-WNN".
+ * @purpose Returns an ISO week key like "2026-W35" representing the calendar week (Monday-Sunday).
  */
 export function getCurrentWeekKey(date: Date = new Date()): string {
     const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
@@ -86,12 +103,8 @@ export function getCurrentWeekKey(date: Date = new Date()): string {
 // -----------------------------------------------------------------------------
 
 /**
- * Records a usage log entry and updates the weekly summary counters.
- *
- * This is called AFTER every successful Gemini API call. It:
- * 1. Writes a detailed log entry to `users/{userId}/usage_logs` (for audit trail).
- * 2. Atomically increments the weekly summary counters in `users/{userId}/usage_summary/current`.
- *    If the week has changed, it resets the counters for the new week.
+ * @purpose Records a usage log entry and updates the weekly summary counters.
+ *          Writes detailed audit log to users/{userId}/usage_logs and atomically increments counters.
  */
 export async function recordUsage(
     userId: string,
@@ -185,8 +198,7 @@ export async function recordUsage(
 // -----------------------------------------------------------------------------
 
 /**
- * Checks whether the user is within their weekly usage limits.
- * Also verifies the global daily project safety circuit breaker to prevent denial of wallet.
+ * @purpose Checks whether the user is within their weekly usage limits and verifies global daily circuit breaker.
  */
 export async function checkUsageLimits(
     userId: string,
@@ -323,8 +335,7 @@ export async function checkUsageLimits(
 // -----------------------------------------------------------------------------
 
 /**
- * Retrieves the current week's usage summary for displaying in the Settings page.
- * Returns zeroed-out stats if no usage exists yet.
+ * @purpose Retrieves the current week's usage summary for displaying in user settings or UI cards.
  */
 export async function getUserUsageSummary(userId: string): Promise<UsageSummary> {
     const weekKey = getCurrentWeekKey();

@@ -1,3 +1,13 @@
+/**
+ * @purpose Accounting Period Selector Widget.
+ *          Renders interactive fiscal year dropdown, 12-month tab buttons, full-year toggle,
+ *          and active period badge for filtering ledger views.
+ *
+ * @primitive PeriodSelectorComponent (Domain: EXP)
+ *
+ * @sideEffects Mutates PeriodContext active year and month state.
+ */
+
 import React from 'react';
 import { usePeriod } from '../context/PeriodContext';
 import { Calendar, Layers } from 'lucide-react';
@@ -7,6 +17,9 @@ interface PeriodSelectorProps {
     compact?: boolean;
 }
 
+/**
+ * @purpose PeriodSelector component rendering year dropdown, full-year button, and 12-month selection tabs.
+ */
 export const PeriodSelector: React.FC<PeriodSelectorProps> = ({ compact = false }) => {
     const {
         selectedYear,
@@ -30,19 +43,20 @@ export const PeriodSelector: React.FC<PeriodSelectorProps> = ({ compact = false 
                 >
                     {availableYears.map((yr) => (
                         <option key={yr} value={yr}>
-                            {yr}
+                            FY {yr}
                         </option>
                     ))}
                 </select>
             </div>
 
-            <div className="period-months-track">
+            <div className="period-tabs-wrapper">
                 <button
                     type="button"
                     className={`period-tab-btn full-year ${selectedMonth === null ? 'active' : ''}`}
                     onClick={() => setSelectedMonth(null)}
+                    title={`View entire financial year ${selectedYear}`}
                 >
-                    Full Year
+                    All Year
                 </button>
 
                 {monthNames.map((m) => {

@@ -1,19 +1,12 @@
 /**
- * Firebase Firestore Data Layer (Barrel / Facade)
- * 
- * This module re-exports all domain-specific database operations and data models.
- * It provides backwards compatibility for existing imports while keeping the
- * underlying codebase modular, maintainable, and decoupled.
- * 
- * Modules:
- * - helpers.ts: Data sanitization and GAAP balance delta math
- * - accounts.ts: Bank, cash, wallet, and credit card accounts
- * - categories.ts: Income and expense category taxonomy
- * - transactions.ts: Double-entry transactions and real-time subscriptions
- * - contacts.ts: People registry for accounts receivable / payable
- * - debts.ts: Debt tracking, bills, and partial settlements
- * - investments.ts: Investment portfolio holdings, categories, and capital logs
- * - users.ts: Default account and category seeding for new users
+ * @purpose Firebase Firestore Data Layer Facade and Re-export Barrel.
+ *          Unifies modular domain services (accounts, categories, transactions, contacts, debts, investments, users)
+ *          behind a consolidated interface for backward-compatible consumption.
+ *
+ * @primitive FirestoreDataLayer (Domain: EXP)
+ *
+ * @whyNot Monolithic db.ts: Breaking database operations into cohesive domain modules maintains single-responsibility
+ *         while this facade prevents breakages across existing application imports.
  */
 
 export * from './helpers';

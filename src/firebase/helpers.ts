@@ -1,10 +1,33 @@
+/**
+ * @purpose Cloud Firestore Helper Functions and Institutional GAAP Balance Math Engine.
+ *          Provides recursive payload sanitization (stripping undefined values while preserving FieldValues),
+ *          double-entry account delta calculations, and referential integrity guards for debts and contacts.
+ *
+ * @primitive BalanceDelta (Domain: EXP)
+ *
+ * @invariant 1. Asset accounts increase with income and decrease with expense; liability accounts invert this behavior.
+ * @invariant 2. Firestore data sanitization preserves FieldValue sentinels (serverTimestamp, deleteField) and Date/Timestamp instances.
+ * @invariant 3. Contact balance delta math strictly balances Accounts Receivable (+) and Accounts Payable (-).
+ *
+ * @sideEffects Pure mathematical and sanitization functions; zero mutations to database state.
+ *
+ * @whyNot Inline math in caller components: Centralizing financial arithmetic guarantees consistent balance updates across transactions, debts, and payments.
+ */
+
 import { Timestamp, FieldValue } from 'firebase/firestore';
 import type { DebtType, DebtStatus } from '../types/accounting';
 
 /**
- * Strips undefined values from an object or array before writing to Cloud Firestore.
- * Cloud Firestore throws an error if an object contains undefined fields.
- * Preserves FieldValue sentinels (e.g. deleteField(), serverTimestamp()).
+ * @purpose Recursively strips undefined values from objects/arrays prior to Firestore writes while preserving FieldValue sentinels and Dates.
+ *
+ * @primitive FirestorePayload (Domain: EXP)
+ *
+ * @invariant Preserves FieldValue, Timestamp, Date, and null instances; removes undefined keys.
+ *
+ * @sideEffects Pure in-memory object clone; zero side effects.
+ *
+ * @param obj Raw payload to sanitize.
+ * @returns Cleaned payload suitable for Firestore serialization.
  */
 export function cleanFirestoreData<T>(obj: T): T {
     if (obj === null || obj === undefined) {
@@ -31,15 +54,20 @@ export function cleanFirestoreData<T>(obj: T): T {
 }
 
 /**
- * Calculates the balance delta for an account based on GAAP accounting rules.
- * 
- * Asset accounts (bank, cash, wallet):
- * - Incomes increase asset (+amount)
- * - Expenses decrease asset (-amount)
- * 
- * Liability accounts (credit cards):
- * - Incomes/payments decrease liability (-amount)
- * - Expenses increase liability (+amount)
+ * @purpose Calculates balance delta for asset or liability accounts according to institutional GAAP double-entry rules.
+ *
+ * @primitive Account (Domain: EXP)
+ *
+ * @invariant 1. Asset accounts: Income increases balance (+amount), Expense decreases balance (-amount).
+ * @invariant 2. Liability accounts: Income/payment decreases balance (-amount), Expense increases balance (+amount).
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param accountType Account classification ('bank' | 'wallet' | 'cash' | 'credit').
+ * @param transactionType Transaction direction ('income' | 'expense' | 'transfer').
+ * @param amount Non-negative transaction amount.
+ * @param isDestination Boolean flag indicating if account is receiving leg of transfer.
+ * @returns Signed balance adjustment delta.
  */
 export function calculateAccountBalanceDelta(
     accountType: 'bank' | 'wallet' | 'cash' | 'credit' | undefined,
@@ -77,15 +105,19 @@ export function calculateAccountBalanceDelta(
 }
 
 /**
- * Calculates the balance delta for an account handling debt creation or settlement.
+ * @purpose Calculates account balance adjustment for debt creation or debt settlement events.
  *
- * Rules:
- * - Debt Creation:
- *   - 'receivable' (lending money): Outflow from account -> Expense delta (-asset / +credit debt)
- *   - 'payable' (borrowing money): Inflow to account -> Income delta (+asset / -credit debt)
- * - Debt Settlement:
- *   - 'receivable' settlement (collecting payment): Inflow to account -> Income delta (+asset / -credit debt)
- *   - 'payable' settlement (paying off debt): Outflow from account -> Expense delta (-asset / +credit debt)
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @invariant Lending (receivable creation) and debt payment (payable settlement) are asset outflows (-delta).
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param accountType Account classification.
+ * @param debtType Obligation direction ('receivable' | 'payable').
+ * @param amount Monetary amount.
+ * @param isSettlement Boolean flag indicating settlement payment versus creation.
+ * @returns Signed balance adjustment delta.
  */
 export function calculateDebtBalanceDelta(
     accountType: 'bank' | 'wallet' | 'cash' | 'credit' | undefined,
@@ -98,7 +130,17 @@ export function calculateDebtBalanceDelta(
 }
 
 /**
- * Computes debt record amountSettled, remainingAmount, and status after reverting a payment.
+ * @purpose Computes updated debt record settled amount, remaining amount, and status after reverting a settlement payment.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @invariant Status transitions to 'pending' if amountSettled reaches 0, otherwise 'partial'.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param debt Target debt record with current amounts.
+ * @param paymentAmount Amount of payment being reverted.
+ * @returns New settled amount, remaining amount, and status.
  */
 export function calculateSettlementReversal(
     debt: { amount: number; amountSettled: number; remainingAmount?: number },
@@ -115,9 +157,18 @@ export function calculateSettlementReversal(
 }
 
 /**
- * Computes contact currentBalance delta when a payment is reverted.
- * - For receivable: repayment originally decreased currentBalance (-payment). Reversion restores it (+payment).
- * - For payable: repayment originally increased currentBalance (+payment). Reversion restores it (-payment).
+ * @purpose Computes updated contact currentBalance when a debt settlement payment is reverted.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @invariant Reverting receivable payment increases balance (+payment); reverting payable payment decreases balance (-payment).
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param currentBalance Existing contact balance.
+ * @param debtType Obligation direction.
+ * @param paymentAmount Payment amount being undone.
+ * @returns Updated contact balance.
  */
 export function calculateContactBalanceAfterPaymentReversal(
     currentBalance: number,
@@ -129,7 +180,19 @@ export function calculateContactBalanceAfterPaymentReversal(
 }
 
 /**
- * Computes contact balance delta when an unsettled debt principal amount is edited.
+ * @purpose Computes contact balance delta when an unsettled debt principal amount is edited.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @invariant Balance adjusts by difference (newAmount - oldAmount) signed by debt direction.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param currentBalance Current contact balance.
+ * @param debtType Debt direction.
+ * @param oldAmount Previous principal amount.
+ * @param newAmount Updated principal amount.
+ * @returns Recalculated contact balance.
  */
 export function calculateContactBalanceAfterDebtEdit(
     currentBalance: number,
@@ -143,7 +206,17 @@ export function calculateContactBalanceAfterDebtEdit(
 }
 
 /**
- * Validates whether a contact can be safely deleted.
+ * @purpose Validates whether a contact can be safely deleted without violating referential or financial integrity.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @invariant Contacts with non-zero balance (|currentBalance| >= 0.01) or active debts cannot be deleted.
+ *
+ * @sideEffects Pure validation; zero mutations.
+ *
+ * @param contact Contact with current balance.
+ * @param activeDebtsCount Number of active debt records linked to contact.
+ * @returns Object with canDelete boolean and rejection reason.
  */
 export function canDeleteContactSafely(
     contact: { currentBalance: number },
@@ -165,7 +238,11 @@ export function canDeleteContactSafely(
 }
 
 /**
- * Merges preset categories with distinct custom categories defined on contacts.
+ * @purpose Merges standard preset contact categories with custom categories defined across existing contacts.
+ *
+ * @param presetCategories Array of predefined category names.
+ * @param existingContacts List of contacts to inspect for custom categories.
+ * @returns Deduplicated list of contact category options.
  */
 export function resolveMergedCategories(
     presetCategories: readonly string[],
@@ -177,9 +254,20 @@ export function resolveMergedCategories(
     return Array.from(new Set([...presetCategories, ...custom]));
 }
 
-
 /**
- * Computes contact balance transfers when a debt record contact is changed.
+ * @purpose Computes updated balances for two contacts when a debt record is reassigned to a different contact.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @invariant Remaining debt obligation is deducted from old contact and credited to new contact.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param oldContactBalance Current balance of source contact.
+ * @param newContactBalance Current balance of destination contact.
+ * @param debtType Direction of debt obligation.
+ * @param remainingAmount Remaining unsettled balance being transferred.
+ * @returns Updated balances for both contacts.
  */
 export function calculateContactBalanceTransfer(
     oldContactBalance: number,

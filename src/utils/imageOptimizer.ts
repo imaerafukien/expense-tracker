@@ -1,23 +1,22 @@
 /**
- * Image Optimization Utility for Receipt Scanning & OCR
- * 
- * SWE Architectural Rationale:
- * 1. Aspect-Ratio-Aware Scaling:
- *    Receipts are unusually tall and narrow (e.g., 600px x 4800px for a 33-item receipt).
- *    Naive downscalers that constrain max(width, height) shrink the width to <180px,
- *    making 8pt monospace printed text illegible for OCR.
- *    This module guarantees a minimum readable width (1000px) while capping extreme heights
- *    to prevent mobile canvas memory spikes.
- * 
- * 2. Native EXIF Orientation Correction:
- *    Uses `createImageBitmap(file, { imageOrientation: 'from-image' })` to natively
- *    respect phone camera rotation flags (preventing sideways receipt OCR errors).
- * 
- * 3. Modern Format & Compression:
- *    Outputs WebP (with JPEG fallback) at quality 0.85, cutting 5MB-15MB phone photos
- *    down to ~150KB-300KB (95%+ payload reduction).
+ * @purpose Image Optimization Engine for Receipt Scanning and Multimodal OCR.
+ *          Performs aspect-ratio-aware downscaling, native EXIF camera orientation correction,
+ *          and high-efficiency WebP/JPEG compression for sub-second mobile uploads.
+ *
+ * @primitive OptimizedReceiptImage (Domain: EXP)
+ *
+ * @invariant 1. Guaranteed minimum readable width (1000px) on tall supermarket receipts to preserve 8pt OCR text legibility.
+ * @invariant 2. Caps extreme heights (max 3600px) to prevent mobile browser canvas out-of-memory crashes.
+ *
+ * @sideEffects Allocates HTMLCanvasElement in memory for image resizing; zero persistent state changes.
+ *
+ * @whyNot Naive max-dimension downscaling: Receipts are extremely tall and narrow (e.g. 1:8 aspect ratio).
+ *         Standard bounding box scaling reduces width to <180px, destroying OCR legibility.
  */
 
+/**
+ * @purpose Result container for optimized receipt image including binary blob, File instance, base64 data, and dimension metrics.
+ */
 export interface OptimizedReceiptImage {
     blob: Blob;
     file: File;
@@ -29,6 +28,9 @@ export interface OptimizedReceiptImage {
     mimeType: string;
 }
 
+/**
+ * @purpose Configurable dimensions, aspect boundaries, and compression quality options for receipt optimization.
+ */
 export interface OptimizeOptions {
     minWidth?: number;
     maxStandardDimension?: number;
@@ -37,7 +39,11 @@ export interface OptimizeOptions {
 }
 
 /**
- * Optimizes a user-uploaded receipt photo for fast transmission and accurate multimodal OCR.
+ * @purpose Optimizes a user-uploaded receipt photo for fast transmission and accurate multimodal OCR.
+ *
+ * @param file Source photo File from file picker or camera capture.
+ * @param options Configurable scaling and quality thresholds.
+ * @returns Optimized image package with base64 string and compressed binary File.
  */
 export async function optimizeReceiptImage(
     file: File,

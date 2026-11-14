@@ -1,7 +1,14 @@
+/**
+ * @purpose Reusable camera shutter button and file picker trigger for uploading receipt images.
+ */
+
 import React, { useRef } from 'react';
 import { Camera } from 'lucide-react';
 import './ReceiptCaptureButton.css';
 
+/**
+ * @purpose Component properties for ReceiptCaptureButton configuring capture callbacks and compact styling.
+ */
 export interface ReceiptCaptureButtonProps {
     /** Callback invoked when user selects or captures a receipt image */
     onImageCaptured: (file: File) => void;
@@ -16,6 +23,8 @@ export interface ReceiptCaptureButtonProps {
 }
 
 /**
+ * @purpose Render camera button triggering native camera capture or file selection for expense receipts.
+ * 
  * Reusable Receipt Camera / File Capture Button
  * 
  * Embeds a hidden file input with capture="environment" to trigger the device camera

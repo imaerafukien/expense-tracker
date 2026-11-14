@@ -1,3 +1,11 @@
+/**
+ * @purpose Deterministic unit verification suite for analytics engine, timeframe math, and Zod schemas.
+ *
+ * @primitive Analytics Verification Suite
+ *
+ * @sideEffects Pure in-memory assertions testing centavo rounding, period comparison, and balance sheets.
+ */
+
 import assert from 'assert';
 import {
     resolveTimeframe,

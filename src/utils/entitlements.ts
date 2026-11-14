@@ -1,14 +1,26 @@
 /**
- * Entitlements & Freemium Policy Engine
- * 
- * SWE Architectural Rationale:
- * Decouples "Plans" (Free, Pro) from "Entitlements" (feature limits, quotas).
- * This allows adding new tiers, modifying limits, or granting promotional quotas
- * without modifying any UI components or scanner logic.
+ * @purpose Entitlements and Freemium Policy Engine.
+ *          Decouples subscription tiers from feature limits, quotas, and storage allowances,
+ *          providing deterministic access enforcement without tight coupling to UI components.
+ *
+ * @primitive UserEntitlements (Domain: EXP)
+ *
+ * @invariant Tiers default safely to 'free' when unspecified or unrecognized.
+ *
+ * @sideEffects Pure deterministic rule mapping; zero side effects.
+ *
+ * @whyNot Hardcoded checks in UI: Decoupling limits into a centralized policy table allows adding tiers
+ *         or promotional quotas without modifying component rendering or OCR scanners.
  */
 
+/**
+ * @purpose Supported subscription billing tiers ('free' or 'pro').
+ */
 export type SubscriptionTier = 'free' | 'pro';
 
+/**
+ * @purpose Feature allowance and storage quota limits assigned to a user subscription tier.
+ */
 export interface UserEntitlements {
     tier: SubscriptionTier;
     maxStoredReceipts: number;
@@ -18,6 +30,9 @@ export interface UserEntitlements {
     maxFileSizeBytes: number;
 }
 
+/**
+ * @purpose Canonical policy table defining quota limits per subscription tier.
+ */
 export const TIER_ENTITLEMENTS: Record<SubscriptionTier, UserEntitlements> = {
     free: {
         tier: 'free',
@@ -38,8 +53,10 @@ export const TIER_ENTITLEMENTS: Record<SubscriptionTier, UserEntitlements> = {
 };
 
 /**
- * Returns the effective entitlements for a user based on their tier.
- * Defaults safely to 'free' if no tier or an invalid tier is provided.
+ * @purpose Returns the effective entitlements for a user based on their subscription tier, safely defaulting to free.
+ *
+ * @param tier Optional tier identifier.
+ * @returns Resolved UserEntitlements object.
  */
 export function getUserEntitlements(tier?: string | null): UserEntitlements {
     if (tier === 'pro') {

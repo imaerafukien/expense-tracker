@@ -1,3 +1,13 @@
+/**
+ * @purpose Financial Dashboard and Modern Sheet Ledger Page.
+ *          Integrates real-time frozen KPI summary ribbons, unified formula bar filtering,
+ *          period-scoped transactions ledger, balance charts, and receipt drop overlays.
+ *
+ * @primitive DashboardPage (Domain: EXP)
+ *
+ * @sideEffects Intercepts drag-and-drop receipt files; triggers modal dialogs and transaction mutations.
+ */
+
 import { useState, useMemo } from 'react';
 
 import { useSearchParams } from 'react-router-dom';
@@ -25,7 +35,7 @@ import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 
 /**
- * Dashboard Component
+ * @purpose Primary Financial Dashboard view component implementing the Modern Sheet Ledger interface.
  * 
  * Re-architected around the "Modern Sheet Ledger" philosophy:
  * 1. Single Coordinate Plane: Replaces disjointed floating cards with an integrated

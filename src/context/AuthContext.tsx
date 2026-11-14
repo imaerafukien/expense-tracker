@@ -1,3 +1,15 @@
+/**
+ * @purpose Authentication Context and Session Provider.
+ *          Manages Firebase user authentication lifecycles, Google OAuth sign-in,
+ *          local emulator dev test users, and automatic user profile seeding.
+ *
+ * @primitive AuthSession (Domain: EXP)
+ *
+ * @invariant Authenticated user sessions trigger asynchronous default account/category provisioning.
+ *
+ * @sideEffects Listens to Firebase onAuthStateChanged and triggers Firestore user profile initialization.
+ */
+
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
@@ -21,6 +33,9 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+/**
+ * @purpose React Context Provider wrapping the component tree with active Firebase authentication state.
+ */
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [user, setUser] = useState<User | null>(null);
     const [loading, setLoading] = useState(true);
@@ -100,6 +115,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 };
 
+/**
+ * @purpose Hook to access current authentication state, user session, and login/logout methods.
+ */
 // eslint-disable-next-line react-refresh/only-export-components
 export const useAuth = () => {
     const context = useContext(AuthContext);
@@ -108,4 +126,3 @@ export const useAuth = () => {
     }
     return context;
 };
-

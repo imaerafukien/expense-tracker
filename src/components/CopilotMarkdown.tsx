@@ -1,3 +1,7 @@
+/**
+ * @purpose Financial markdown rendering engine converting Gemini chat output into stylized tables, monospace currency tags, and code blocks.
+ */
+
 import React, { useState, useMemo } from 'react';
 import { marked, type Token, type Tokens } from 'marked';
 import { Copy, Check } from 'lucide-react';
@@ -270,7 +274,7 @@ function renderTokenList(tokens: Token[]): React.ReactNode {
 }
 
 /**
- * CopilotMarkdown
+ * @purpose Parse markdown tokens and render interactive tables, code snippets, and highlighted currency badges.
  * 
  * High-performance, XSS-safe markdown renderer specifically tailored for financial
  * responses from Gemini. Transforms raw LLM text into rich tables, monetary figures,

@@ -1,3 +1,8 @@
+/**
+ * @purpose Unit and invariant tests for the investment ROI and XIRR calculation engine,
+ *          verifying proportional share distribution, trailing dividend yields, and convergence on cash flows.
+ */
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {

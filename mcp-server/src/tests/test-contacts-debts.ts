@@ -1,3 +1,11 @@
+/**
+ * @purpose Unit test suite for contacts and debt management schemas, debt records, and centavo rounding.
+ *
+ * @primitive Contacts & Debts Test Suite
+ *
+ * @sideEffects Pure in-memory schema validation tests and debt calculation assertions.
+ */
+
 import {
     GetContactsSchema,
     CreateContactSchema,

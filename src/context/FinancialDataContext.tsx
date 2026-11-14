@@ -1,3 +1,18 @@
+/**
+ * @purpose Centralized Financial Reference Data Provider and Real-Time Memory Cache.
+ *          Maintains synchronized in-memory state for accounts, categories, contacts, and transactions,
+ *          eliminating redundant Firestore reads and visual layout pop-in flashes across views.
+ *
+ * @primitive FinancialDataCache (Domain: EXP)
+ *
+ * @invariant Real-time updates via onSnapshot propagate immediately across open modals and views.
+ *
+ * @sideEffects Establishes multiple Firestore onSnapshot real-time listeners for the authenticated user.
+ *
+ * @whyNot Decentralized per-page queries: Redundant Firestore reads increase billable usage and create
+ *         disjoint state between ledger views, entry forms, and summary charts.
+ */
+
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import {
@@ -14,6 +29,9 @@ import {
     type Transaction
 } from '../firebase/db';
 
+/**
+ * @purpose Financial data context contract providing entities, loading flags, ID lookups, and refresh triggers.
+ */
 export interface FinancialDataContextType {
     accounts: Account[];
     categories: Category[];
@@ -32,15 +50,7 @@ export interface FinancialDataContextType {
 const FinancialDataContext = createContext<FinancialDataContextType | undefined>(undefined);
 
 /**
- * Shared Reference Data Provider & Cache
- * 
- * Why this is an SWE Best Practice:
- * 1. Single Source of Truth: Accounts, categories, and contacts are maintained once in memory
- * 2. Zero-Latency Opens: Modals like AddTransactionModal and ReceiptScannerModal open instantaneously
- *    with already-loaded data, avoiding visual layout pop-in and spinner flashes
- * 3. Cost & Network Reduction: Eliminates redundant Firestore reads across every page navigation
- * 4. Real-time Reactivity: Powered by Firestore `onSnapshot` listeners, so account balance changes
- *    or newly created categories propagate immediately to every open component
+ * @purpose Shared reference data provider caching accounts, categories, contacts, and transactions in memory with real-time listeners.
  */
 export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const { user } = useAuth();
@@ -149,45 +159,52 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         };
     }, [user]);
 
-    // O(1) Fast ID lookup maps
-    const accountMap = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts]);
-    const categoryMap = useMemo(() => new Map(categories.map(c => [c.id, c])), [categories]);
-    const contactMap = useMemo(() => new Map(contacts.map(c => [c.id, c])), [contacts]);
-
-    const getAccountById = useCallback((id: string | undefined | null) => {
+    const getAccountById = useCallback((id: string | undefined | null): Account | undefined => {
         if (!id) return undefined;
-        return accountMap.get(id);
-    }, [accountMap]);
+        return accounts.find(a => a.id === id);
+    }, [accounts]);
 
-    const getCategoryById = useCallback((id: string | undefined | null) => {
+    const getCategoryById = useCallback((id: string | undefined | null): Category | undefined => {
         if (!id) return undefined;
-        return categoryMap.get(id);
-    }, [categoryMap]);
+        return categories.find(c => c.id === id);
+    }, [categories]);
 
-    const getContactById = useCallback((id: string | undefined | null) => {
+    const getContactById = useCallback((id: string | undefined | null): Contact | undefined => {
         if (!id) return undefined;
-        return contactMap.get(id);
-    }, [contactMap]);
+        return contacts.find(c => c.id === id);
+    }, [contacts]);
 
     const refreshAccounts = useCallback(async () => {
         if (!user) return;
-        const accs = await getAccounts(user.uid);
-        setAccounts(accs);
+        try {
+            const accs = await getAccounts(user.uid);
+            setAccounts(accs);
+        } catch (err) {
+            console.error('Manual refreshAccounts failed', err);
+        }
     }, [user]);
 
     const refreshCategories = useCallback(async () => {
         if (!user) return;
-        const cats = await getCategories(user.uid);
-        setCategories(cats);
+        try {
+            const cats = await getCategories(user.uid);
+            setCategories(cats);
+        } catch (err) {
+            console.error('Manual refreshCategories failed', err);
+        }
     }, [user]);
 
     const refreshContacts = useCallback(async () => {
         if (!user) return;
-        const cnts = await getContacts(user.uid);
-        setContacts(cnts);
+        try {
+            const cnts = await getContacts(user.uid);
+            setContacts(cnts);
+        } catch (err) {
+            console.error('Manual refreshContacts failed', err);
+        }
     }, [user]);
 
-    const value = useMemo(() => ({
+    const value = useMemo<FinancialDataContextType>(() => ({
         accounts,
         categories,
         contacts,
@@ -222,6 +239,9 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
     );
 };
 
+/**
+ * @purpose Hook to consume central financial data cache, entity lookups, and manual refresh triggers.
+ */
 // eslint-disable-next-line react-refresh/only-export-components
 export const useFinancialData = (): FinancialDataContextType => {
     const context = useContext(FinancialDataContext);

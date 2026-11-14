@@ -1,3 +1,13 @@
+/**
+ * @purpose Debt Tracker and Counterparty Receivables/Payables Management Page.
+ *          Provides unified interface for contact directory, IOU records, partial debt settlements,
+ *          settlement payment history, and payment reversibility.
+ *
+ * @primitive DebtTrackerPage (Domain: EXP)
+ *
+ * @sideEffects Mutates contacts, debt records, accounts, and debt payments in Firestore.
+ */
+
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
@@ -194,6 +204,9 @@ function DebtPaymentHistoryDrawer({
 // -----------------------------------------------------------------------------
 // Main DebtTrackerPage Component
 // -----------------------------------------------------------------------------
+/**
+ * @purpose Main DebtTrackerPage component rendering contacts directory, outstanding debt records, and settlement modals.
+ */
 export default function DebtTrackerPage() {
     const { user } = useAuth();
     const { contacts, accounts } = useFinancialData();

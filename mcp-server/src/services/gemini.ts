@@ -1,3 +1,17 @@
+/**
+ * @purpose Multimodal intelligence service wrapping Google Gen AI SDK for OCR receipt parsing and verbatim speech-to-text transcription.
+ *
+ * @primitive Multimodal Gemini Service
+ *
+ * @invariant 1. Must check weekly AI usage limits before model execution.
+ * @invariant 2. Must record token consumption in Firestore after successful calls.
+ * @invariant 3. Speech transcription must remain verbatim without translation or grammar correction.
+ *
+ * @sideEffects Calls external Gemini API via Vertex AI; writes usage token records to Firestore.
+ *
+ * @whyNot Direct client API calls: Centralizing Gemini calls in the MCP server protects API credentials, enforces usage quotas, and normalizes structured schemas.
+ */
+
 import { GoogleGenAI, Type, Schema } from '@google/genai';
 import { recordUsage, checkUsageLimits } from '../usage.js';
 import { handleGetAccounts } from '../tools/accounts.js';
@@ -15,6 +29,9 @@ const ai = new GoogleGenAI({
 // 1. DATA TYPES & SCHEMAS
 // -----------------------------------------------------------------------------
 
+/**
+ * @purpose Itemized line-item extracted from a receipt image with pricing and suggested category.
+ */
 export interface ReceiptItem {
     id: string;
     name: string;
@@ -27,6 +44,9 @@ export interface ReceiptItem {
     categoryId?: string;
 }
 
+/**
+ * @purpose Structured breakdown of parsed receipt data including merchant, date, tax, subtotal, and items.
+ */
 export interface ReceiptBreakdown {
     merchant: string;
     date: string;
@@ -80,8 +100,8 @@ const ReceiptBreakdownSchema: Schema = {
 // -----------------------------------------------------------------------------
 
 /**
- * Parses a receipt image using Gemini 2.5 Flash with high visual resolution.
- * Automatically checks weekly usage limits and records token consumption.
+ * @purpose Parses a receipt image using Gemini 2.5 Flash with high visual resolution.
+ *          Automatically checks weekly usage limits and records token consumption.
  */
 export async function parseReceiptWithGemini(
     userId: string,
@@ -200,9 +220,9 @@ Generate unique item IDs like item-1, item-2, etc.`;
 // -----------------------------------------------------------------------------
 
 /**
- * Builds acoustic disambiguation hints for voice transcription from the user's
- * Firestore accounts and categories, merged with optional client-supplied hints.
- * Firestore failures are logged and degrade gracefully to client hints only.
+ * @purpose Builds acoustic disambiguation hints for voice transcription from the user's
+ *          Firestore accounts and categories, merged with optional client-supplied hints.
+ *          Firestore failures are logged and degrade gracefully to client hints only.
  */
 export async function buildVoiceHints(userId: string, clientHints: unknown): Promise<string[]> {
     // 1. Sanitize client hints: if not an array, treat as []; keep only string, trim, non-empty, <= 80 chars
@@ -265,9 +285,9 @@ export async function buildVoiceHints(userId: string, clientHints: unknown): Pro
 // -----------------------------------------------------------------------------
 
 /**
- * Transcribes user voice audio verbatim using Gemini Flash models with zero temperature.
- * Strictly adheres to verbatim speech-to-text without translation of Taglish/Tagalog
- * and without grammar corrections, using acoustic context hints for proper nouns.
+ * @purpose Transcribes user voice audio verbatim using Gemini Flash models with zero temperature.
+ *          Strictly adheres to verbatim speech-to-text without translation of Taglish/Tagalog
+ *          and without grammar corrections, using acoustic context hints for proper nouns.
  */
 export async function transcribeAudioWithGemini(
     userId: string,
