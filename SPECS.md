@@ -313,6 +313,22 @@ The copilot agent must enforce these rules at all times:
 - [x] Bidirectional Atomic Reversal: Deleting a transaction or debt record atomically rolls back account balances, contact balances, and linked opposite documents in `transactions` or `debt_records` with zero orphan records
 - [x] GAAP Financial Statements: Both whole-transaction debts and itemized receivable split amounts are strictly excluded from Operating Expenses on `/insights` (P&L and 12-Month Annual Overview), routing into Non-Operating Financing cash flows
 
+---
+
+### F16: Shared Subscription Escrow & Unearned Revenue
+
+**Status**: ✅ Completed
+
+**Description**: Standalone shared recurring subscription pool sub-ledger on `/debts` (`Shared Pools / Escrow` 3rd tab) for tracking multi-member recurring subscriptions (e.g., YouTube Premium Family, Netflix, Spotify, Amazon Prime). Supports advance member deposits held as Unearned Revenue liabilities, automatic drawdown on master bill payments, automatic Accounts Receivable creation for shortfalls, and GAAP financial statement alignment. Related to GitHub Issue [#25](https://github.com/imaerafukien/expense-tracker/issues/25) / Linear `AGE-19`.
+
+**Acceptance Criteria**:
+- [x] Dedicated Subledger & 3rd Tab on `/debts`: Shared recurring pools (`SubscriptionPool`, `EscrowMember`, `EscrowLedgerEntry`) rendered as the 3rd tab on `DebtTrackerPage.tsx`, displaying pool cards, seat runway pills (`₱384 · 6.0 mos`), and quick actions (`Pay Bill`, `+ Deposit`, `Refund`, `History`).
+- [x] Leaf-Account Default Pre-Selection Invariant: Account pickers in `EscrowModals.tsx` reuse `AccountHierarchyOptions.tsx` and pre-select `pool.defaultAccountId`, falling back to global `isDefault` leaf account. Parent group headers are strictly disabled and rejected.
+- [x] Unearned Revenue Advance Deposits: Member advance deposits into a leaf account yield ₱0 operating revenue and appear under `2. Liabilities -> Unearned Revenue (Held Subscription Escrow)` on the Balance Sheet, leaving net worth unchanged.
+- [x] Master Bill Drawdowns & Shortfall A/R: When paying the pool's monthly master bill from a leaf account, active member shares draw down held escrow first. Any uncovered member share automatically creates a linked Accounts Receivable `DebtRecord` (`isSplitItem: true`), keeping the host's net operating expense strictly equal to their personal share.
+- [x] Bidirectional Atomic Reversal: Reverting an escrow entry or deleting a linked transaction atomically rolls back leaf account balance, member escrow balances, auto-created shortfall receivables, and contact balances with zero orphan records.
+- [x] Contact Deletion Guard: Contacts holding non-zero pool escrow cannot be deleted until their escrow credit is refunded or drawn down.
+
 
 ---
 

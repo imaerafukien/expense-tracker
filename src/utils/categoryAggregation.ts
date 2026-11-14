@@ -16,6 +16,7 @@
  */
 
 import type { Transaction } from '../firebase/transactions';
+import { getEscrowBillOffsetAmount } from './escrowAccounting.ts';
 
 /**
  * @purpose Category amount breakdown line representing total expenditure assigned to a specific category.
@@ -87,16 +88,19 @@ export function getReceivableSplitAmount(tx: Transaction): number {
  */
 export function getCategoryAmounts(tx: Transaction): CategoryAmount[] {
     const receivableSum = getReceivableSplitAmount(tx);
+    const escrowOffset = getEscrowBillOffsetAmount(tx);
 
     const hasSplits = Array.isArray(tx.categorySplits) && tx.categorySplits.length > 0;
     const hasItems = Array.isArray(tx.itemizedBreakdown) && tx.itemizedBreakdown.length > 0;
 
     if (!hasSplits && !hasItems) {
+        const netAmount = Math.max(0, Math.round((tx.amount - escrowOffset) * 100) / 100);
+        if (netAmount <= 0) return [];
         return [
             {
                 category: tx.category || 'General Expense',
                 categoryId: tx.categoryId,
-                amount: tx.amount
+                amount: netAmount
             }
         ];
     }
@@ -163,7 +167,7 @@ export function getCategoryAmounts(tx: Transaction): CategoryAmount[] {
         }
     }
 
-    const effectiveOperatingTotal = Math.max(0, Math.round((tx.amount - receivableSum) * 100) / 100);
+    const effectiveOperatingTotal = Math.max(0, Math.round((tx.amount - receivableSum - escrowOffset) * 100) / 100);
     const discrepancy = Math.round((effectiveOperatingTotal - operatingItemsTotal) * 100) / 100;
 
     if (Math.abs(discrepancy) >= 0.01) {

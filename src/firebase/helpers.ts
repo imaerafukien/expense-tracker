@@ -210,17 +210,19 @@ export function calculateContactBalanceAfterDebtEdit(
  *
  * @primitive Contact (Domain: EXP)
  *
- * @invariant Contacts with non-zero balance (|currentBalance| >= 0.01) or active debts cannot be deleted.
+ * @invariant Contacts with non-zero balance (|currentBalance| >= 0.01), active debts, or active held subscription escrow cannot be deleted.
  *
  * @sideEffects Pure validation; zero mutations.
  *
  * @param contact Contact with current balance.
  * @param activeDebtsCount Number of active debt records linked to contact.
+ * @param activePoolEscrowBalance Sum of non-zero escrow held by contact across subscription pools.
  * @returns Object with canDelete boolean and rejection reason.
  */
 export function canDeleteContactSafely(
     contact: { currentBalance: number },
-    activeDebtsCount: number
+    activeDebtsCount: number,
+    activePoolEscrowBalance: number = 0
 ): { canDelete: boolean; reason?: string } {
     if (Math.abs(contact.currentBalance) >= 0.01) {
         return {
@@ -232,6 +234,12 @@ export function canDeleteContactSafely(
         return {
             canDelete: false,
             reason: `Cannot delete contact with ${activeDebtsCount} active debt record(s). Settle or delete all records first.`
+        };
+    }
+    if (Math.abs(activePoolEscrowBalance) >= 0.01) {
+        return {
+            canDelete: false,
+            reason: `Cannot delete contact with ₱${Math.abs(activePoolEscrowBalance).toFixed(2)} in held subscription escrow. Please refund or draw down their pool balance first.`
         };
     }
     return { canDelete: true };

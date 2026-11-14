@@ -17,9 +17,15 @@ import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import PeriodSelector from '../components/PeriodSelector';
 import { formatCurrency } from '../utils/formatters';
-import { getInvestments } from '../firebase/db';
+import { getInvestments, subscribeToSubscriptionPools } from '../firebase/db';
 import type { InvestmentHolding } from '../firebase/db';
+import type { SubscriptionPool } from '../types/accounting';
 import { getCategoryAmounts, getReceivableSplitAmount } from '../utils/categoryAggregation';
+import {
+    isEscrowFinancingTransaction,
+    getEscrowBillOffsetAmount,
+    aggregateUnearnedRevenueLiability
+} from '../utils/escrowAccounting';
 import { getLeafAccounts } from '../utils/accountHierarchy';
 import {
     buildHierarchicalCategoryBreakdown,
@@ -52,6 +58,7 @@ export default function InsightsPage() {
 
     const [activeTab, setActiveTab] = useState<'income_stmt' | 'balance_sheet' | 'annual_matrix' | 'categories'>('income_stmt');
     const [investments, setInvestments] = useState<InvestmentHolding[]>([]);
+    const [subscriptionPools, setSubscriptionPools] = useState<SubscriptionPool[]>([]);
 
     useEffect(() => {
         if (!user) return;
@@ -63,8 +70,17 @@ export default function InsightsPage() {
             })
             .catch(err => console.error('Error loading investments for statements:', err));
 
+        const unsubPools = subscribeToSubscriptionPools(
+            user.uid,
+            (pools) => {
+                if (!cancelled) setSubscriptionPools(pools);
+            },
+            (err) => console.error('Error subscribing to subscription pools:', err)
+        );
+
         return () => {
             cancelled = true;
+            unsubPools();
         };
     }, [user]);
 
@@ -114,6 +130,14 @@ export default function InsightsPage() {
                 }
                 return;
             }
+            if (isEscrowFinancingTransaction(t)) {
+                if (t.type === 'income') {
+                    debtBorrowingsInflows += t.amount;
+                } else if (t.type === 'expense') {
+                    debtRepaymentsOutflows += t.amount;
+                }
+                return;
+            }
 
             if (t.type === 'income') {
                 totalRevenue += t.amount;
@@ -123,11 +147,11 @@ export default function InsightsPage() {
                     amount: t.amount
                 });
             } else if (t.type === 'expense') {
-                const splitReceivables = getReceivableSplitAmount(t);
-                const operatingAmount = Math.max(0, t.amount - splitReceivables);
+                const nonOpOffset = getReceivableSplitAmount(t) + getEscrowBillOffsetAmount(t);
+                const operatingAmount = Math.max(0, t.amount - nonOpOffset);
                 totalExpense += operatingAmount;
-                if (splitReceivables > 0) {
-                    debtAdvancesOutflows += splitReceivables;
+                if (nonOpOffset > 0) {
+                    debtAdvancesOutflows += nonOpOffset;
                 }
 
                 const categoryBreakdown = getCategoryAmounts(t);
@@ -225,7 +249,10 @@ export default function InsightsPage() {
             .map(c => ({ contactId: c.id || c.name, contactName: c.name, balance: Math.abs(c.currentBalance) }));
         const totalPayables = payables.reduce((sum, c) => sum + c.balance, 0);
 
-        const totalLiabilities = totalCreditCards + totalPayables;
+        // Unearned Revenue: Held Subscription Escrow liabilities
+        const { items: unearnedRevenue, totalUnearnedRevenue } = aggregateUnearnedRevenueLiability(subscriptionPools);
+
+        const totalLiabilities = totalCreditCards + totalPayables + totalUnearnedRevenue;
 
         // EQUITY: Net Worth (Assets - Liabilities)
         const netWorth = totalAssets - totalLiabilities;
@@ -243,11 +270,13 @@ export default function InsightsPage() {
             totalCreditCards,
             payables,
             totalPayables,
+            unearnedRevenue,
+            totalUnearnedRevenue,
             totalLiabilities,
             netWorth,
             isBalanced
         };
-    }, [accounts, contacts, investments]);
+    }, [accounts, contacts, investments, subscriptionPools]);
 
     // -------------------------------------------------------------------------
     // 12-Month Annual Overview Matrix Calculation
@@ -277,8 +306,8 @@ export default function InsightsPage() {
             const d = tx.date instanceof Date ? tx.date : new Date(tx.date);
             const m = d.getMonth();
             if (m >= 0 && m < 12) {
-                // Debt repayments, Debt/Receivable advances/borrowings, and Investment capital transfers are financing / balance sheet flows, not operating revenue or expense
-                if (tx.category === 'Debt Repayment' || tx.category === 'Debt / Receivable' || tx.debtType || tx.category === 'Investments') return;
+                // Debt repayments, Debt/Receivable advances/borrowings, Investment capital transfers, and Escrow financing are financing / balance sheet flows, not operating revenue or expense
+                if (tx.category === 'Debt Repayment' || tx.category === 'Debt / Receivable' || tx.debtType || tx.category === 'Investments' || isEscrowFinancingTransaction(tx)) return;
 
                 if (tx.type === 'income') {
                     monthlyStats[m].income += tx.amount;
@@ -289,8 +318,8 @@ export default function InsightsPage() {
                         amount: tx.amount
                     });
                 } else if (tx.type === 'expense') {
-                    const splitReceivables = getReceivableSplitAmount(tx);
-                    const operatingAmount = Math.max(0, tx.amount - splitReceivables);
+                    const nonOpOffset = getReceivableSplitAmount(tx) + getEscrowBillOffsetAmount(tx);
+                    const operatingAmount = Math.max(0, tx.amount - nonOpOffset);
                     monthlyStats[m].expense += operatingAmount;
                     const categoryBreakdown = getCategoryAmounts(tx);
                     categoryBreakdown.forEach(({ category, categoryId, amount }) => {
@@ -616,7 +645,7 @@ export default function InsightsPage() {
                                     <div className="card-body">
                                         <div className="card-amount">{formatCurrency(balanceSheet.totalLiabilities)}</div>
                                         <div className="card-trend trend-down">
-                                            <span>Credit Cards & Payables</span>
+                                            <span>Credit Cards, Payables & Escrow</span>
                                         </div>
                                     </div>
                                 </div>
@@ -785,6 +814,33 @@ export default function InsightsPage() {
                                                 <tr style={{ fontStyle: 'italic' }}>
                                                     <td>Subtotal Payables</td>
                                                     <td className="amount-col">{formatCurrency(balanceSheet.totalPayables)}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+
+                                        <table className="statement-table">
+                                            <thead>
+                                                <tr>
+                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>UNEARNED REVENUE (HELD SUBSCRIPTION ESCROW)</th>
+                                                    <th></th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {balanceSheet.unearnedRevenue && balanceSheet.unearnedRevenue.length > 0 ? (
+                                                    balanceSheet.unearnedRevenue.map(u => (
+                                                        <tr key={u.poolId}>
+                                                            <td>{u.poolName}</td>
+                                                            <td className="amount-col" style={{ color: '#f87171' }}>{formatCurrency(u.balance)}</td>
+                                                        </tr>
+                                                    ))
+                                                ) : (
+                                                    <tr>
+                                                        <td colSpan={2} style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No held subscription escrow liabilities.</td>
+                                                    </tr>
+                                                )}
+                                                <tr style={{ fontStyle: 'italic' }}>
+                                                    <td>Subtotal Unearned Revenue (Escrow)</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalUnearnedRevenue || 0)}</td>
                                                 </tr>
                                             </tbody>
                                         </table>

@@ -1,0 +1,481 @@
+/**
+ * @purpose Imperative modal suite for managing shared subscription escrow pools and member balances:
+ *          PoolFormModal (create/edit pool & member seats), EscrowDepositModal (advance member deposits with runway presets),
+ *          PayPoolBillModal (master bill drawdown with shortfall preview), and EscrowRefundModal (early exit refunds).
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ *
+ * @invariant 1. Account selectors reuse AccountHierarchyOptions and pre-select pool.defaultAccountId falling back
+ *              to the user's global isDefault leaf account. Parent group headers are strictly disabled.
+ * @invariant 2. Advance deposits create Unearned Revenue transactions without generating operating income.
+ * @invariant 3. Master bill drawdowns auto-create shortfall Accounts Receivable DebtRecords for underfunded seats.
+ *
+ * @sideEffects Commits Firestore mutations to `subscription_pools`, `escrow_entries`, `transactions`, `debt_records`,
+ *              `accounts`, and `contacts` collections.
+ */
+
+import { useState, useImperativeHandle, type Ref, type ReactNode } from 'react';
+import { X, Trash2 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { useFinancialData } from '../../context/FinancialDataContext';
+import { formatCurrency } from '../../utils/formatters';
+import type { SubscriptionPool, EscrowMember } from '../../types/accounting';
+import {
+    createSubscriptionPool,
+    updateSubscriptionPool,
+    recordEscrowDeposit,
+    paySubscriptionPoolBill,
+    refundEscrowMember
+} from '../../firebase/subscriptionPools';
+import {
+    resolveDefaultPoolLeafAccountId,
+    calculateMasterBillDrawdown
+} from '../../utils/escrowAccounting';
+import AccountHierarchyOptions from './AccountHierarchyOptions';
+
+/**
+ * @purpose Imperative handle for opening the Pool creation/edit modal.
+ */
+export interface PoolFormModalHandle {
+    open: (pool?: SubscriptionPool) => void;
+}
+
+/**
+ * @purpose Imperative handle for opening the Escrow Deposit modal.
+ */
+export interface EscrowDepositModalHandle {
+    open: (pool: SubscriptionPool, member?: EscrowMember) => void;
+}
+
+/**
+ * @purpose Imperative handle for opening the Pay Pool Bill modal.
+ */
+export interface PayPoolBillModalHandle {
+    open: (pool: SubscriptionPool) => void;
+}
+
+/**
+ * @purpose Imperative handle for opening the Escrow Refund modal.
+ */
+export interface EscrowRefundModalHandle {
+    open: (pool: SubscriptionPool, member?: EscrowMember) => void;
+}
+
+/**
+ * @purpose Reusable dialog wrapper for escrow modals providing consistent backdrop and header chrome.
+ */
+function EscrowModalDialog({
+    isOpen,
+    onClose,
+    title,
+    children,
+    isLarge
+}: {
+    isOpen: boolean;
+    onClose: () => void;
+    title: string;
+    children: ReactNode;
+    isLarge?: boolean;
+}) {
+    if (!isOpen) return null;
+    return (
+        <div className="modal-overlay">
+            <div className={`modal-card ${isLarge ? 'modal-lg' : ''}`}>
+                <div className="modal-header">
+                    <h2>{title}</h2>
+                    <button type="button" className="btn-close" onClick={onClose}><X size={18} /></button>
+                </div>
+                {children}
+            </div>
+        </div>
+    );
+}
+
+/**
+ * @purpose Modal for creating or editing a shared subscription pool, setting seat costs and member contacts.
+ */
+export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>; onSaved?: () => Promise<void> | void }) {
+    const { user } = useAuth();
+    const { accounts, contacts } = useFinancialData();
+    const [isOpen, setIsOpen] = useState(false);
+    const [editingPool, setEditingPool] = useState<SubscriptionPool | null>(null);
+    const [name, setName] = useState('');
+    const [monthlyCost, setMonthlyCost] = useState('384');
+    const [hostMonthlyShare, setHostMonthlyShare] = useState('64');
+    const [defaultCategory, setDefaultCategory] = useState('Subscriptions');
+    const [defaultAccountId, setDefaultAccountId] = useState('');
+    const [billingDay, setBillingDay] = useState('1');
+    const [notes, setNotes] = useState('');
+    const [members, setMembers] = useState<EscrowMember[]>([]);
+    const [error, setError] = useState<string | null>(null);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+
+    useImperativeHandle(ref, () => ({
+        open: (pool?: SubscriptionPool) => {
+            setError(null);
+            setEditingPool(pool || null);
+            setName(pool?.name || '');
+            setMonthlyCost(pool ? pool.monthlyCost.toString() : '384');
+            setHostMonthlyShare(pool ? pool.hostMonthlyShare.toString() : '64');
+            setDefaultCategory(pool?.defaultCategory || 'Subscriptions');
+            setDefaultAccountId(pool?.defaultAccountId || resolveDefaultPoolLeafAccountId(accounts) || '');
+            setBillingDay(pool?.billingDay ? pool.billingDay.toString() : '1');
+            setNotes(pool?.notes || '');
+            setMembers(pool?.members ? [...pool.members] : []);
+            setIsOpen(true);
+        }
+    }), [accounts]);
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!user) return;
+        setError(null);
+        const costNum = Number(monthlyCost);
+        const hostShareNum = Number(hostMonthlyShare);
+        if (!name.trim()) return setError('Pool name is required.');
+        if (costNum <= 0) return setError('Monthly cost must be greater than zero.');
+
+        setIsSubmitting(true);
+        try {
+            const selectedAccount = accounts.find(a => a.id === defaultAccountId);
+            const payload = {
+                name: name.trim(), monthlyCost: costNum, hostMonthlyShare: hostShareNum,
+                defaultCategory: defaultCategory.trim() || 'Subscriptions', defaultAccountId: defaultAccountId || undefined,
+                defaultAccountName: selectedAccount?.name, billingDay: billingDay ? Number(billingDay) : undefined,
+                notes: notes.trim() || undefined, members
+            };
+            if (editingPool?.id) {
+                await updateSubscriptionPool(user.uid, editingPool.id, payload);
+            } else {
+                await createSubscriptionPool({ userId: user.uid, ...payload });
+            }
+            if (onSaved) await onSaved();
+            setIsOpen(false);
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : 'Failed to save pool.');
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    return (
+        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={editingPool ? 'Edit Subscription Pool' : 'New Shared Subscription Pool'} isLarge>
+            <form onSubmit={handleSubmit} className="modal-body">
+                {error && <div className="error-banner">{error}</div>}
+                <div className="form-grid-2">
+                    <div className="form-group"><label>Pool Name *</label><input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. YouTube Family" required /></div>
+                    <div className="form-group"><label>Full Monthly Bill (₱) *</label><input type="number" step="0.01" min="0" value={monthlyCost} onChange={e => setMonthlyCost(e.target.value)} required /></div>
+                </div>
+                <div className="form-grid-2">
+                    <div className="form-group"><label>Host Monthly Share (₱) *</label><input type="number" step="0.01" min="0" value={hostMonthlyShare} onChange={e => setHostMonthlyShare(e.target.value)} required /></div>
+                    <div className="form-group"><label>Billing Day of Month (1-31)</label><input type="number" min="1" max="31" value={billingDay} onChange={e => setBillingDay(e.target.value)} /></div>
+                </div>
+                <div className="form-grid-2">
+                    <div className="form-group">
+                        <label>Default Payment Account</label>
+                        <select value={defaultAccountId} onChange={e => setDefaultAccountId(e.target.value)}>
+                            <option value="">Auto-fallback to Default Leaf Account</option>
+                            <AccountHierarchyOptions accounts={accounts} />
+                        </select>
+                    </div>
+                    <div className="form-group"><label>Category</label><input type="text" value={defaultCategory} onChange={e => setDefaultCategory(e.target.value)} /></div>
+                </div>
+                <div className="form-group">
+                    <label>Pool Members ({members.length})</label>
+                    <select onChange={e => {
+                        const c = contacts.find(x => x.id === e.target.value);
+                        if (c && !members.some(m => m.contactId === c.id)) {
+                            setMembers([...members, { contactId: c.id!, contactName: c.name, monthlyShare: Number(hostMonthlyShare) || 64, escrowBalance: 0, isActive: true }]);
+                        }
+                        e.target.value = '';
+                    }} defaultValue="">
+                        <option value="" disabled>+ Add Contact as Pool Member...</option>
+                        {contacts.filter(c => !members.some(m => m.contactId === c.id)).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                    {members.length > 0 && (
+                        <div className="members-table-wrap">
+                            <table className="members-form-table">
+                                <thead><tr><th>Member</th><th>Share (₱)</th><th>Current Escrow</th><th>Action</th></tr></thead>
+                                <tbody>
+                                    {members.map(m => (
+                                        <tr key={m.contactId}>
+                                            <td>{m.contactName}</td>
+                                            <td><input type="number" step="0.01" min="0" value={m.monthlyShare} onChange={e => setMembers(members.map(x => x.contactId === m.contactId ? { ...x, monthlyShare: Number(e.target.value) } : x))} /></td>
+                                            <td>{formatCurrency(m.escrowBalance || 0)}</td>
+                                            <td><button type="button" className="btn-icon danger" onClick={() => setMembers(members.filter(x => x.contactId !== m.contactId))}><Trash2 size={14} /></button></td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+                <div className="modal-actions">
+                    <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
+                    <button type="submit" className="btn-primary" disabled={isSubmitting}>{isSubmitting ? 'Saving...' : (editingPool ? 'Update Pool' : 'Create Pool')}</button>
+                </div>
+            </form>
+        </EscrowModalDialog>
+    );
+}
+
+/**
+ * @purpose Modal for recording advance member escrow deposits with quick month-runway presets.
+ */
+export function EscrowDepositModal({ ref, onSaved }: { ref: Ref<EscrowDepositModalHandle>; onSaved?: () => Promise<void> | void }) {
+    const { user } = useAuth();
+    const { accounts } = useFinancialData();
+    const [isOpen, setIsOpen] = useState(false);
+    const [pool, setPool] = useState<SubscriptionPool | null>(null);
+    const [contactId, setContactId] = useState('');
+    const [amount, setAmount] = useState('');
+    const [accountId, setAccountId] = useState('');
+    const [date, setDate] = useState('');
+    const [note, setNote] = useState('');
+    const [error, setError] = useState<string | null>(null);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+
+    useImperativeHandle(ref, () => ({
+        open: (targetPool: SubscriptionPool, member?: EscrowMember) => {
+            setError(null);
+            setPool(targetPool);
+            const m = member || (targetPool.members && targetPool.members[0]);
+            setContactId(m?.contactId || '');
+            setAmount((m?.monthlyShare || 64).toString());
+            setAccountId(resolveDefaultPoolLeafAccountId(accounts, targetPool.defaultAccountId) || '');
+            setDate(new Date().toISOString().split('T')[0]);
+            setNote('');
+            setIsOpen(true);
+        }
+    }), [accounts]);
+
+    const activeMember = pool?.members?.find(m => m.contactId === contactId);
+    const share = activeMember?.monthlyShare || 64;
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!user || !pool?.id) return;
+        setError(null);
+        const dep = Number(amount);
+        if (dep <= 0) return setError('Deposit amount must be greater than zero.');
+        if (!accountId) return setError('Please select a leaf account.');
+
+        setIsSubmitting(true);
+        try {
+            await recordEscrowDeposit(user.uid, { poolId: pool.id, contactId, amount: dep, accountId, date: date ? new Date(date) : undefined, note: note.trim() || undefined });
+            if (onSaved) await onSaved();
+            setIsOpen(false);
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : 'Failed to record deposit.');
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    return (
+        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Record Deposit — ${pool?.name || ''}`}>
+            <form onSubmit={handleSubmit} className="modal-body">
+                {error && <div className="error-banner">{error}</div>}
+                <div className="form-group">
+                    <label>Member *</label>
+                    <select value={contactId} onChange={e => {
+                        setContactId(e.target.value);
+                        const m = pool?.members.find(x => x.contactId === e.target.value);
+                        if (m) setAmount(m.monthlyShare.toString());
+                    }}>
+                        {pool?.members.map(m => <option key={m.contactId} value={m.contactId}>{m.contactName} (Held: {formatCurrency(m.escrowBalance || 0)})</option>)}
+                    </select>
+                </div>
+                <div className="form-group">
+                    <label>Deposit Amount (₱) *</label>
+                    <input type="number" step="0.01" min="0" value={amount} onChange={e => setAmount(e.target.value)} required />
+                    <div className="preset-pill-row">
+                        {[1, 3, 6, 12].map(mult => (
+                            <button key={mult} type="button" className="preset-pill" onClick={() => setAmount((share * mult).toString())}>
+                                {mult === 12 ? '1 Yr' : `${mult} Mos`} ({formatCurrency(share * mult)})
+                            </button>
+                        ))}
+                    </div>
+                </div>
+                <div className="form-group"><label>Destination Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>
+                <div className="form-group"><label>Date</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+                <div className="form-group"><label>Notes (Optional)</label><input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. Paid via GCash" /></div>
+                <div className="modal-actions">
+                    <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
+                    <button type="submit" className="btn-primary" disabled={isSubmitting}>{isSubmitting ? 'Recording...' : 'Record Deposit'}</button>
+                </div>
+            </form>
+        </EscrowModalDialog>
+    );
+}
+
+/**
+ * @purpose Modal for paying a pool's master recurring bill and drawing down held member escrow balances.
+ */
+export function PayPoolBillModal({ ref, onSaved }: { ref: Ref<PayPoolBillModalHandle>; onSaved?: () => Promise<void> | void }) {
+    const { user } = useAuth();
+    const { accounts } = useFinancialData();
+    const [isOpen, setIsOpen] = useState(false);
+    const [pool, setPool] = useState<SubscriptionPool | null>(null);
+    const [accountId, setAccountId] = useState('');
+    const [date, setDate] = useState('');
+    const [note, setNote] = useState('');
+    const [error, setError] = useState<string | null>(null);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+
+    useImperativeHandle(ref, () => ({
+        open: (targetPool: SubscriptionPool) => {
+            setError(null);
+            setPool(targetPool);
+            setAccountId(resolveDefaultPoolLeafAccountId(accounts, targetPool.defaultAccountId) || '');
+            setDate(new Date().toISOString().split('T')[0]);
+            setNote('');
+            setIsOpen(true);
+        }
+    }), [accounts]);
+
+    const preview = pool ? calculateMasterBillDrawdown({ monthlyCost: pool.monthlyCost, hostMonthlyShare: pool.hostMonthlyShare, members: pool.members || [] }) : null;
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!user || !pool?.id) return;
+        setError(null);
+        if (!accountId) return setError('Please select a leaf payment account.');
+
+        setIsSubmitting(true);
+        try {
+            await paySubscriptionPoolBill(user.uid, { poolId: pool.id, accountId, date: date ? new Date(date) : undefined, note: note.trim() || undefined });
+            if (onSaved) await onSaved();
+            setIsOpen(false);
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : 'Failed to pay bill.');
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    return (
+        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Pay Master Bill — ${pool?.name || ''}`} isLarge>
+            <form onSubmit={handleSubmit} className="modal-body">
+                {error && <div className="error-banner">{error}</div>}
+                {preview && (
+                    <>
+                        <div className="bill-summary-banner">
+                            <div className="summary-stat"><span className="stat-label">Master Bill</span><span className="stat-val">{formatCurrency(pool?.monthlyCost || 0)}</span></div>
+                            <div className="summary-stat"><span className="stat-label">Prepaid Drawn</span><span className="stat-val text-success">-{formatCurrency(preview.totalEscrowDrawn)}</span></div>
+                            <div className="summary-stat"><span className="stat-label">Shortfall A/R</span><span className="stat-val text-warning">+{formatCurrency(preview.totalShortfallReceivable)}</span></div>
+                            <div className="summary-stat"><span className="stat-label">Host Net Expense</span><span className="stat-val text-primary">{formatCurrency(preview.hostOperatingShare)}</span></div>
+                        </div>
+                        <div className="drawdown-breakdown-wrap">
+                            <h3>Member Drawdown Breakdown</h3>
+                            <table className="members-form-table">
+                                <thead><tr><th>Member</th><th>Share</th><th>Escrow Drawn</th><th>Shortfall</th></tr></thead>
+                                <tbody>
+                                    {preview.memberDrawdowns.map(dd => (
+                                        <tr key={dd.contactId}>
+                                            <td>{dd.contactName}</td><td>{formatCurrency(dd.shareAmount)}</td>
+                                            <td className="text-success">{formatCurrency(dd.escrowDrawn)}</td>
+                                            <td className={dd.shortfallAmount > 0 ? 'text-warning font-semibold' : ''}>{formatCurrency(dd.shortfallAmount)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </>
+                )}
+                <div className="form-group"><label>Payment Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>
+                <div className="form-group"><label>Billing Date</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+                <div className="form-group"><label>Notes (Optional)</label><input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder={`Monthly payment for ${pool?.name || ''}`} /></div>
+                <div className="modal-actions">
+                    <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
+                    <button type="submit" className="btn-primary" disabled={isSubmitting}>{isSubmitting ? 'Processing...' : `Pay ${formatCurrency(pool?.monthlyCost || 0)}`}</button>
+                </div>
+            </form>
+        </EscrowModalDialog>
+    );
+}
+
+/**
+ * @purpose Modal for refunding unused prepaid escrow credit to a pool member upon early exit or cancellation.
+ */
+export function EscrowRefundModal({ ref, onSaved }: { ref: Ref<EscrowRefundModalHandle>; onSaved?: () => Promise<void> | void }) {
+    const { user } = useAuth();
+    const { accounts } = useFinancialData();
+    const [isOpen, setIsOpen] = useState(false);
+    const [pool, setPool] = useState<SubscriptionPool | null>(null);
+    const [contactId, setContactId] = useState('');
+    const [amount, setAmount] = useState('');
+    const [accountId, setAccountId] = useState('');
+    const [date, setDate] = useState('');
+    const [note, setNote] = useState('');
+    const [error, setError] = useState<string | null>(null);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+
+    useImperativeHandle(ref, () => ({
+        open: (targetPool: SubscriptionPool, member?: EscrowMember) => {
+            setError(null);
+            setPool(targetPool);
+            const m = member || targetPool.members.find(x => x.escrowBalance > 0) || targetPool.members[0];
+            setContactId(m?.contactId || '');
+            setAmount((m?.escrowBalance || 0).toString());
+            setAccountId(resolveDefaultPoolLeafAccountId(accounts, targetPool.defaultAccountId) || '');
+            setDate(new Date().toISOString().split('T')[0]);
+            setNote('');
+            setIsOpen(true);
+        }
+    }), [accounts]);
+
+    const activeMember = pool?.members?.find(m => m.contactId === contactId);
+    const maxRefund = activeMember?.escrowBalance || 0;
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!user || !pool?.id) return;
+        setError(null);
+        const refAmount = Number(amount);
+        if (refAmount <= 0) return setError('Refund amount must be greater than zero.');
+        if (refAmount > maxRefund + 0.005) return setError(`Cannot refund more than held balance (${formatCurrency(maxRefund)}).`);
+        if (!accountId) return setError('Please select a leaf account.');
+
+        setIsSubmitting(true);
+        try {
+            await refundEscrowMember(user.uid, { poolId: pool.id, contactId, amount: refAmount, accountId, date: date ? new Date(date) : undefined, note: note.trim() || undefined });
+            if (onSaved) await onSaved();
+            setIsOpen(false);
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : 'Failed to refund escrow.');
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    return (
+        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Refund Escrow — ${pool?.name || ''}`}>
+            <form onSubmit={handleSubmit} className="modal-body">
+                {error && <div className="error-banner">{error}</div>}
+                <div className="form-group">
+                    <label>Member *</label>
+                    <select value={contactId} onChange={e => {
+                        setContactId(e.target.value);
+                        const m = pool?.members.find(x => x.contactId === e.target.value);
+                        if (m) setAmount((m.escrowBalance || 0).toString());
+                    }}>
+                        {pool?.members.map(m => <option key={m.contactId} value={m.contactId}>{m.contactName} (Held: {formatCurrency(m.escrowBalance || 0)})</option>)}
+                    </select>
+                </div>
+                <div className="form-group">
+                    <label>Refund Amount (₱) *</label>
+                    <input type="number" step="0.01" min="0" max={maxRefund} value={amount} onChange={e => setAmount(e.target.value)} required />
+                    <div className="text-muted text-sm mt-1">Available credit: <strong>{formatCurrency(maxRefund)}</strong></div>
+                </div>
+                <div className="form-group"><label>Refund From Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>
+                <div className="form-group"><label>Date</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+                <div className="form-group"><label>Notes (Optional)</label><input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. Early exit refund" /></div>
+                <div className="modal-actions">
+                    <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
+                    <button type="submit" className="btn-primary" disabled={isSubmitting || maxRefund <= 0}>{isSubmitting ? 'Refunding...' : 'Process Refund'}</button>
+                </div>
+            </form>
+        </EscrowModalDialog>
+    );
+}

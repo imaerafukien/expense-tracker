@@ -310,7 +310,23 @@ export const deleteContactSafely = async (
             return data.status !== 'settled' || (data.remainingAmount && data.remainingAmount > 0.005);
         });
 
-        const guard = canDeleteContactSafely(contactData, activeDebts.length);
+        // Check for active subscription pool escrow balances
+        const poolsQuery = query(collection(db, 'users', userId, 'subscription_pools'));
+        const poolsSnap = await getDocs(poolsQuery);
+        let activePoolEscrowBalance = 0;
+        for (const pDoc of poolsSnap.docs) {
+            const pData = pDoc.data();
+            if (pData.isArchived) continue;
+            if (Array.isArray(pData.members)) {
+                for (const m of pData.members) {
+                    if (m.contactId === contactId && typeof m.escrowBalance === 'number' && m.escrowBalance > 0) {
+                        activePoolEscrowBalance += m.escrowBalance;
+                    }
+                }
+            }
+        }
+
+        const guard = canDeleteContactSafely(contactData, activeDebts.length, activePoolEscrowBalance);
         if (!guard.canDelete) {
             throw new Error(guard.reason || 'Cannot delete contact.');
         }

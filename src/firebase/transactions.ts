@@ -31,6 +31,7 @@ import { db } from './config';
 import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
 import type { Account } from './accounts';
 import type { DebtRecord, CategorySplit } from '../types/accounting';
+import { prepareEscrowReversalInTx, applyEscrowReversalInTx } from './subscriptionPools';
 
 export type { CategorySplit };
 
@@ -81,6 +82,14 @@ export interface Transaction {
     debtRecordId?: string;
     debtPaymentId?: string;
     linkedDebtRecordIds?: string[];
+
+    // Linked Subscription Escrow Metadata (AGE-19)
+    escrowPoolId?: string;
+    escrowPoolName?: string;
+    escrowEntryId?: string;
+    escrowEntryType?: 'deposit' | 'bill_drawdown' | 'refund';
+    escrowDrawdownAmount?: number;
+    escrowShortfallAmount?: number;
     createdAt?: Date;
 }
 
@@ -644,8 +653,12 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                 }
             }
 
+            // Linked subscription escrow reversal
+            const escrowReversal = await prepareEscrowReversalInTx(txn, userId, data);
+
             // Phase 2: Writes
             txn.delete(docRef);
+            applyEscrowReversalInTx(txn, escrowReversal);
             if (paymentRef) {
                 txn.delete(paymentRef);
             }
