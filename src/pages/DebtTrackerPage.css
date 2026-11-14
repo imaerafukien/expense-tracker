@@ -580,6 +580,18 @@
     color: #e3b341;
 }
 
+.modal-error-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.65rem 0.85rem;
+    background: rgba(248, 81, 73, 0.15);
+    border: 1px solid rgba(248, 81, 73, 0.4);
+    border-radius: 6px;
+    font-size: 0.8rem;
+    color: var(--danger-fg, #ff7b72);
+}
+
 .manage-contacts-table {
     width: 100%;
     border-collapse: collapse;
@@ -678,7 +690,18 @@
 .summary-chip {
     display: inline-flex;
     align-items: center;
+    gap: 0.45rem;
     font-size: 0.82rem;
+    color: var(--fg-default, #f0f6fc);
+}
+
+.summary-chip svg {
+    flex-shrink: 0;
+    color: var(--accent-fg, #58a6ff);
+}
+
+.summary-chip.text-muted svg {
+    color: var(--fg-muted, #8b949e);
 }
 
 .pool-members-list {
@@ -803,6 +826,32 @@
     gap: 0.5rem;
     flex-wrap: wrap;
     margin-top: auto;
+}
+
+.pool-card-footer .btn-sm,
+.btn-sm {
+    padding: 0.35rem 0.65rem;
+    font-size: 0.78rem;
+    gap: 0.4rem;
+}
+
+.btn-ghost {
+    background: transparent;
+    border: 1px solid var(--border-default, #30363d);
+    color: #c9d1d9;
+    font-weight: 500;
+    cursor: pointer;
+    border-radius: 6px;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.btn-ghost:hover:not(:disabled) {
+    background: var(--canvas-overlay, #21262d);
+    border-color: #8b949e;
+    color: var(--fg-default, #f0f6fc);
 }
 
 .pool-history-drawer {

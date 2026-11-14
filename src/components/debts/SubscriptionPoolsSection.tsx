@@ -141,12 +141,12 @@ function PoolCard({
 
             <div className="pool-escrow-summary">
                 <div className="summary-chip">
-                    <PiggyBank size={16} className="text-primary mr-1" />
+                    <PiggyBank size={16} />
                     <span>Held Escrow: <strong>{formatCurrency(pool.totalEscrowBalance || 0)}</strong></span>
                 </div>
                 {pool.defaultAccountName && (
                     <div className="summary-chip text-muted">
-                        <CreditCard size={14} className="mr-1" />
+                        <CreditCard size={14} />
                         <span>{pool.defaultAccountName}</span>
                     </div>
                 )}
@@ -196,13 +196,13 @@ function PoolCard({
 
             <div className="pool-card-footer">
                 <button className="btn-primary btn-sm flex-center" onClick={onPayBill}>
-                    <CreditCard size={14} className="mr-1" /> Pay Monthly Bill
+                    <CreditCard size={14} /> Pay Monthly Bill
                 </button>
                 <button className="btn-secondary btn-sm flex-center" onClick={() => onDeposit()}>
-                    <PiggyBank size={14} className="mr-1" /> Advance Deposit
+                    <PiggyBank size={14} /> Advance Deposit
                 </button>
                 <button className="btn-ghost btn-sm flex-center" onClick={toggleHistory}>
-                    {isHistoryExpanded ? <ChevronUp size={14} className="mr-1" /> : <ChevronDown size={14} className="mr-1" />}
+                    {isHistoryExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                     History
                 </button>
             </div>

@@ -79,11 +79,11 @@ function EscrowModalDialog({
 }) {
     if (!isOpen) return null;
     return (
-        <div className="modal-overlay">
-            <div className={`modal-card ${isLarge ? 'modal-lg' : ''}`}>
+        <div className="modal-backdrop" onClick={onClose}>
+            <div className={`modal-card ${isLarge ? 'wide-modal' : ''}`} onClick={(e) => e.stopPropagation()}>
                 <div className="modal-header">
-                    <h2>{title}</h2>
-                    <button type="button" className="btn-close" onClick={onClose}><X size={18} /></button>
+                    <h3>{title}</h3>
+                    <button type="button" className="modal-close-btn" onClick={onClose} aria-label="Close"><X size={18} /></button>
                 </div>
                 {children}
             </div>
@@ -160,17 +160,18 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
 
     return (
         <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={editingPool ? 'Edit Subscription Pool' : 'New Shared Subscription Pool'} isLarge>
-            <form onSubmit={handleSubmit} className="modal-body">
-                {error && <div className="error-banner">{error}</div>}
-                <div className="form-grid-2">
+            <form onSubmit={handleSubmit}>
+                <div className="modal-body">
+                    {error && <div className="modal-error-banner">{error}</div>}
                     <div className="form-group"><label>Pool Name *</label><input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. YouTube Family" required /></div>
-                    <div className="form-group"><label>Full Monthly Bill (₱) *</label><input type="number" step="0.01" min="0" value={monthlyCost} onChange={e => setMonthlyCost(e.target.value)} required /></div>
-                </div>
-                <div className="form-grid-2">
-                    <div className="form-group"><label>Host Monthly Share (₱) *</label><input type="number" step="0.01" min="0" value={hostMonthlyShare} onChange={e => setHostMonthlyShare(e.target.value)} required /></div>
-                    <div className="form-group"><label>Billing Day of Month (1-31)</label><input type="number" min="1" max="31" value={billingDay} onChange={e => setBillingDay(e.target.value)} /></div>
-                </div>
-                <div className="form-grid-2">
+                    <div className="form-row-2col">
+                        <div className="form-group"><label>Full Monthly Bill (₱) *</label><input type="number" step="0.01" min="0" value={monthlyCost} onChange={e => setMonthlyCost(e.target.value)} required /></div>
+                        <div className="form-group"><label>Host Monthly Share (₱) *</label><input type="number" step="0.01" min="0" value={hostMonthlyShare} onChange={e => setHostMonthlyShare(e.target.value)} required /></div>
+                    </div>
+                    <div className="form-row-2col">
+                        <div className="form-group"><label>Billing Day of Month (1-31)</label><input type="number" min="1" max="31" value={billingDay} onChange={e => setBillingDay(e.target.value)} /></div>
+                        <div className="form-group"><label>Category</label><input type="text" value={defaultCategory} onChange={e => setDefaultCategory(e.target.value)} /></div>
+                    </div>
                     <div className="form-group">
                         <label>Default Payment Account</label>
                         <select value={defaultAccountId} onChange={e => setDefaultAccountId(e.target.value)}>
@@ -178,39 +179,38 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
                             <AccountHierarchyOptions accounts={accounts} />
                         </select>
                     </div>
-                    <div className="form-group"><label>Category</label><input type="text" value={defaultCategory} onChange={e => setDefaultCategory(e.target.value)} /></div>
+                    <div className="form-group">
+                        <label>Pool Members ({members.length})</label>
+                        <select onChange={e => {
+                            const c = contacts.find(x => x.id === e.target.value);
+                            if (c && !members.some(m => m.contactId === c.id)) {
+                                setMembers([...members, { contactId: c.id!, contactName: c.name, monthlyShare: Number(hostMonthlyShare) || 64, escrowBalance: 0, isActive: true }]);
+                            }
+                            e.target.value = '';
+                        }} defaultValue="">
+                            <option value="" disabled>+ Add Contact as Pool Member...</option>
+                            {contacts.filter(c => !members.some(m => m.contactId === c.id)).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        </select>
+                        {members.length > 0 && (
+                            <div className="members-table-wrap">
+                                <table className="members-form-table">
+                                    <thead><tr><th>Member</th><th>Share (₱)</th><th>Current Escrow</th><th>Action</th></tr></thead>
+                                    <tbody>
+                                        {members.map(m => (
+                                            <tr key={m.contactId}>
+                                                <td>{m.contactName}</td>
+                                                <td><input type="number" step="0.01" min="0" value={m.monthlyShare} onChange={e => setMembers(members.map(x => x.contactId === m.contactId ? { ...x, monthlyShare: Number(e.target.value) } : x))} /></td>
+                                                <td>{formatCurrency(m.escrowBalance || 0)}</td>
+                                                <td><button type="button" className="btn-icon danger" onClick={() => setMembers(members.filter(x => x.contactId !== m.contactId))}><Trash2 size={14} /></button></td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
                 </div>
-                <div className="form-group">
-                    <label>Pool Members ({members.length})</label>
-                    <select onChange={e => {
-                        const c = contacts.find(x => x.id === e.target.value);
-                        if (c && !members.some(m => m.contactId === c.id)) {
-                            setMembers([...members, { contactId: c.id!, contactName: c.name, monthlyShare: Number(hostMonthlyShare) || 64, escrowBalance: 0, isActive: true }]);
-                        }
-                        e.target.value = '';
-                    }} defaultValue="">
-                        <option value="" disabled>+ Add Contact as Pool Member...</option>
-                        {contacts.filter(c => !members.some(m => m.contactId === c.id)).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
-                    {members.length > 0 && (
-                        <div className="members-table-wrap">
-                            <table className="members-form-table">
-                                <thead><tr><th>Member</th><th>Share (₱)</th><th>Current Escrow</th><th>Action</th></tr></thead>
-                                <tbody>
-                                    {members.map(m => (
-                                        <tr key={m.contactId}>
-                                            <td>{m.contactName}</td>
-                                            <td><input type="number" step="0.01" min="0" value={m.monthlyShare} onChange={e => setMembers(members.map(x => x.contactId === m.contactId ? { ...x, monthlyShare: Number(e.target.value) } : x))} /></td>
-                                            <td>{formatCurrency(m.escrowBalance || 0)}</td>
-                                            <td><button type="button" className="btn-icon danger" onClick={() => setMembers(members.filter(x => x.contactId !== m.contactId))}><Trash2 size={14} /></button></td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    )}
-                </div>
-                <div className="modal-actions">
+                <div className="modal-footer">
                     <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
                     <button type="submit" className="btn-primary" disabled={isSubmitting}>{isSubmitting ? 'Saving...' : (editingPool ? 'Update Pool' : 'Create Pool')}</button>
                 </div>
@@ -274,33 +274,35 @@ export function EscrowDepositModal({ ref, onSaved }: { ref: Ref<EscrowDepositMod
 
     return (
         <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Record Deposit — ${pool?.name || ''}`}>
-            <form onSubmit={handleSubmit} className="modal-body">
-                {error && <div className="error-banner">{error}</div>}
-                <div className="form-group">
-                    <label>Member *</label>
-                    <select value={contactId} onChange={e => {
-                        setContactId(e.target.value);
-                        const m = pool?.members.find(x => x.contactId === e.target.value);
-                        if (m) setAmount(m.monthlyShare.toString());
-                    }}>
-                        {pool?.members.map(m => <option key={m.contactId} value={m.contactId}>{m.contactName} (Held: {formatCurrency(m.escrowBalance || 0)})</option>)}
-                    </select>
-                </div>
-                <div className="form-group">
-                    <label>Deposit Amount (₱) *</label>
-                    <input type="number" step="0.01" min="0" value={amount} onChange={e => setAmount(e.target.value)} required />
-                    <div className="preset-pill-row">
-                        {[1, 3, 6, 12].map(mult => (
-                            <button key={mult} type="button" className="preset-pill" onClick={() => setAmount((share * mult).toString())}>
-                                {mult === 12 ? '1 Yr' : `${mult} Mos`} ({formatCurrency(share * mult)})
-                            </button>
-                        ))}
+            <form onSubmit={handleSubmit}>
+                <div className="modal-body">
+                    {error && <div className="modal-error-banner">{error}</div>}
+                    <div className="form-group">
+                        <label>Member *</label>
+                        <select value={contactId} onChange={e => {
+                            setContactId(e.target.value);
+                            const m = pool?.members.find(x => x.contactId === e.target.value);
+                            if (m) setAmount(m.monthlyShare.toString());
+                        }}>
+                            {pool?.members.map(m => <option key={m.contactId} value={m.contactId}>{m.contactName} (Held: {formatCurrency(m.escrowBalance || 0)})</option>)}
+                        </select>
                     </div>
+                    <div className="form-group">
+                        <label>Deposit Amount (₱) *</label>
+                        <input type="number" step="0.01" min="0" value={amount} onChange={e => setAmount(e.target.value)} required />
+                        <div className="preset-pill-row">
+                            {[1, 3, 6, 12].map(mult => (
+                                <button key={mult} type="button" className="preset-pill" onClick={() => setAmount((share * mult).toString())}>
+                                    {mult === 12 ? '1 Yr' : `${mult} Mos`} ({formatCurrency(share * mult)})
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="form-group"><label>Destination Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>
+                    <div className="form-group"><label>Date</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+                    <div className="form-group"><label>Notes (Optional)</label><input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. Paid via GCash" /></div>
                 </div>
-                <div className="form-group"><label>Destination Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>
-                <div className="form-group"><label>Date</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
-                <div className="form-group"><label>Notes (Optional)</label><input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. Paid via GCash" /></div>
-                <div className="modal-actions">
+                <div className="modal-footer">
                     <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
                     <button type="submit" className="btn-primary" disabled={isSubmitting}>{isSubmitting ? 'Recording...' : 'Record Deposit'}</button>
                 </div>
@@ -356,37 +358,39 @@ export function PayPoolBillModal({ ref, onSaved }: { ref: Ref<PayPoolBillModalHa
 
     return (
         <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Pay Master Bill — ${pool?.name || ''}`} isLarge>
-            <form onSubmit={handleSubmit} className="modal-body">
-                {error && <div className="error-banner">{error}</div>}
-                {preview && (
-                    <>
-                        <div className="bill-summary-banner">
-                            <div className="summary-stat"><span className="stat-label">Master Bill</span><span className="stat-val">{formatCurrency(pool?.monthlyCost || 0)}</span></div>
-                            <div className="summary-stat"><span className="stat-label">Prepaid Drawn</span><span className="stat-val text-success">-{formatCurrency(preview.totalEscrowDrawn)}</span></div>
-                            <div className="summary-stat"><span className="stat-label">Shortfall A/R</span><span className="stat-val text-warning">+{formatCurrency(preview.totalShortfallReceivable)}</span></div>
-                            <div className="summary-stat"><span className="stat-label">Host Net Expense</span><span className="stat-val text-primary">{formatCurrency(preview.hostOperatingShare)}</span></div>
-                        </div>
-                        <div className="drawdown-breakdown-wrap">
-                            <h3>Member Drawdown Breakdown</h3>
-                            <table className="members-form-table">
-                                <thead><tr><th>Member</th><th>Share</th><th>Escrow Drawn</th><th>Shortfall</th></tr></thead>
-                                <tbody>
-                                    {preview.memberDrawdowns.map(dd => (
-                                        <tr key={dd.contactId}>
-                                            <td>{dd.contactName}</td><td>{formatCurrency(dd.shareAmount)}</td>
-                                            <td className="text-success">{formatCurrency(dd.escrowDrawn)}</td>
-                                            <td className={dd.shortfallAmount > 0 ? 'text-warning font-semibold' : ''}>{formatCurrency(dd.shortfallAmount)}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </>
-                )}
-                <div className="form-group"><label>Payment Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>
-                <div className="form-group"><label>Billing Date</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
-                <div className="form-group"><label>Notes (Optional)</label><input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder={`Monthly payment for ${pool?.name || ''}`} /></div>
-                <div className="modal-actions">
+            <form onSubmit={handleSubmit}>
+                <div className="modal-body">
+                    {error && <div className="modal-error-banner">{error}</div>}
+                    {preview && (
+                        <>
+                            <div className="bill-summary-banner">
+                                <div className="summary-stat"><span className="stat-label">Master Bill</span><span className="stat-val">{formatCurrency(pool?.monthlyCost || 0)}</span></div>
+                                <div className="summary-stat"><span className="stat-label">Prepaid Drawn</span><span className="stat-val text-success">-{formatCurrency(preview.totalEscrowDrawn)}</span></div>
+                                <div className="summary-stat"><span className="stat-label">Shortfall A/R</span><span className="stat-val text-warning">+{formatCurrency(preview.totalShortfallReceivable)}</span></div>
+                                <div className="summary-stat"><span className="stat-label">Host Net Expense</span><span className="stat-val text-primary">{formatCurrency(preview.hostOperatingShare)}</span></div>
+                            </div>
+                            <div className="drawdown-breakdown-wrap">
+                                <h3>Member Drawdown Breakdown</h3>
+                                <table className="members-form-table">
+                                    <thead><tr><th>Member</th><th>Share</th><th>Escrow Drawn</th><th>Shortfall</th></tr></thead>
+                                    <tbody>
+                                        {preview.memberDrawdowns.map(dd => (
+                                            <tr key={dd.contactId}>
+                                                <td>{dd.contactName}</td><td>{formatCurrency(dd.shareAmount)}</td>
+                                                <td className="text-success">{formatCurrency(dd.escrowDrawn)}</td>
+                                                <td className={dd.shortfallAmount > 0 ? 'text-warning font-semibold' : ''}>{formatCurrency(dd.shortfallAmount)}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </>
+                    )}
+                    <div className="form-group"><label>Payment Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>
+                    <div className="form-group"><label>Billing Date</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+                    <div className="form-group"><label>Notes (Optional)</label><input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder={`Monthly payment for ${pool?.name || ''}`} /></div>
+                </div>
+                <div className="modal-footer">
                     <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
                     <button type="submit" className="btn-primary" disabled={isSubmitting}>{isSubmitting ? 'Processing...' : `Pay ${formatCurrency(pool?.monthlyCost || 0)}`}</button>
                 </div>
@@ -451,27 +455,29 @@ export function EscrowRefundModal({ ref, onSaved }: { ref: Ref<EscrowRefundModal
 
     return (
         <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Refund Escrow — ${pool?.name || ''}`}>
-            <form onSubmit={handleSubmit} className="modal-body">
-                {error && <div className="error-banner">{error}</div>}
-                <div className="form-group">
-                    <label>Member *</label>
-                    <select value={contactId} onChange={e => {
-                        setContactId(e.target.value);
-                        const m = pool?.members.find(x => x.contactId === e.target.value);
-                        if (m) setAmount((m.escrowBalance || 0).toString());
-                    }}>
-                        {pool?.members.map(m => <option key={m.contactId} value={m.contactId}>{m.contactName} (Held: {formatCurrency(m.escrowBalance || 0)})</option>)}
-                    </select>
+            <form onSubmit={handleSubmit}>
+                <div className="modal-body">
+                    {error && <div className="modal-error-banner">{error}</div>}
+                    <div className="form-group">
+                        <label>Member *</label>
+                        <select value={contactId} onChange={e => {
+                            setContactId(e.target.value);
+                            const m = pool?.members.find(x => x.contactId === e.target.value);
+                            if (m) setAmount((m.escrowBalance || 0).toString());
+                        }}>
+                            {pool?.members.map(m => <option key={m.contactId} value={m.contactId}>{m.contactName} (Held: {formatCurrency(m.escrowBalance || 0)})</option>)}
+                        </select>
+                    </div>
+                    <div className="form-group">
+                        <label>Refund Amount (₱) *</label>
+                        <input type="number" step="0.01" min="0" max={maxRefund} value={amount} onChange={e => setAmount(e.target.value)} required />
+                        <div className="text-muted text-sm mt-1">Available credit: <strong>{formatCurrency(maxRefund)}</strong></div>
+                    </div>
+                    <div className="form-group"><label>Refund From Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>
+                    <div className="form-group"><label>Date</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+                    <div className="form-group"><label>Notes (Optional)</label><input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. Early exit refund" /></div>
                 </div>
-                <div className="form-group">
-                    <label>Refund Amount (₱) *</label>
-                    <input type="number" step="0.01" min="0" max={maxRefund} value={amount} onChange={e => setAmount(e.target.value)} required />
-                    <div className="text-muted text-sm mt-1">Available credit: <strong>{formatCurrency(maxRefund)}</strong></div>
-                </div>
-                <div className="form-group"><label>Refund From Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>
-                <div className="form-group"><label>Date</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
-                <div className="form-group"><label>Notes (Optional)</label><input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. Early exit refund" /></div>
-                <div className="modal-actions">
+                <div className="modal-footer">
                     <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
                     <button type="submit" className="btn-primary" disabled={isSubmitting || maxRefund <= 0}>{isSubmitting ? 'Refunding...' : 'Process Refund'}</button>
                 </div>
