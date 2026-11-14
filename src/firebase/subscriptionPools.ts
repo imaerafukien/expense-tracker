@@ -43,12 +43,14 @@ import { deleteTransaction } from './transactions';
 import type {
     SubscriptionPool,
     EscrowMember,
+    EscrowMemberDrawdown,
     EscrowLedgerEntry
 } from '../types/accounting';
 
 export type {
     SubscriptionPool,
     EscrowMember,
+    EscrowMemberDrawdown,
     EscrowLedgerEntry
 };
 import {
@@ -453,25 +455,37 @@ export const paySubscriptionPoolBill = async (
         const shortfallDebtIds: string[] = [];
         const enrichedDrawdowns = [...drawdown.memberDrawdowns];
 
+        // Phase 1 (Reads): Pre-fetch all shortfall contacts before executing any transaction writes
+        const shortfallItems: {
+            index: number;
+            dd: EscrowMemberDrawdown;
+            debtRef: DocumentReference;
+            contactRef: DocumentReference;
+        }[] = [];
+
         for (let i = 0; i < enrichedDrawdowns.length; i++) {
             const dd = enrichedDrawdowns[i];
             if (dd.shortfallAmount > 0.005) {
                 const debtRef = doc(collection(db, 'users', userId, 'debt_records'));
                 const contactRef = doc(db, 'users', userId, 'contacts', dd.contactId);
                 await txn.get(contactRef);
-
-                txn.set(debtRef, cleanFirestoreData({
-                    userId, contactId: dd.contactId, contactName: dd.contactName, type: 'receivable',
-                    amount: dd.shortfallAmount, remainingAmount: dd.shortfallAmount, amountSettled: 0,
-                    status: 'pending', category: effectiveCategory, notes: `Subscription shortfall for ${pool.name} (${dd.contactName})`,
-                    date: txDate, isSplitItem: true, parentTransactionId: txRef.id, poolId,
-                    createdAt: Timestamp.now(), updatedAt: Timestamp.now()
-                }));
-                txn.update(contactRef, { currentBalance: increment(dd.shortfallAmount), updatedAt: Timestamp.now() });
-
-                shortfallDebtIds.push(debtRef.id);
-                enrichedDrawdowns[i] = { ...dd, debtRecordId: debtRef.id };
+                shortfallItems.push({ index: i, dd, debtRef, contactRef });
             }
+        }
+
+        // Phase 2 (Writes): Commit shortfall debt records and contact balance increments
+        for (const item of shortfallItems) {
+            txn.set(item.debtRef, cleanFirestoreData({
+                userId, contactId: item.dd.contactId, contactName: item.dd.contactName, type: 'receivable',
+                amount: item.dd.shortfallAmount, remainingAmount: item.dd.shortfallAmount, amountSettled: 0,
+                status: 'pending', category: effectiveCategory, notes: `Subscription shortfall for ${pool.name} (${item.dd.contactName})`,
+                date: txDate, isSplitItem: true, parentTransactionId: txRef.id, poolId,
+                createdAt: Timestamp.now(), updatedAt: Timestamp.now()
+            }));
+            txn.update(item.contactRef, { currentBalance: increment(item.dd.shortfallAmount), updatedAt: Timestamp.now() });
+
+            shortfallDebtIds.push(item.debtRef.id);
+            enrichedDrawdowns[item.index] = { ...item.dd, debtRecordId: item.debtRef.id };
         }
 
         txn.set(txRef, cleanFirestoreData({
