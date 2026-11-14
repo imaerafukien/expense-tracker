@@ -1200,21 +1200,21 @@ export default function DebtTrackerPage() {
                                                     </select>
                                                 </div>
                                                 <div className="form-group">
-                                                    <label>Description</label>
+                                                    <label>Due Date (Optional)</label>
                                                     <input
-                                                        type="text"
-                                                        placeholder="Opening Balance"
-                                                        value={openingDebtNotes}
-                                                        onChange={(e) => setOpeningDebtNotes(e.target.value)}
+                                                        type="date"
+                                                        value={openingDebtDueDate}
+                                                        onChange={(e) => setOpeningDebtDueDate(e.target.value)}
                                                     />
                                                 </div>
                                             </div>
                                             <div className="form-group">
-                                                <label>Due Date (Optional)</label>
+                                                <label>Description</label>
                                                 <input
-                                                    type="date"
-                                                    value={openingDebtDueDate}
-                                                    onChange={(e) => setOpeningDebtDueDate(e.target.value)}
+                                                    type="text"
+                                                    placeholder="Opening Balance"
+                                                    value={openingDebtNotes}
+                                                    onChange={(e) => setOpeningDebtNotes(e.target.value)}
                                                 />
                                             </div>
                                         </div>

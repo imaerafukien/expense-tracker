@@ -313,8 +313,19 @@
 
 .form-row-2col {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 0.75rem;
+}
+
+.form-row-2col > * {
+    min-width: 0;
+}
+
+.form-row-2col select,
+.form-row-2col input {
+    width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
 }
 
 @media (max-width: 640px) {
