@@ -28,9 +28,21 @@ import {
     type DocumentSnapshot
 } from 'firebase/firestore';
 import { db } from './config';
-import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
+import {
+    cleanFirestoreData,
+    calculateAccountBalanceDelta,
+    isDebtRepaymentTransaction
+} from './helpers';
 import type { Account } from './accounts';
 import type { DebtRecord, CategorySplit } from '../types/accounting';
+import {
+    prepareDebtPaymentUpdateInTx,
+    applyDebtPaymentUpdateInTx,
+    prepareDebtPaymentReversalInTx,
+    applyDebtPaymentReversalInTx,
+    type PreparedDebtSettlementUpdate,
+    type PreparedDebtSettlementReversal
+} from './debtSettlements';
 import { prepareEscrowReversalInTx, applyEscrowReversalInTx } from './subscriptionPools';
 
 export type { CategorySplit };
@@ -326,8 +338,15 @@ export async function updateTransaction(
 
             const oldTx = txSnap.data() as Transaction;
 
+            const isRepayment = isDebtRepaymentTransaction(oldTx);
+            let preparedSettlementUpdate: PreparedDebtSettlementUpdate | null = null;
+
+            if (isRepayment && oldTx.debtRecordId) {
+                preparedSettlementUpdate = await prepareDebtPaymentUpdateInTx(txn, userId, oldTx, updates);
+            }
+
             // Merged values for new transaction state
-            const newType = updates.type ?? oldTx.type;
+            const newType = preparedSettlementUpdate ? preparedSettlementUpdate.canonicalTxType : (updates.type ?? oldTx.type);
             const newAmount = updates.amount ?? oldTx.amount;
             const newAccountId = updates.accountId !== undefined ? updates.accountId : oldTx.accountId;
             const newToAccountId = updates.toAccountId !== undefined ? updates.toAccountId : oldTx.toAccountId;
@@ -445,6 +464,16 @@ export async function updateTransaction(
             delete rawPayload.id;
             delete rawPayload.userId; // Enforce immutable userId for security rules
 
+            if (preparedSettlementUpdate) {
+                rawPayload.type = preparedSettlementUpdate.canonicalTxType;
+                rawPayload.category = 'Debt Repayment';
+                rawPayload.debtRecordId = oldTx.debtRecordId;
+                rawPayload.debtPaymentId = oldTx.debtPaymentId;
+                rawPayload.debtType = preparedSettlementUpdate.debtData.type;
+                rawPayload.contactId = preparedSettlementUpdate.debtData.contactId;
+                rawPayload.contactName = preparedSettlementUpdate.debtData.contactName;
+            }
+
             // Synchronize split expense receivable lines if categorySplits updated
             if (updates.categorySplits) {
                 for (const item of oldSplitDebtItems) {
@@ -499,6 +528,10 @@ export async function updateTransaction(
             const payload = cleanFirestoreData(rawPayload);
             txn.update(txRef, payload);
 
+            if (preparedSettlementUpdate) {
+                applyDebtPaymentUpdateInTx(txn, preparedSettlementUpdate);
+            }
+
             // Update balances for accounts with net non-zero deltas
             for (const [accId, delta] of deltas.entries()) {
                 if (delta !== 0 && userId && accountSnaps.get(accId)?.exists()) {
@@ -508,7 +541,7 @@ export async function updateTransaction(
             }
 
             // Update linked debt record if amount, contact, or metadata changed
-            if (linkedDebtRef && linkedDebtData && oldTx.category === 'Debt / Receivable') {
+            if (linkedDebtRef && linkedDebtData && oldTx.category === 'Debt / Receivable' && !isRepayment) {
                 const effectiveNewAmount = typeof newAmount === 'number' ? newAmount : oldTx.amount;
                 const diff = effectiveNewAmount - oldTx.amount;
                 const newRem = Math.max(0, (linkedDebtData.remainingAmount ?? linkedDebtData.amount) + diff);
@@ -586,6 +619,17 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             }
 
             const data = snap.data() as Transaction;
+            const isRepayment = isDebtRepaymentTransaction(data);
+            let preparedSettlementReversal: PreparedDebtSettlementReversal | null = null;
+
+            if (isRepayment && data.debtRecordId) {
+                preparedSettlementReversal = await prepareDebtPaymentReversalInTx(txn, userId, {
+                    debtRecordId: data.debtRecordId,
+                    paymentId: data.debtPaymentId,
+                    transactionId,
+                    txData: data
+                });
+            }
 
             // Phase 1: Reads
             let sourceAccRef: DocumentReference | undefined;
@@ -657,54 +701,59 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             const escrowReversal = await prepareEscrowReversalInTx(txn, userId, data);
 
             // Phase 2: Writes
-            txn.delete(docRef);
             applyEscrowReversalInTx(txn, escrowReversal);
-            if (paymentRef) {
-                txn.delete(paymentRef);
-            }
 
-            if (sourceAccRef && typeof data.amount === 'number') {
-                const reverseDelta = -calculateAccountBalanceDelta(sourceAccountType, data.type, data.amount, false);
-                txn.update(sourceAccRef, { balance: increment(reverseDelta) });
-            }
+            if (preparedSettlementReversal) {
+                applyDebtPaymentReversalInTx(txn, preparedSettlementReversal);
+            } else {
+                txn.delete(docRef);
+                if (paymentRef) {
+                    txn.delete(paymentRef);
+                }
 
-            if (destAccRef && typeof data.amount === 'number') {
-                const reverseDestDelta = -calculateAccountBalanceDelta(destAccountType, data.type, data.amount, true);
-                txn.update(destAccRef, { balance: increment(reverseDestDelta) });
-            }
+                if (sourceAccRef && typeof data.amount === 'number') {
+                    const reverseDelta = -calculateAccountBalanceDelta(sourceAccountType, data.type, data.amount, false);
+                    txn.update(sourceAccRef, { balance: increment(reverseDelta) });
+                }
 
-            if (debtRef && debtData) {
-                if (data.category === 'Debt Repayment') {
-                    // Revert settlement
-                    const newSettled = Math.max(0, (debtData.amountSettled || 0) - data.amount);
-                    const newRemaining = Math.min(debtData.amount, (debtData.remainingAmount ?? 0) + data.amount);
-                    const newStatus = newSettled <= 0.001 ? 'pending' : 'partial';
-                    txn.update(debtRef, {
-                        amountSettled: newSettled,
-                        remainingAmount: newRemaining,
-                        status: newStatus,
-                        settledAt: null,
-                        updatedAt: Timestamp.now()
-                    });
-                    if (debtContactRef) {
-                        const revDelta = debtData.type === 'receivable' ? data.amount : -data.amount;
-                        txn.update(debtContactRef, {
-                            currentBalance: increment(revDelta),
+                if (destAccRef && typeof data.amount === 'number') {
+                    const reverseDestDelta = -calculateAccountBalanceDelta(destAccountType, data.type, data.amount, true);
+                    txn.update(destAccRef, { balance: increment(reverseDestDelta) });
+                }
+
+                if (debtRef && debtData) {
+                    if (data.category === 'Debt Repayment') {
+                        // Revert settlement
+                        const newSettled = Math.max(0, (debtData.amountSettled || 0) - data.amount);
+                        const newRemaining = Math.min(debtData.amount, (debtData.remainingAmount ?? 0) + data.amount);
+                        const newStatus = newSettled <= 0.001 ? 'pending' : 'partial';
+                        txn.update(debtRef, {
+                            amountSettled: newSettled,
+                            remainingAmount: newRemaining,
+                            status: newStatus,
+                            settledAt: null,
                             updatedAt: Timestamp.now()
                         });
-                    }
-                } else {
-                    // Whole transaction debt creation (category === 'Debt / Receivable')
-                    if ((debtData.amountSettled || 0) > 0.001) {
-                        throw new Error('Cannot delete a debt transaction that has existing settlement payments. Please delete or revert the settlement payments first.');
-                    }
-                    txn.delete(debtRef);
-                    if (debtContactRef) {
-                        const revDelta = debtData.type === 'receivable' ? -debtData.amount : debtData.amount;
-                        txn.update(debtContactRef, {
-                            currentBalance: increment(revDelta),
-                            updatedAt: Timestamp.now()
-                        });
+                        if (debtContactRef) {
+                            const revDelta = debtData.type === 'receivable' ? data.amount : -data.amount;
+                            txn.update(debtContactRef, {
+                                currentBalance: increment(revDelta),
+                                updatedAt: Timestamp.now()
+                            });
+                        }
+                    } else if (!isRepayment) {
+                        // Whole transaction debt creation (category === 'Debt / Receivable')
+                        if ((debtData.amountSettled || 0) > 0.001) {
+                            throw new Error('Cannot delete a debt transaction that has existing settlement payments. Please delete or revert the settlement payments first.');
+                        }
+                        txn.delete(debtRef);
+                        if (debtContactRef) {
+                            const revDelta = debtData.type === 'receivable' ? -debtData.amount : debtData.amount;
+                            txn.update(debtContactRef, {
+                                currentBalance: increment(revDelta),
+                                updatedAt: Timestamp.now()
+                            });
+                        }
                     }
                 }
             }

@@ -18,3 +18,20 @@ export * from './debts';
 export * from './investments';
 export * from './subscriptionPools';
 export * from './users';
+
+export {
+    isDebtRepaymentTransaction,
+    calculateDebtSettlementEdit,
+    calculateContactBalanceAfterPaymentEdit
+} from './helpers';
+
+export {
+    prepareDebtPaymentReversalInTx,
+    applyDebtPaymentReversalInTx,
+    prepareDebtPaymentUpdateInTx,
+    applyDebtPaymentUpdateInTx
+} from './debtSettlements';
+export type {
+    PreparedDebtSettlementReversal,
+    PreparedDebtSettlementUpdate
+} from './debtSettlements';

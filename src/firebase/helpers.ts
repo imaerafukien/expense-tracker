@@ -289,3 +289,125 @@ export function calculateContactBalanceTransfer(
         updatedNewContactBalance: Math.round((newContactBalance + delta) * 100) / 100
     };
 }
+
+/**
+ * @purpose Determines whether a transaction is a debt settlement repayment row,
+ *          including pre-corrupted rows where category was overwritten to 'Debt / Receivable'.
+ *
+ * @primitive TransactionPredicate (Domain: EXP)
+ *
+ * @invariant Returns true if category is 'Debt Repayment' OR debtPaymentId is populated.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param tx Partial transaction object or null/undefined.
+ * @returns Boolean indicating if transaction is a debt repayment.
+ */
+export function isDebtRepaymentTransaction(
+    tx: { category?: string; debtPaymentId?: string } | null | undefined
+): boolean {
+    if (!tx) return false;
+    return tx.category === 'Debt Repayment' || Boolean(tx.debtPaymentId);
+}
+
+/**
+ * @purpose Computes updated debt record settled amount, remaining amount, status,
+ *          and validates headroom when an existing debt settlement payment amount is edited.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @invariant New payment amount cannot exceed maxAllowablePayment (remainingAmount + oldPaymentAmount);
+ *            status transitions to 'settled' if remaining <= 0.005, 'pending' if settled <= 0.005, otherwise 'partial'.
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param debt Target debt record with current amounts.
+ * @param oldPaymentAmount Amount of the payment being replaced.
+ * @param newPaymentAmount Proposed updated payment amount.
+ * @returns Updated settled amount, remaining amount, status, and maximum allowable payment limit.
+ */
+export function calculateDebtSettlementEdit(
+    debt: { amount: number; amountSettled: number; remainingAmount?: number },
+    oldPaymentAmount: number,
+    newPaymentAmount: number
+): {
+    newAmountSettled: number;
+    newRemainingAmount: number;
+    newStatus: DebtStatus;
+    maxAllowablePayment: number;
+    isValid: boolean;
+    error?: string;
+} {
+    const currentSettled = debt.amountSettled || 0;
+    const currentRemaining = debt.remainingAmount ?? Math.max(0, debt.amount - currentSettled);
+
+    // Maximum the user could pay is what's left unpaid PLUS what this payment was already covering
+    const maxAllowablePayment = Math.round((currentRemaining + oldPaymentAmount) * 100) / 100;
+
+    if (newPaymentAmount <= 0) {
+        return {
+            newAmountSettled: currentSettled,
+            newRemainingAmount: currentRemaining,
+            newStatus: currentRemaining <= 0.005 ? 'settled' : currentSettled <= 0.005 ? 'pending' : 'partial',
+            maxAllowablePayment,
+            isValid: false,
+            error: 'Payment amount must be greater than ₱0.'
+        };
+    }
+
+    if (newPaymentAmount > maxAllowablePayment + 0.001) {
+        return {
+            newAmountSettled: currentSettled,
+            newRemainingAmount: currentRemaining,
+            newStatus: currentRemaining <= 0.005 ? 'settled' : currentSettled <= 0.005 ? 'pending' : 'partial',
+            maxAllowablePayment,
+            isValid: false,
+            error: `Payment amount (₱${newPaymentAmount.toFixed(2)}) cannot exceed remaining debt headroom (₱${maxAllowablePayment.toFixed(2)}).`
+        };
+    }
+
+    const diff = Math.round((newPaymentAmount - oldPaymentAmount) * 100) / 100;
+    const newAmountSettled = Math.max(0, Math.min(debt.amount, Math.round((currentSettled + diff) * 100) / 100));
+    const newRemainingAmount = Math.max(0, Math.min(debt.amount, Math.round((debt.amount - newAmountSettled) * 100) / 100));
+    const newStatus: DebtStatus = newRemainingAmount <= 0.005
+        ? 'settled'
+        : newAmountSettled <= 0.005
+            ? 'pending'
+            : 'partial';
+
+    return {
+        newAmountSettled,
+        newRemainingAmount,
+        newStatus,
+        maxAllowablePayment,
+        isValid: true
+    };
+}
+
+/**
+ * @purpose Computes updated contact currentBalance when an existing debt settlement payment amount is edited.
+ *
+ * @primitive Contact (Domain: EXP)
+ *
+ * @invariant Increasing receivable payment reduces contact balance (-diff);
+ *            increasing payable payment increases contact balance (+diff).
+ *
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param currentBalance Current contact balance.
+ * @param debtType Obligation direction ('receivable' | 'payable').
+ * @param oldPaymentAmount Previous payment amount.
+ * @param newPaymentAmount Updated payment amount.
+ * @returns Recalculated contact balance.
+ */
+export function calculateContactBalanceAfterPaymentEdit(
+    currentBalance: number,
+    debtType: DebtType,
+    oldPaymentAmount: number,
+    newPaymentAmount: number
+): number {
+    const diff = newPaymentAmount - oldPaymentAmount;
+    const delta = debtType === 'receivable' ? -diff : diff;
+    return Math.round((currentBalance + delta) * 100) / 100;
+}
+

@@ -79,7 +79,8 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
             setActiveMenuId(null);
         } catch (err) {
             console.error('Failed to delete transaction:', err);
-            setDeleteError('Failed to delete transaction. Please try again.');
+            const message = err instanceof Error ? err.message : 'Failed to delete transaction. Please try again.';
+            setDeleteError(message);
         } finally {
             setDeletingId(null);
         }

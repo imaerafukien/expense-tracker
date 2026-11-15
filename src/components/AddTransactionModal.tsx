@@ -3,7 +3,7 @@
  */
 
 import React, { useState, useEffect, useMemo, useCallback, useRef, useId } from 'react';
-import { X, Plus, Trash2, ChevronDown } from 'lucide-react';
+import { X, Plus, Trash2, ChevronDown, Lock } from 'lucide-react';
 
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
@@ -13,7 +13,8 @@ import {
     updateTransaction,
     addCategory,
     addDebtRecord,
-    addContact
+    addContact,
+    isDebtRepaymentTransaction
 } from '../firebase/db';
 import type { Transaction, CategorySplit } from '../firebase/db';
 
@@ -129,6 +130,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
     } = useFinancialData();
 
     const isEditMode = Boolean(transactionToEdit && transactionToEdit.id);
+    const isRepaymentEdit = isEditMode && Boolean(transactionToEdit && isDebtRepaymentTransaction(transactionToEdit));
     const modalTitleId = useId();
 
     const leafAccounts = useMemo(() => getLeafAccounts(accountsList), [accountsList]);
@@ -181,16 +183,18 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                     contactName: s.contactName
                 }));
 
-                const isDebtTx = transactionToEdit.category === 'Debt / Receivable' || Boolean(transactionToEdit.debtType);
+                const isRepaymentTx = isDebtRepaymentTransaction(transactionToEdit);
+                const isDebtTx = !isRepaymentTx && (transactionToEdit.category === 'Debt / Receivable' || Boolean(transactionToEdit.debtType));
+                const repaymentType: 'income' | 'expense' = transactionToEdit.debtType === 'receivable' ? 'income' : transactionToEdit.debtType === 'payable' ? 'expense' : ((transactionToEdit.type as 'income' | 'expense') || 'income');
 
                 setRows([{
                     rowId: transactionToEdit.id || 'edit-row',
-                    type: isDebtTx ? 'debt' : (transactionToEdit.type || 'expense'),
+                    type: isRepaymentTx ? repaymentType : (isDebtTx ? 'debt' : (transactionToEdit.type || 'expense')),
                     debtType: transactionToEdit.debtType || (transactionToEdit.type === 'income' ? 'payable' : 'receivable'),
                     contactId: transactionToEdit.contactId,
                     contactName: transactionToEdit.contactName,
                     amount: transactionToEdit.amount != null ? transactionToEdit.amount.toString() : '',
-                    category: transactionToEdit.category || '',
+                    category: isRepaymentTx ? 'Debt Repayment' : (transactionToEdit.category || ''),
                     categoryId: resolvedCatId,
                     account: transactionToEdit.account || '',
                     accountId: resolvedAccId,
@@ -690,21 +694,42 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                     errors: {}
                 });
                 const clean = validation.sanitizedData;
-                regularTxPayloads.push({
-                    userId: user.uid,
-                    type: clean.type,
-                    amount: clean.amount,
-                    category: clean.category,
-                    categoryId: clean.categoryId,
-                    account: clean.account,
-                    accountId: clean.accountId,
-                    toAccount: clean.toAccount,
-                    toAccountId: clean.toAccountId,
-                    merchant: clean.merchant,
-                    note: clean.note,
-                    date: clean.date,
-                    categorySplits: convertedSplits && convertedSplits.length > 0 ? convertedSplits : undefined
-                });
+                if (isRepaymentEdit) {
+                    const canonicalRepaymentType: 'income' | 'expense' = transactionToEdit?.debtType === 'payable' ? 'expense' : 'income';
+                    regularTxPayloads.push({
+                        userId: user.uid,
+                        type: canonicalRepaymentType,
+                        amount: clean.amount,
+                        category: 'Debt Repayment',
+                        categoryId: clean.categoryId,
+                        account: clean.account,
+                        accountId: clean.accountId,
+                        merchant: clean.merchant,
+                        note: clean.note,
+                        date: clean.date,
+                        debtRecordId: transactionToEdit?.debtRecordId,
+                        debtPaymentId: transactionToEdit?.debtPaymentId,
+                        contactId: transactionToEdit?.contactId,
+                        contactName: transactionToEdit?.contactName,
+                        debtType: transactionToEdit?.debtType
+                    });
+                } else {
+                    regularTxPayloads.push({
+                        userId: user.uid,
+                        type: clean.type,
+                        amount: clean.amount,
+                        category: clean.category,
+                        categoryId: clean.categoryId,
+                        account: clean.account,
+                        accountId: clean.accountId,
+                        toAccount: clean.toAccount,
+                        toAccountId: clean.toAccountId,
+                        merchant: clean.merchant,
+                        note: clean.note,
+                        date: clean.date,
+                        categorySplits: convertedSplits && convertedSplits.length > 0 ? convertedSplits : undefined
+                    });
+                }
             }
         }
 
@@ -794,6 +819,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                 <div className="type-select-wrapper">
                                                     <select
                                                         value={row.type}
+                                                        disabled={isRepaymentEdit}
                                                         onChange={(e) => handleRowTypeChange(row.rowId, e.target.value as 'expense' | 'income' | 'transfer' | 'debt')}
                                                         aria-label="Transaction Type"
                                                     >
@@ -804,7 +830,10 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                     </select>
                                                     <ChevronDown size={14} className="type-select-chevron" aria-hidden="true" />
                                                 </div>
-                                                {row.type === 'debt' && (
+                                                {isRepaymentEdit && (
+                                                    <span className="repayment-locked-badge">Debt Repayment</span>
+                                                )}
+                                                {!isRepaymentEdit && row.type === 'debt' && (
                                                     <div style={{ marginTop: '0.35rem' }}>
                                                         <select
                                                             className="debt-direction-select"
@@ -841,7 +870,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                     />
                                                 </div>
                                                 {row.errors.amount && <span className="field-error-text">{row.errors.amount}</span>}
-                                                {row.type === 'expense' && (
+                                                {row.type === 'expense' && !isRepaymentEdit && (
                                                     <button
                                                         type="button"
                                                         className={`btn-split-toggle ${row.isSplitExpanded ? 'active' : ''}`}
@@ -855,9 +884,14 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                             {/* Cell 3: Category or Contact or From Account */}
                                             <div className="batch-cell cell-category">
                                                 <span className="mobile-cell-label">
-                                                    {row.type === 'transfer' ? 'From Account' : row.type === 'debt' ? 'Contact' : 'Category'}
+                                                    {isRepaymentEdit ? 'Category / Contact' : row.type === 'transfer' ? 'From Account' : row.type === 'debt' ? 'Contact' : 'Category'}
                                                 </span>
-                                                {row.type === 'transfer' ? (
+                                                {isRepaymentEdit ? (
+                                                    <div className="repayment-locked-field" title="Category and contact are locked for debt repayments">
+                                                        <Lock size={12} className="mr-1 inline" />
+                                                        <span className="truncate">Debt Repayment · {row.contactName || transactionToEdit?.contactName || 'Linked Contact'}</span>
+                                                    </div>
+                                                ) : row.type === 'transfer' ? (
                                                     <div className="transfer-endpoint-wrapper">
                                                         <span className="transfer-dir-pill from">From</span>
                                                         <Combobox
@@ -925,10 +959,10 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                         ariaLabel="Category"
                                                     />
                                                 )}
-                                                {row.type === 'transfer'
+                                                {!isRepaymentEdit && (row.type === 'transfer'
                                                     ? row.errors.account && <span className="field-error-text">{row.errors.account}</span>
                                                     : row.errors.category && <span className="field-error-text">{row.errors.category}</span>
-                                                }
+                                                )}
                                             </div>
 
                                             {/* Cell 4: Account / Wallet or To Account */}

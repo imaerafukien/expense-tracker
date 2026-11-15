@@ -897,3 +897,29 @@
     cursor: pointer;
 }
 
+.repayment-locked-field {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 38px;
+    padding: 0 0.75rem;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-muted, #21262d);
+    border-radius: 0.5rem;
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.82rem;
+    font-weight: 500;
+    user-select: none;
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.repayment-locked-badge {
+    display: inline-block;
+    font-size: 0.68rem;
+    color: var(--accent-fg, #58a6ff);
+    margin-top: 0.25rem;
+    font-weight: 600;
+}
+
+

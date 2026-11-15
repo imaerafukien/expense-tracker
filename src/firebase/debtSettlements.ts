@@ -30,18 +30,54 @@ import {
     runTransaction,
     onSnapshot,
     type DocumentReference,
-    type DocumentSnapshot,
     type DocumentData,
-    type QueryDocumentSnapshot
+    type QueryDocumentSnapshot,
+    type Transaction as FirestoreTransaction
 } from 'firebase/firestore';
 import { db } from './config';
 import {
     cleanFirestoreData,
     calculateDebtBalanceDelta,
-    calculateSettlementReversal
+    calculateAccountBalanceDelta,
+    calculateSettlementReversal,
+    calculateDebtSettlementEdit
 } from './helpers';
 import type { Account } from './accounts';
-import type { DebtRecord, DebtPayment } from '../types/accounting';
+import type { DebtRecord, DebtPayment, DebtStatus } from '../types/accounting';
+import type { Transaction } from './transactions';
+
+/**
+ * @purpose Prepared settlement reversal payload assembled during Phase 1 (Reads) of runTransaction.
+ */
+export interface PreparedDebtSettlementReversal {
+    debtRef: DocumentReference;
+    debtData: DebtRecord;
+    newAmountSettled: number;
+    newRemainingAmount: number;
+    newStatus: DebtStatus;
+    contactRef?: DocumentReference;
+    contactDelta?: number;
+    accRef?: DocumentReference;
+    accDelta?: number;
+    paymentRef?: DocumentReference;
+    txRef?: DocumentReference;
+}
+
+/**
+ * @purpose Prepared settlement update payload assembled during Phase 1 (Reads) of runTransaction.
+ */
+export interface PreparedDebtSettlementUpdate {
+    debtRef: DocumentReference;
+    debtData: DebtRecord;
+    newAmountSettled: number;
+    newRemainingAmount: number;
+    newStatus: DebtStatus;
+    contactRef?: DocumentReference;
+    contactDelta?: number;
+    paymentRef?: DocumentReference;
+    paymentUpdates?: Record<string, unknown>;
+    canonicalTxType: 'income' | 'expense';
+}
 
 /**
  * @purpose Input parameters for recording a single settlement payment against a debt record.
@@ -262,6 +298,301 @@ export const subscribeToDebtPayments = (
 };
 
 /**
+ * @purpose Assembles debt payment reversal reads, pure balance math, and document references
+ *          during Phase 1 (Reads) of an atomic Firestore transaction.
+ *
+ * @primitive DebtPaymentReversal (Domain: EXP)
+ *
+ * @invariant Pure Firestore reads inside transaction context; zero writes.
+ *            Reverses account balance based on actual transaction type if present, preventing pre-corrupted double-deduction.
+ *
+ * @param txn Active Firestore transaction context.
+ * @param userId Target user UID.
+ * @param params Identification parameters for debt record, payment, and optional transaction.
+ * @returns Prepared reversal payload or null if debt record not found.
+ */
+export async function prepareDebtPaymentReversalInTx(
+    txn: FirestoreTransaction,
+    userId: string,
+    params: {
+        debtRecordId: string;
+        paymentId?: string;
+        transactionId?: string;
+        paymentAmount?: number;
+        txData?: Transaction;
+    }
+): Promise<PreparedDebtSettlementReversal | null> {
+    const debtRef = doc(db, 'users', userId, 'debt_records', params.debtRecordId);
+    const debtSnap = await txn.get(debtRef);
+    if (!debtSnap.exists()) return null;
+    const debtData = debtSnap.data() as DebtRecord;
+
+    let paymentRef: DocumentReference | undefined;
+    let paymentData: DebtPayment | undefined;
+    if (params.paymentId) {
+        paymentRef = doc(db, 'users', userId, 'debt_payments', params.paymentId);
+        const pSnap = await txn.get(paymentRef);
+        if (pSnap.exists()) {
+            paymentData = pSnap.data() as DebtPayment;
+        } else {
+            paymentRef = undefined;
+        }
+    }
+
+    let txRef: DocumentReference | undefined;
+    let txData: Transaction | undefined = params.txData;
+    const effectiveTxId = params.transactionId || paymentData?.transactionId;
+    if (effectiveTxId) {
+        txRef = doc(db, 'users', userId, 'transactions', effectiveTxId);
+        if (!txData) {
+            const tSnap = await txn.get(txRef);
+            if (tSnap.exists()) {
+                txData = tSnap.data() as Transaction;
+            } else {
+                txRef = undefined;
+            }
+        }
+    }
+
+    const effectiveAmount = params.paymentAmount ?? paymentData?.amount ?? txData?.amount ?? 0;
+    if (effectiveAmount <= 0) return null;
+
+    const targetContactId = paymentData?.contactId || txData?.contactId || debtData.contactId;
+    let contactRef: DocumentReference | undefined;
+    if (targetContactId) {
+        contactRef = doc(db, 'users', userId, 'contacts', targetContactId);
+        const cSnap = await txn.get(contactRef);
+        if (!cSnap.exists()) {
+            contactRef = undefined;
+        }
+    }
+
+    const linkedAccId = txData?.accountId || paymentData?.accountId || paymentData?.paymentAccountId;
+    let accRef: DocumentReference | undefined;
+    let accType: Account['type'] | undefined;
+    if (linkedAccId && linkedAccId !== 'unlinked') {
+        accRef = doc(db, 'users', userId, 'accounts', linkedAccId);
+        const aSnap = await txn.get(accRef);
+        if (aSnap.exists()) {
+            accType = (aSnap.data() as Account).type;
+        } else {
+            accRef = undefined;
+        }
+    }
+
+    const { newAmountSettled, newRemainingAmount, newStatus } = calculateSettlementReversal(debtData, effectiveAmount);
+    const contactDelta = debtData.type === 'receivable' ? effectiveAmount : -effectiveAmount;
+
+    let accDelta: number | undefined;
+    if (accRef && accType) {
+        if (txData && typeof txData.amount === 'number') {
+            // Reverses the actual transaction type recorded, cleanly fixing pre-corrupted rows
+            accDelta = -calculateAccountBalanceDelta(accType, txData.type, txData.amount, false);
+        } else {
+            const orig = calculateDebtBalanceDelta(accType, debtData.type, effectiveAmount, true);
+            accDelta = -orig;
+        }
+    }
+
+    return {
+        debtRef,
+        debtData,
+        newAmountSettled,
+        newRemainingAmount,
+        newStatus,
+        contactRef,
+        contactDelta,
+        accRef,
+        accDelta,
+        paymentRef,
+        txRef
+    };
+}
+
+/**
+ * @purpose Commits prepared settlement reversal writes during Phase 2 (Writes) of an atomic Firestore transaction.
+ *
+ * @primitive DebtPaymentReversal (Domain: EXP)
+ *
+ * @invariant Deletes payment and transaction docs; updates debt_records, contacts, and accounts atomically.
+ *
+ * @param txn Active Firestore transaction context.
+ * @param reversal Prepared reversal payload.
+ */
+export function applyDebtPaymentReversalInTx(
+    txn: FirestoreTransaction,
+    reversal: PreparedDebtSettlementReversal | null
+): void {
+    if (!reversal) return;
+
+    if (reversal.txRef) {
+        txn.delete(reversal.txRef);
+    }
+    if (reversal.paymentRef) {
+        txn.delete(reversal.paymentRef);
+    }
+
+    txn.update(reversal.debtRef, {
+        amountSettled: reversal.newAmountSettled,
+        remainingAmount: reversal.newRemainingAmount,
+        status: reversal.newStatus,
+        settledAt: reversal.newStatus === 'settled' ? (reversal.debtData.settledAt ?? null) : null,
+        updatedAt: Timestamp.now()
+    });
+
+    if (reversal.contactRef && reversal.contactDelta) {
+        txn.update(reversal.contactRef, {
+            currentBalance: increment(reversal.contactDelta),
+            updatedAt: Timestamp.now()
+        });
+    }
+
+    if (reversal.accRef && reversal.accDelta) {
+        txn.update(reversal.accRef, {
+            balance: increment(reversal.accDelta)
+        });
+    }
+}
+
+/**
+ * @purpose Prepares debt payment edit reads, headroom validation, and update payloads
+ *          during Phase 1 (Reads) of an atomic Firestore transaction.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @invariant Payment amount cannot exceed remaining headroom; enforces canonical transaction type.
+ *
+ * @param txn Active Firestore transaction context.
+ * @param userId Target user UID.
+ * @param oldTx Original transaction being edited.
+ * @param updates Requested transaction updates.
+ * @returns Prepared update payload or throws domain validation error.
+ */
+export async function prepareDebtPaymentUpdateInTx(
+    txn: FirestoreTransaction,
+    userId: string,
+    oldTx: Transaction,
+    updates: Partial<Transaction>
+): Promise<PreparedDebtSettlementUpdate | null> {
+    if (!oldTx.debtRecordId) {
+        throw new Error('Debt repayment transaction is missing linked debtRecordId.');
+    }
+
+    const debtRef = doc(db, 'users', userId, 'debt_records', oldTx.debtRecordId);
+    const debtSnap = await txn.get(debtRef);
+    if (!debtSnap.exists()) {
+        throw new Error('Linked debt record not found.');
+    }
+    const debtData = debtSnap.data() as DebtRecord;
+
+    const canonicalTxType: 'income' | 'expense' = debtData.type === 'receivable' ? 'income' : 'expense';
+
+    let paymentRef: DocumentReference | undefined;
+    if (oldTx.debtPaymentId) {
+        const candidatePaymentRef = doc(db, 'users', userId, 'debt_payments', oldTx.debtPaymentId);
+        const pSnap = await txn.get(candidatePaymentRef);
+        if (pSnap.exists()) {
+            paymentRef = candidatePaymentRef;
+        }
+    }
+
+    const newAccountId = updates.accountId !== undefined ? updates.accountId : oldTx.accountId;
+    if (updates.accountId !== undefined && updates.accountId !== oldTx.accountId && newAccountId && newAccountId !== 'unlinked') {
+        const targetAccRef = doc(db, 'users', userId, 'accounts', newAccountId);
+        const targetAccSnap = await txn.get(targetAccRef);
+        if (!targetAccSnap.exists()) {
+            throw new Error('Destination account not found.');
+        }
+        const accData = targetAccSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
+        if (accData.isGroupHeader || (accData.children && accData.children.length > 0)) {
+            throw new Error('Cannot link transactions to group header accounts. Please select a specific leaf account.');
+        }
+    }
+
+    const targetContactId = debtData.contactId || oldTx.contactId;
+    let contactRef: DocumentReference | undefined;
+    if (targetContactId) {
+        contactRef = doc(db, 'users', userId, 'contacts', targetContactId);
+        const cSnap = await txn.get(contactRef);
+        if (!cSnap.exists()) {
+            contactRef = undefined;
+        }
+    }
+
+    const oldAmount = oldTx.amount;
+    const newAmount = updates.amount !== undefined ? updates.amount : oldAmount;
+
+    const editResult = calculateDebtSettlementEdit(debtData, oldAmount, newAmount);
+    if (!editResult.isValid) {
+        throw new Error(editResult.error || 'Invalid payment amount.');
+    }
+
+    const diff = Math.round((newAmount - oldAmount) * 100) / 100;
+    const contactDelta = debtData.type === 'receivable' ? -diff : diff;
+
+    let paymentUpdates: Record<string, unknown> | undefined;
+    if (paymentRef) {
+        paymentUpdates = cleanFirestoreData({
+            amount: updates.amount !== undefined ? newAmount : undefined,
+            date: updates.date ? Timestamp.fromDate(updates.date) : undefined,
+            note: updates.note !== undefined ? updates.note.trim() : undefined,
+            accountId: updates.accountId !== undefined ? updates.accountId : undefined,
+            paymentAccountId: updates.accountId !== undefined ? updates.accountId : undefined,
+            accountName: updates.account !== undefined ? updates.account : undefined,
+            paymentAccountName: updates.account !== undefined ? updates.account : undefined,
+            updatedAt: Timestamp.now()
+        });
+    }
+
+    return {
+        debtRef,
+        debtData,
+        newAmountSettled: editResult.newAmountSettled,
+        newRemainingAmount: editResult.newRemainingAmount,
+        newStatus: editResult.newStatus,
+        contactRef,
+        contactDelta,
+        paymentRef,
+        paymentUpdates,
+        canonicalTxType
+    };
+}
+
+/**
+ * @purpose Commits prepared settlement update writes during Phase 2 (Writes) of an atomic Firestore transaction.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @param txn Active Firestore transaction context.
+ * @param prepared Prepared update payload.
+ */
+export function applyDebtPaymentUpdateInTx(
+    txn: FirestoreTransaction,
+    prepared: PreparedDebtSettlementUpdate | null
+): void {
+    if (!prepared) return;
+
+    txn.update(prepared.debtRef, {
+        amountSettled: prepared.newAmountSettled,
+        remainingAmount: prepared.newRemainingAmount,
+        status: prepared.newStatus,
+        settledAt: prepared.newStatus === 'settled' ? (prepared.debtData.settledAt || Timestamp.now()) : null,
+        updatedAt: Timestamp.now()
+    });
+
+    if (prepared.paymentRef && prepared.paymentUpdates) {
+        txn.update(prepared.paymentRef, prepared.paymentUpdates);
+    }
+
+    if (prepared.contactRef && prepared.contactDelta && prepared.contactDelta !== 0) {
+        txn.update(prepared.contactRef, {
+            currentBalance: increment(prepared.contactDelta),
+            updatedAt: Timestamp.now()
+        });
+    }
+}
+
+/**
  * @purpose Atomically reverts an individual debt settlement payment, restoring debt remaining balance, contact balance, and reversing account cash movement.
  *
  * @primitive DebtPayment (Domain: EXP)
@@ -281,76 +612,11 @@ export const revertDebtPayment = async (
 ): Promise<void> => {
     try {
         await runTransaction(db, async (txn) => {
-            const paymentRef = doc(db, 'users', userId, 'debt_payments', paymentId);
-            const paymentSnap = await txn.get(paymentRef);
-            if (!paymentSnap.exists()) {
+            const reversal = await prepareDebtPaymentReversalInTx(txn, userId, { debtRecordId, paymentId });
+            if (!reversal) {
                 throw new Error('Debt payment record not found');
             }
-            const payment = paymentSnap.data() as DebtPayment;
-
-            const debtRef = doc(db, 'users', userId, 'debt_records', debtRecordId);
-            const debtSnap = await txn.get(debtRef);
-            if (!debtSnap.exists()) {
-                throw new Error('Debt record not found');
-            }
-            const debt = debtSnap.data() as DebtRecord;
-
-            const targetContactId = payment.contactId || debt.contactId;
-            const contactRef = doc(db, 'users', userId, 'contacts', targetContactId);
-            const contactSnap = await txn.get(contactRef);
-
-            let accRef: DocumentReference | undefined;
-            let accSnap: DocumentSnapshot | undefined;
-            const linkedAccId = payment.accountId || payment.paymentAccountId;
-            if (linkedAccId && linkedAccId !== 'unlinked') {
-                accRef = doc(db, 'users', userId, 'accounts', linkedAccId);
-                accSnap = await txn.get(accRef);
-            }
-
-            let txRef: DocumentReference | undefined;
-            let txSnap: DocumentSnapshot | undefined;
-            if (payment.transactionId) {
-                txRef = doc(db, 'users', userId, 'transactions', payment.transactionId);
-                txSnap = await txn.get(txRef);
-            }
-
-            // Phase 2: Writes
-            const { newAmountSettled, newRemainingAmount, newStatus } = calculateSettlementReversal(
-                {
-                    amount: debt.amount,
-                    amountSettled: debt.amountSettled || 0,
-                    remainingAmount: debt.remainingAmount
-                },
-                payment.amount
-            );
-
-            txn.update(debtRef, {
-                amountSettled: newAmountSettled,
-                remainingAmount: newRemainingAmount,
-                status: newStatus,
-                settledAt: newStatus === 'settled' ? debt.settledAt : null,
-                updatedAt: Timestamp.now()
-            });
-
-            if (contactSnap.exists()) {
-                const contactDelta = debt.type === 'receivable' ? payment.amount : -payment.amount;
-                txn.update(contactRef, {
-                    currentBalance: increment(contactDelta),
-                    updatedAt: Timestamp.now()
-                });
-            }
-
-            if (accRef && accSnap && accSnap.exists()) {
-                const accData = accSnap.data() as Account;
-                const originalDelta = calculateDebtBalanceDelta(accData.type, debt.type, payment.amount, true);
-                txn.update(accRef, { balance: increment(-originalDelta) });
-            }
-
-            if (txRef && txSnap && txSnap.exists()) {
-                txn.delete(txRef);
-            }
-
-            txn.delete(paymentRef);
+            applyDebtPaymentReversalInTx(txn, reversal);
         });
     } catch (error) {
         console.error("Error reverting debt payment: ", error);
