@@ -69,7 +69,7 @@ export default function DebtPaymentHistoryDrawer({
             onRevertSuccess();
         } catch (err) {
             console.error('Error reverting payment:', err);
-            alert('Failed to revert payment.');
+            alert(err instanceof Error ? err.message : 'Failed to revert payment.');
         } finally {
             setRevertingId(null);
         }
@@ -86,7 +86,7 @@ export default function DebtPaymentHistoryDrawer({
             onRevertSuccess();
         } catch (err) {
             console.error('Error reverting legacy settlement:', err);
-            alert('Failed to revert legacy settlement.');
+            alert(err instanceof Error ? err.message : 'Failed to revert legacy settlement.');
         } finally {
             setRevertingId(null);
         }

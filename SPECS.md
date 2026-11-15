@@ -312,6 +312,7 @@ The copilot agent must enforce these rules at all times:
 - [x] Dynamic Settlement Copy: Debt settlement modal dynamically renders symmetric copy: `"Collect Payment (Receivable) -> Deposit into Account (+Balance)"` vs `"Pay Debt (Payable) -> Pay from Account (-Balance)"`
 - [x] Bidirectional Atomic Reversal: Deleting a transaction or debt record atomically rolls back account balances, contact balances, and linked opposite documents in `transactions` or `debt_records` with zero orphan records
 - [x] GAAP Financial Statements: Both whole-transaction debts and itemized receivable split amounts are strictly excluded from Operating Expenses on `/insights` (P&L and 12-Month Annual Overview), routing into Non-Operating Financing cash flows
+- [x] Bounded Settlement Editing & Safe Deletion (AGE-30 / #30): Existing `Debt Repayment` transactions edited from `SheetLedger` lock transaction type and contact while allowing edits to date, notes, merchant, leaf account, and amount within parent debt headroom; deleting or reverting settlements atomically synchronizes `debt_records`, `debt_payments`, contact balances, and accounts with recovery for pre-corrupted rows.
 
 ---
 

@@ -14,7 +14,10 @@ import {
     calculateContactBalanceAfterDebtEdit,
     canDeleteContactSafely,
     calculateContactBalanceTransfer,
-    resolveMergedCategories
+    resolveMergedCategories,
+    isDebtRepaymentTransaction,
+    calculateDebtSettlementEdit,
+    calculateContactBalanceAfterPaymentEdit
 } from '../src/firebase/helpers.ts';
 import { getCategoryAmounts, getReceivableSplitAmount } from '../src/utils/categoryAggregation.ts';
 
@@ -389,3 +392,123 @@ test('31. Contact Transfer Math: Transferring payable debt moves remaining liabi
     assert.strictEqual(result.updatedOldContactBalance, 0); // User owes bank 0 now
     assert.strictEqual(result.updatedNewContactBalance, -2000); // User owes merchant 2000 now
 });
+
+// =============================================================================
+// AGE-30: BOUNDED SETTLEMENT EDITING, HEADROOM VALIDATION & SAFE DELETION
+// =============================================================================
+
+test('32. isDebtRepaymentTransaction: Accurately identifies debt repayments by category or debtPaymentId', () => {
+    assert.strictEqual(isDebtRepaymentTransaction({ category: 'Debt Repayment' }), true);
+    assert.strictEqual(isDebtRepaymentTransaction({ category: 'Debt / Receivable', debtPaymentId: 'pay_123' }), true);
+    assert.strictEqual(isDebtRepaymentTransaction({ category: 'Debt / Receivable' }), false);
+    assert.strictEqual(isDebtRepaymentTransaction({ category: 'Food & Drinks' }), false);
+    assert.strictEqual(isDebtRepaymentTransaction(null), false);
+});
+
+test('33. calculateDebtSettlementEdit: Increasing settlement amount reduces remaining debt and updates settled amount within headroom', () => {
+    const parentDebt = { amount: 1000, amountSettled: 400, remainingAmount: 600 };
+    const oldPayment = 400;
+    const newPayment = 700; // Remaining headroom is 600 + 400 = 1000
+
+    const result = calculateDebtSettlementEdit(parentDebt, oldPayment, newPayment);
+    assert.strictEqual(result.isValid, true);
+    assert.strictEqual(result.newAmountSettled, 700);
+    assert.strictEqual(result.newRemainingAmount, 300);
+    assert.strictEqual(result.newStatus, 'partial');
+    assert.strictEqual(result.maxAllowablePayment, 1000);
+});
+
+test('34. calculateDebtSettlementEdit: Fully paying off debt transitions status to settled and remaining to 0', () => {
+    const parentDebt = { amount: 1000, amountSettled: 400, remainingAmount: 600 };
+    const oldPayment = 400;
+    const newPayment = 1000;
+
+    const result = calculateDebtSettlementEdit(parentDebt, oldPayment, newPayment);
+    assert.strictEqual(result.isValid, true);
+    assert.strictEqual(result.newAmountSettled, 1000);
+    assert.strictEqual(result.newRemainingAmount, 0);
+    assert.strictEqual(result.newStatus, 'settled');
+});
+
+test('35. calculateDebtSettlementEdit: Rejects payment amount exceeding parent debt remaining headroom', () => {
+    const parentDebt = { amount: 1000, amountSettled: 400, remainingAmount: 600 };
+    const oldPayment = 400;
+    const newPayment = 1100; // Exceeds 1000 max
+
+    const result = calculateDebtSettlementEdit(parentDebt, oldPayment, newPayment);
+    assert.strictEqual(result.isValid, false);
+    assert.match(result.error, /cannot exceed remaining debt headroom/);
+    assert.strictEqual(result.maxAllowablePayment, 1000);
+});
+
+test('36. calculateDebtSettlementEdit: Decreasing settlement amount restores remaining debt and transitions settled to partial', () => {
+    const parentDebt = { amount: 1000, amountSettled: 1000, remainingAmount: 0 };
+    const oldPayment = 1000;
+    const newPayment = 600;
+
+    const result = calculateDebtSettlementEdit(parentDebt, oldPayment, newPayment);
+    assert.strictEqual(result.isValid, true);
+    assert.strictEqual(result.newAmountSettled, 600);
+    assert.strictEqual(result.newRemainingAmount, 400);
+    assert.strictEqual(result.newStatus, 'partial');
+});
+
+test('37. calculateContactBalanceAfterPaymentEdit: Increasing receivable settlement decrements contact balance', () => {
+    const currentBalance = 600; // Contact owes 600
+    const oldPayment = 400;
+    const newPayment = 600; // Borrower pays 200 more
+
+    const updated = calculateContactBalanceAfterPaymentEdit(currentBalance, 'receivable', oldPayment, newPayment);
+    assert.strictEqual(updated, 400); // Contact owes 400 now
+});
+
+test('38. calculateContactBalanceAfterPaymentEdit: Decreasing receivable settlement increments contact balance', () => {
+    const currentBalance = 0; // Was fully settled
+    const oldPayment = 1000;
+    const newPayment = 600; // 400 was un-settled
+
+    const updated = calculateContactBalanceAfterPaymentEdit(currentBalance, 'receivable', oldPayment, newPayment);
+    assert.strictEqual(updated, 400); // Contact owes 400 again
+});
+
+test('39. calculateContactBalanceAfterPaymentEdit: Increasing payable settlement increments contact balance', () => {
+    const currentBalance = -600; // User owes contact 600
+    const oldPayment = 400;
+    const newPayment = 700; // User pays 300 more
+
+    const updated = calculateContactBalanceAfterPaymentEdit(currentBalance, 'payable', oldPayment, newPayment);
+    assert.strictEqual(updated, -300); // User owes 300 now
+});
+
+test('40. calculateContactBalanceAfterPaymentEdit: Decreasing payable settlement decrements contact balance', () => {
+    const currentBalance = 0; // Was fully paid
+    const oldPayment = 1000;
+    const newPayment = 700; // 300 was un-paid
+
+    const updated = calculateContactBalanceAfterPaymentEdit(currentBalance, 'payable', oldPayment, newPayment);
+    assert.strictEqual(updated, -300); // User owes 300 again
+});
+
+test('41. Account Balance Delta on Settlement Account Swap: Reverts old account and credits new account', () => {
+    const oldAccountType = 'bank';
+    const newAccountType = 'wallet';
+    const amount = 500;
+
+    // Old transaction was income (+500 to bank)
+    const oldRevertDelta = -calculateAccountBalanceDelta(oldAccountType, 'income', amount, false);
+    // New transaction is income (+500 to wallet)
+    const newForwardDelta = calculateAccountBalanceDelta(newAccountType, 'income', amount, false);
+
+    assert.strictEqual(oldRevertDelta, -500); // Deducted from old bank
+    assert.strictEqual(newForwardDelta, 500);  // Credited to new wallet
+});
+
+test('42. Pre-Corrupted Settlement Reversal: Reverses account using actual transaction type', () => {
+    const corruptedTx = { type: 'expense', amount: 500 }; // Erroneously saved as expense
+    const accType = 'bank';
+
+    // When reversing corrupted row, we must invert the actual effect (-(-500) = +500)
+    const reversalDelta = -calculateAccountBalanceDelta(accType, corruptedTx.type, corruptedTx.amount, false);
+    assert.strictEqual(reversalDelta, 500); // Restores the erroneously deducted 500
+});
+

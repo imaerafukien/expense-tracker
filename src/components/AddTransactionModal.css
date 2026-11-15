@@ -100,17 +100,19 @@
     overflow: visible;
 }
 
-.batch-table-header,
-.batch-tx-row {
-    display: grid;
-    grid-template-columns: 118px 135px minmax(145px, 1.15fr) minmax(145px, 1.15fr) minmax(135px, 1fr) 142px minmax(150px, 1.2fr) 32px;
-    gap: 0.65rem;
-    align-items: start;
-}
+@media (min-width: 961px) {
+    .batch-table-header,
+    .batch-tx-row {
+        display: grid;
+        grid-template-columns: 118px 135px minmax(145px, 1.15fr) minmax(145px, 1.15fr) minmax(135px, 1fr) 142px minmax(150px, 1.2fr) 32px;
+        gap: 0.65rem;
+        align-items: start;
+    }
 
-.batch-table.is-edit-mode .batch-table-header,
-.batch-table.is-edit-mode .batch-tx-row {
-    grid-template-columns: 118px 135px minmax(145px, 1.15fr) minmax(145px, 1.15fr) minmax(135px, 1fr) 142px minmax(150px, 1.2fr);
+    .batch-table.is-edit-mode .batch-table-header,
+    .batch-table.is-edit-mode .batch-tx-row {
+        grid-template-columns: 118px 135px minmax(145px, 1.15fr) minmax(145px, 1.15fr) minmax(135px, 1fr) 142px minmax(150px, 1.2fr);
+    }
 }
 
 .batch-table-header {
@@ -174,6 +176,12 @@
     width: 100%;
 }
 
+.batch-cell > * {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
 .mobile-cell-label {
     display: none;
 }
@@ -193,6 +201,8 @@
     -webkit-appearance: none;
     -moz-appearance: none;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     height: 38px;
     min-height: 38px;
     background: var(--canvas-inset, #010409);
@@ -379,6 +389,8 @@
     font-size: 0.875rem;
     box-sizing: border-box;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
     outline: none;
 }
@@ -412,6 +424,8 @@
     font-family: inherit;
     box-sizing: border-box;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
     outline: none;
 }
@@ -587,9 +601,10 @@
         display: none;
     }
 
-    .batch-tx-row {
+    .batch-tx-row,
+    .batch-table.is-edit-mode .batch-tx-row {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         gap: 0.75rem;
         background: rgba(255, 255, 255, 0.02);
         border: 1px solid var(--border-subtle, rgba(240, 246, 252, 0.1));
@@ -640,6 +655,7 @@
         position: absolute;
         top: 0.5rem;
         right: 0.5rem;
+        width: auto;
         height: auto;
     }
 }
@@ -654,12 +670,15 @@
     .modal-content.batch-modal-content {
         border-bottom-left-radius: 0;
         border-bottom-right-radius: 0;
-        width: 100vw;
+        width: 100%;
+        max-width: 100%;
+        box-sizing: border-box;
         margin: auto 0 0 0;
     }
 
-    .batch-tx-row {
-        grid-template-columns: 1fr;
+    .batch-tx-row,
+    .batch-table.is-edit-mode .batch-tx-row {
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .cell-type,
@@ -761,6 +780,12 @@
     background: rgba(30, 41, 59, 0.4);
     border: 1px solid rgba(255, 255, 255, 0.05);
     border-radius: 0.5rem;
+}
+
+.split-item-row > * {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
 .split-col-cat {
@@ -873,11 +898,13 @@
     font-weight: 600;
     box-sizing: border-box;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
 }
 
 @media (max-width: 860px) {
     .split-item-row {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         gap: 0.5rem;
     }
 
@@ -888,6 +915,9 @@
 
 .debt-direction-select {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: 0.3rem 0.5rem;
     font-size: 0.72rem;
     background: rgba(99, 102, 241, 0.12);
@@ -896,4 +926,33 @@
     color: #cbd5e1;
     cursor: pointer;
 }
+
+.repayment-locked-field {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 38px;
+    height: auto;
+    padding: 0.35rem 0.75rem;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-muted, #21262d);
+    border-radius: 0.5rem;
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.82rem;
+    font-weight: 500;
+    user-select: none;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.repayment-locked-badge {
+    display: inline-block;
+    font-size: 0.68rem;
+    color: var(--accent-fg, #58a6ff);
+    margin-top: 0.25rem;
+    font-weight: 600;
+}
+
 

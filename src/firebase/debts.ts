@@ -46,9 +46,17 @@ export {
     getDebtPayments,
     subscribeToDebtPayments,
     revertDebtPayment,
-    revertLegacySettlement
+    revertLegacySettlement,
+    prepareDebtPaymentReversalInTx,
+    applyDebtPaymentReversalInTx,
+    prepareDebtPaymentUpdateInTx,
+    applyDebtPaymentUpdateInTx
 } from './debtSettlements';
-export type { RecordDebtPaymentParams } from './debtSettlements';
+export type {
+    RecordDebtPaymentParams,
+    PreparedDebtSettlementReversal,
+    PreparedDebtSettlementUpdate
+} from './debtSettlements';
 
 /**
  * @purpose Input parameters for modifying an existing debt record, with principal edits restricted to unsettled debts.

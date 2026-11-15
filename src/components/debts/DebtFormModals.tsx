@@ -307,7 +307,8 @@ export function SettleDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModal
             await onSaved();
         } catch (err) {
             console.error('Error settling debt:', err);
-            setSettleError('Failed to record settlement. Please try again.');
+            const message = err instanceof Error ? err.message : 'Failed to record settlement. Please try again.';
+            setSettleError(message);
         } finally {
             setIsSubmitting(false);
         }
