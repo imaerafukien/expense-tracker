@@ -1,0 +1,161 @@
+/**
+ * @purpose Structural CSS invariant and layout regression tests for AddTransactionModal,
+ *          ensuring responsive grid tracks, modal width bounds, and specificity parity
+ *          prevent layout overflow blowout on mobile/tablet viewports in Edit Mode.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const CSS_PATH = path.resolve('src/components/AddTransactionModal.css');
+const cssContent = fs.readFileSync(CSS_PATH, 'utf-8');
+
+/**
+ * Extracts the body of a specific @media block from CSS.
+ */
+function extractMediaQueryBlock(css, mediaQuery) {
+    const mediaIndex = css.indexOf(mediaQuery);
+    if (mediaIndex === -1) return null;
+
+    const openBrace = css.indexOf('{', mediaIndex);
+    if (openBrace === -1) return null;
+
+    let depth = 1;
+    let curr = openBrace + 1;
+    while (curr < css.length && depth > 0) {
+        if (css[curr] === '{') depth++;
+        else if (css[curr] === '}') depth--;
+        curr++;
+    }
+
+    return css.slice(openBrace + 1, curr - 1);
+}
+
+test('1. Desktop Grid Isolation: .is-edit-mode multi-column tracks are scoped to @media (min-width: 961px)', () => {
+    // Assert desktop media query exists
+    const desktopBlock = extractMediaQueryBlock(cssContent, '@media (min-width: 961px)');
+    assert.ok(desktopBlock, 'Expected @media (min-width: 961px) block in AddTransactionModal.css');
+
+    // Assert that multi-column .is-edit-mode definition is scoped inside desktop block
+    assert.ok(
+        desktopBlock.includes('.batch-table.is-edit-mode .batch-tx-row'),
+        '.is-edit-mode row definition must reside inside @media (min-width: 961px)'
+    );
+
+    // Assert no unconstrained top-level .batch-table.is-edit-mode .batch-tx-row rule exists outside media queries
+    const outsideOfMedia = cssContent.replace(/@media[^{]+\{([\s\S]+?\n\})/g, '');
+    assert.strictEqual(
+        outsideOfMedia.includes('.batch-table.is-edit-mode .batch-tx-row'),
+        false,
+        'Found unconstrained global .is-edit-mode row rule outside @media query'
+    );
+});
+
+test('2. Tablet Override: @media (max-width: 960px) enforces specificity parity for .is-edit-mode', () => {
+    const tabletBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 960px)');
+    assert.ok(tabletBlock, 'Expected @media (max-width: 960px) block in AddTransactionModal.css');
+
+    // Must explicitly match .batch-table.is-edit-mode .batch-tx-row to defeat desktop specificity (0, 3, 0)
+    assert.ok(
+        tabletBlock.includes('.batch-table.is-edit-mode .batch-tx-row'),
+        'Tablet media query must explicitly match .batch-table.is-edit-mode .batch-tx-row'
+    );
+
+    // Must use minmax(0, 1fr) for grid columns to prevent blowout
+    assert.match(
+        tabletBlock,
+        /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*minmax\(0,\s*1fr\)/,
+        'Tablet grid tracks must use minmax(0, 1fr) minmax(0, 1fr)'
+    );
+});
+
+test('3. Mobile Override: @media (max-width: 540px) enforces single-column .is-edit-mode layout', () => {
+    const mobileBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 540px)');
+    assert.ok(mobileBlock, 'Expected @media (max-width: 540px) block in AddTransactionModal.css');
+
+    // Must explicitly match .batch-table.is-edit-mode .batch-tx-row
+    assert.ok(
+        mobileBlock.includes('.batch-table.is-edit-mode .batch-tx-row'),
+        'Mobile media query must explicitly match .batch-table.is-edit-mode .batch-tx-row'
+    );
+
+    // Must set single-column grid
+    assert.match(
+        mobileBlock,
+        /grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+        'Mobile grid tracks must use minmax(0, 1fr)'
+    );
+});
+
+test('4. Viewport Overflow Prevention: @media (max-width: 540px) avoids width: 100vw', () => {
+    const mobileBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 540px)');
+    assert.ok(mobileBlock);
+
+    // 100vw inside padded container causes horizontal scrollbar
+    assert.strictEqual(
+        mobileBlock.includes('width: 100vw'),
+        false,
+        '@media (max-width: 540px) must not use width: 100vw on modal content'
+    );
+
+    // Must use width: 100% with box-sizing: border-box
+    assert.ok(
+        mobileBlock.includes('width: 100%'),
+        'Mobile modal content must specify width: 100%'
+    );
+    assert.ok(
+        mobileBlock.includes('box-sizing: border-box'),
+        'Mobile modal content must specify box-sizing: border-box'
+    );
+});
+
+test('5. Split Rows: @media (max-width: 860px) uses minmax(0, 1fr) to prevent blowout', () => {
+    const splitBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 860px)');
+    assert.ok(splitBlock, 'Expected @media (max-width: 860px) block in AddTransactionModal.css');
+
+    assert.match(
+        splitBlock,
+        /grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+        '.split-item-row on narrow viewports must use minmax(0, 1fr)'
+    );
+});
+
+test('6. Control Clamping: Form controls and locked repayment fields enforce min-width: 0 and box-sizing', () => {
+    // Assert .batch-cell > *
+    assert.match(
+        cssContent,
+        /\.batch-cell\s*>\s*\*[\s\S]*?min-width:\s*0/,
+        '.batch-cell > * must specify min-width: 0'
+    );
+
+    // Assert .split-item-row > *
+    assert.match(
+        cssContent,
+        /\.split-item-row\s*>\s*\*[\s\S]*?min-width:\s*0/,
+        '.split-item-row > * must specify min-width: 0'
+    );
+
+    // Extract .repayment-locked-field block
+    const repaymentFieldMatch = cssContent.match(/\.repayment-locked-field\s*\{([^}]+)\}/);
+    assert.ok(repaymentFieldMatch, '.repayment-locked-field rule must exist');
+    const repaymentBody = repaymentFieldMatch[1];
+
+    assert.match(repaymentBody, /min-width:\s*0/, '.repayment-locked-field must specify min-width: 0');
+    assert.match(repaymentBody, /max-width:\s*100%/, '.repayment-locked-field must specify max-width: 100%');
+    assert.match(repaymentBody, /box-sizing:\s*border-box/, '.repayment-locked-field must specify box-sizing: border-box');
+    assert.match(repaymentBody, /min-height:\s*38px/, '.repayment-locked-field must specify min-height: 38px');
+    assert.match(repaymentBody, /height:\s*auto/, '.repayment-locked-field must specify height: auto');
+});
+
+test('7. Action Cell Clamping: @media (max-width: 960px) clamps .cell-action to width: auto', () => {
+    const tabletBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 960px)');
+    assert.ok(tabletBlock, 'Expected @media (max-width: 960px) block');
+    assert.match(
+        tabletBlock,
+        /\.cell-action\s*\{[^}]*width:\s*auto;?[^}]*\}/,
+        '.cell-action in narrow media query must specify width: auto to prevent overflowing row container'
+    );
+});
+

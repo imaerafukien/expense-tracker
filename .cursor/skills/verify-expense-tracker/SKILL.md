@@ -69,6 +69,56 @@ Store all proof artifacts under `artifacts/verify-expense-tracker/<feature-slug>
   - Capture both the action trigger and the resulting state.
   - Confirm mutations from a second view or via `firestore-query`.
 
+### Programmatic DOM Layout & Container Overflow Telemetry Gate
+
+Never mark clipped or overflowing UI as PASS. During UI verification across **Desktop (`1440x900`)**, **Tablet (`768x1024`)**, and **Mobile (`390x844`)** viewports in **BOTH Create AND Edit modes**, execute the following `evaluate_script` telemetry snippet to verify that the viewport document does not suffer horizontal blowout and that all controls stay strictly within container boundaries:
+
+```javascript
+(() => {
+  const rootOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+  const containers = document.querySelectorAll('[role="dialog"], .modal-content, .batch-tx-row');
+  const violations = [];
+
+  containers.forEach(container => {
+    const parentRect = container.getBoundingClientRect();
+    if (parentRect.width === 0 || parentRect.height === 0) return;
+
+    const children = container.querySelectorAll('*');
+    children.forEach(el => {
+      // Check visible interactive and form elements
+      if (el.offsetWidth === 0 && el.offsetHeight === 0) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+
+      const clippedRight = rect.right > parentRect.right + 1.5;
+      const clippedLeft = rect.left < parentRect.left - 1.5;
+
+      if (clippedRight || clippedLeft) {
+        violations.push({
+          container: container.className || container.tagName,
+          element: el.className || el.tagName,
+          rect: { left: rect.left, right: rect.right, width: rect.width },
+          parentRect: { left: parentRect.left, right: parentRect.right, width: parentRect.width },
+          issue: clippedRight ? 'overflow-right' : 'overflow-left'
+        });
+      }
+    });
+  });
+
+  return {
+    rootOverflow,
+    violationsCount: violations.length,
+    violations: violations.slice(0, 10),
+    pass: !rootOverflow && violations.length === 0
+  };
+})();
+```
+
+**Telemetry Gate Standards**:
+- Assert `document.documentElement.scrollWidth <= window.innerWidth + 1` across Desktop (`1440x900`), Tablet (`768x1024`), and Mobile (`390x844`).
+- Assert visible children within `[role="dialog"], .modal-content, .batch-tx-row` obey `right <= parentRight + 1.5 && left >= parentLeft - 1.5`.
+- If `violationsCount > 0` or `rootOverflow === true`, the layout fails the gate — never mark clipped UI as PASS!
+
 ## 5. Cleanup
 
 Always tear down the verification stack when finished (and after any failed iteration):
