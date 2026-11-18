@@ -105,7 +105,7 @@
     .batch-table-header,
     .batch-tx-row {
         display: grid;
-        grid-template-columns: 118px 135px minmax(145px, 1.15fr) minmax(145px, 1.15fr) minmax(135px, 1fr) 142px minmax(150px, 1.2fr) 32px;
+        grid-template-columns: 110px 128px minmax(135px, 1.15fr) minmax(135px, 1.15fr) minmax(125px, 1fr) 136px minmax(140px, 1.2fr) 32px;
         gap: 0.65rem;
         align-items: start;
     }

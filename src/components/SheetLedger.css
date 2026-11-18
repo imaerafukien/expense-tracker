@@ -413,7 +413,7 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 160px;
+    max-width: 100%;
 }
 
 .category-badge {
@@ -429,7 +429,7 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 155px;
+    max-width: 100%;
 }
 
 .category-swatch-dot {
@@ -440,6 +440,7 @@
 }
 
 .category-label {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
