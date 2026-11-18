@@ -38,10 +38,15 @@ import {
 } from '../firebase/receiptStorage';
 import { api, ApiError } from '../services/api';
 
-import { buildAccountSelectOptions, getLeafAccounts } from '../utils/accountHierarchy';
+import { buildAccountSelectOptions } from '../utils/accountHierarchy';
 import { buildCategoryTree, flattenCategoryTree, type FlattenedCategoryItem } from '../utils/categoryTree';
+import {
+    resolvePreferredLeafAccount,
+    writeCachedDefaultAccountId
+} from '../utils/defaultAccountPreference';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { optimizeReceiptImage } from '../utils/imageOptimizer';
+import { isTransactableLeafAccount } from '../utils/validators';
 import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
 
 import { CategoryPicker } from './CategoryPicker';
@@ -120,6 +125,8 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const [isDragOver, setIsDragOver] = useState(false);
     const [isFilePickerOpen, setIsFilePickerOpen] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const wasOpenRef = useRef(false);
+    const needsDefaultResolutionRef = useRef(true);
 
     // Bill-Splitting Hook: encapsulates selection state, proportional math, debt allocation, and per-item categories
     const {
@@ -135,14 +142,33 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         unselectedAssignedItems
     } = useBillSplitting(breakdown);
 
-    // Set initial default account when accounts are ready (ensuring it is a transactable leaf account)
+    // Resolve preferred default leaf account on modal open and when accounts finish loading
     useEffect(() => {
-        if (accounts.length > 0 && !selectedAccountId) {
-            const leafAccounts = getLeafAccounts(accounts);
-            const defaultAcc = leafAccounts.find(a => a.type === 'wallet') || leafAccounts[0] || accounts[0];
-            setSelectedAccountId(defaultAcc?.id || '');
+        const justOpened = !wasOpenRef.current && isOpen;
+        wasOpenRef.current = isOpen;
+
+        if (!isOpen) {
+            needsDefaultResolutionRef.current = true;
+            return;
         }
-    }, [accounts, selectedAccountId]);
+
+        if (justOpened) {
+            needsDefaultResolutionRef.current = true;
+        }
+
+        if (accounts.length === 0) {
+            return;
+        }
+
+        if (needsDefaultResolutionRef.current || !selectedAccountId) {
+            needsDefaultResolutionRef.current = false;
+            const preferred = resolvePreferredLeafAccount(accounts, { userId: user?.uid });
+            const nextId = preferred?.id || '';
+            if (nextId !== selectedAccountId) {
+                setSelectedAccountId(nextId);
+            }
+        }
+    }, [isOpen, accounts, selectedAccountId, user?.uid]);
 
     // Check storage quota when modal opens
     useEffect(() => {
@@ -863,7 +889,13 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                     <label>Payment Account</label>
                                     <Combobox
                                         value={selectedAccountId}
-                                        onChange={(val) => setSelectedAccountId(val)}
+                                        onChange={(val) => {
+                                            setSelectedAccountId(val);
+                                            const found = accounts.find(a => a.id === val);
+                                            if (found?.id && isTransactableLeafAccount(found, accounts)) {
+                                                writeCachedDefaultAccountId(user?.uid, found.id);
+                                            }
+                                        }}
                                         options={receiptAccountOptions}
                                         placeholder="Select payment account..."
                                         hasCreateAction={false}

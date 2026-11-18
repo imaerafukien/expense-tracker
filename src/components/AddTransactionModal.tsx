@@ -24,8 +24,12 @@ import {
 } from '../firebase/db';
 import type { TransactionDraftMode } from '../types/accounting';
 
-import { buildAccountSelectOptions, getLeafAccounts } from '../utils/accountHierarchy';
+import { buildAccountSelectOptions } from '../utils/accountHierarchy';
 import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
+import {
+    resolvePreferredLeafAccount,
+    writeCachedDefaultAccountId
+} from '../utils/defaultAccountPreference';
 import { formatLocalDateToInput } from '../utils/formatters';
 import {
     createEmptyDraftRow,
@@ -87,11 +91,26 @@ export default function AddTransactionModal({
     const isEditMode = Boolean(transactionToEdit && transactionToEdit.id);
     const isRepaymentEdit = isEditMode && Boolean(transactionToEdit && isDebtRepaymentTransaction(transactionToEdit));
     const modalTitleId = useId();
+    const explicitAccountChosenRef = useRef<string | null>(null);
 
-    const leafAccounts = useMemo(() => getLeafAccounts(accountsList), [accountsList]);
-    const defaultLeaf = useMemo(() => {
-        return leafAccounts.find(a => a.isDefault) || leafAccounts.find(a => a.type === 'wallet') || leafAccounts[0] || accountsList[0];
-    }, [leafAccounts, accountsList]);
+    const getPreferredDefaultLeaf = useCallback(
+        (explicitId?: string, explicitName?: string) =>
+            resolvePreferredLeafAccount(accountsList, {
+                userId: user?.uid,
+                explicitAccountId: explicitId,
+                explicitAccountName: explicitName
+            }),
+        [accountsList, user?.uid]
+    );
+
+    const recordExplicitAccountChoice = useCallback((accountId: string) => {
+        if (isEditMode) return;
+        const found = accountsList.find(a => a.id === accountId);
+        if (found?.id && isTransactableLeafAccount(found, accountsList)) {
+            explicitAccountChosenRef.current = found.id;
+            writeCachedDefaultAccountId(user?.uid, found.id);
+        }
+    }, [isEditMode, accountsList, user?.uid]);
 
     const [rows, setRows] = useState<TransactionRow[]>(() =>
         hydrateTransactionDraftRows({
@@ -99,7 +118,10 @@ export default function AddTransactionModal({
             initialDraft,
             accounts: accountsList,
             categories: categoriesList,
-            defaultLeaf
+            defaultLeaf: getPreferredDefaultLeaf(
+                transactionToEdit?.accountId || initialDraft?.accountId,
+                transactionToEdit?.account || initialDraft?.account
+            )
         })
     );
     const [formError, setFormError] = useState<string | null>(null);
@@ -115,6 +137,7 @@ export default function AddTransactionModal({
     useEffect(() => {
         if (!isOpen) {
             initializedSessionRef.current = { wasOpen: false, sessionKey: null };
+            explicitAccountChosenRef.current = null;
             return;
         }
 
@@ -127,6 +150,7 @@ export default function AddTransactionModal({
                     : '__create__';
 
         if (!initializedSessionRef.current.wasOpen || initializedSessionRef.current.sessionKey !== currentSessionKey) {
+            explicitAccountChosenRef.current = null;
             setFormError(null);
             setRows(
                 hydrateTransactionDraftRows({
@@ -134,7 +158,10 @@ export default function AddTransactionModal({
                     initialDraft,
                     accounts: accountsList,
                     categories: categoriesList,
-                    defaultLeaf
+                    defaultLeaf: getPreferredDefaultLeaf(
+                        transactionToEdit?.accountId || initialDraft?.accountId,
+                        transactionToEdit?.account || initialDraft?.account
+                    )
                 })
             );
             initializedSessionRef.current = { wasOpen: true, sessionKey: currentSessionKey };
@@ -158,8 +185,27 @@ export default function AddTransactionModal({
                     categoryId: resolvedCatId
                 };
             }));
+        } else if (accountsList.length > 0) {
+            const preferredLeaf = getPreferredDefaultLeaf();
+            if (preferredLeaf?.id) {
+                setRows(prev => {
+                    let changed = false;
+                    const next = prev.map(r => {
+                        if (!r.accountId && !r.account && isDraftRowUntouched(r)) {
+                            changed = true;
+                            return {
+                                ...r,
+                                accountId: preferredLeaf.id!,
+                                account: preferredLeaf.name
+                            };
+                        }
+                        return r;
+                    });
+                    return changed ? next : prev;
+                });
+            }
         }
-    }, [transactionToEdit, initialDraft, isOpen, accountsList, categoriesList, defaultLeaf]);
+    }, [transactionToEdit, initialDraft, isOpen, accountsList, categoriesList, getPreferredDefaultLeaf]);
 
     // Handle Escape key to close modal safely when not submitting
     useEffect(() => {
@@ -301,6 +347,7 @@ export default function AddTransactionModal({
     }, []);
 
     const handleRowTypeChange = useCallback((rowId: string, newType: TransactionDraftMode) => {
+        const defaultLeaf = getPreferredDefaultLeaf();
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
             return transitionDraftRowType(r, newType, {
@@ -309,7 +356,7 @@ export default function AddTransactionModal({
                 defaultLeaf
             });
         }));
-    }, [accountsList, categoriesList, defaultLeaf]);
+    }, [accountsList, categoriesList, getPreferredDefaultLeaf]);
 
     const handleSelectDebtToSettle = useCallback((rowId: string, debtId: string) => {
         const selectedDebt = debtRecordsList.find(d => d.id === debtId);
@@ -329,15 +376,16 @@ export default function AddTransactionModal({
             ? accountsList.find(a => a.id === selectedDebt.accountId)
             : undefined;
         const canUseDebtAcc = isTransactableLeafAccount(debtLinkedAcc, accountsList);
+        const fallbackLeaf = getPreferredDefaultLeaf();
 
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
             const resolvedAccountId = canUseDebtAcc
                 ? debtLinkedAcc!.id!
-                : (r.accountId || defaultLeaf?.id || '');
+                : (r.accountId || fallbackLeaf?.id || '');
             const resolvedAccountName = canUseDebtAcc
                 ? debtLinkedAcc!.name
-                : (r.account || defaultLeaf?.name || '');
+                : (r.account || fallbackLeaf?.name || '');
 
             const updatedErrors = { ...r.errors };
             delete updatedErrors.category;
@@ -356,7 +404,7 @@ export default function AddTransactionModal({
                 errors: updatedErrors
             };
         }));
-    }, [debtRecordsList, accountsList, defaultLeaf, updateRow]);
+    }, [debtRecordsList, accountsList, getPreferredDefaultLeaf, updateRow]);
 
     // Split Row Handlers (supports expense, income, transfer 1-to-N, and debt 1-to-N)
     const handleToggleSplit = useCallback((rowId: string) => {
@@ -528,13 +576,15 @@ export default function AddTransactionModal({
     }, []);
 
     const handleAddRow = useCallback(() => {
+        const defaultLeaf = getPreferredDefaultLeaf();
         setRows(prev => {
             const lastDate = prev.length > 0 ? prev[prev.length - 1].date : formatLocalDateToInput();
             return [...prev, createEmptyDraftRow(lastDate, defaultLeaf?.id || '', defaultLeaf?.name || '')];
         });
-    }, [defaultLeaf]);
+    }, [getPreferredDefaultLeaf]);
 
     const handleRemoveOrClearRow = useCallback((rowId: string) => {
+        const defaultLeaf = getPreferredDefaultLeaf();
         setRows(prev => {
             if (prev.length <= 1) {
                 const target = prev.find(r => r.rowId === rowId);
@@ -542,7 +592,7 @@ export default function AddTransactionModal({
             }
             return prev.filter(r => r.rowId !== rowId);
         });
-    }, [defaultLeaf]);
+    }, [getPreferredDefaultLeaf]);
 
     // Unified 5-mode & 4-split-type validation + atomic Firestore persistence
     const handleSubmit = async (e: React.FormEvent) => {
@@ -613,6 +663,12 @@ export default function AddTransactionModal({
                 await updateTransaction(user.uid, transactionToEdit.id, payloads[0]);
             } else if (payloads.length > 0) {
                 await addTransactionsBatch(payloads);
+                if (explicitAccountChosenRef.current) {
+                    const chosenAcc = accountsList.find(a => a.id === explicitAccountChosenRef.current);
+                    if (chosenAcc?.id && isTransactableLeafAccount(chosenAcc, accountsList)) {
+                        writeCachedDefaultAccountId(user.uid, chosenAcc.id);
+                    }
+                }
             }
 
             onClose();
@@ -802,6 +858,7 @@ export default function AddTransactionModal({
                                                                 const found = accountsList.find(a => a.id === val);
                                                                 const newAccName = found ? found.name : (opt?.label || '');
                                                                 const isSelfTransfer = (val && row.toAccountId === val) || (newAccName && row.toAccount === newAccName);
+                                                                recordExplicitAccountChoice(val);
                                                                 updateRow(row.rowId, {
                                                                     accountId: val,
                                                                     account: newAccName,
@@ -907,6 +964,7 @@ export default function AddTransactionModal({
                                                         value={row.accountId || accountsList.find(a => a.name === row.account)?.id || ''}
                                                         onChange={(val, opt) => {
                                                             const found = accountsList.find(a => a.id === val);
+                                                            recordExplicitAccountChoice(val);
                                                             updateRow(row.rowId, {
                                                                 accountId: val,
                                                                 account: found ? found.name : (opt?.label || ''),

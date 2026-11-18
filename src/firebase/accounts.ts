@@ -30,6 +30,7 @@ import {
 } from 'firebase/firestore';
 import { db } from './config';
 import { cleanFirestoreData } from './helpers';
+import { clearCachedDefaultAccountId } from '../utils/defaultAccountPreference';
 
 /**
  * @purpose Financial account domain entity representing banks, wallets, cash repositories, or credit cards.
@@ -190,6 +191,7 @@ export const setDefaultAccount = async (userId: string, targetAccountId: string)
             }
         }
     });
+    clearCachedDefaultAccountId(userId);
 };
 
 /**

@@ -354,6 +354,21 @@ The copilot agent must enforce these rules at all times:
 
 ---
 
+### F18: Combobox Browse Mode & Cached Default Account Preference
+
+**Status**: ✅ Completed
+
+**Description**: Upgrades all `Combobox` controls to open in **Browse Mode** (full scrollable option list with active selection scrolled into view) even when pre-populated with a default or existing selection, and introduces a user-scoped cached default leaf-account preference shared across `AddTransactionModal`, `ReceiptScannerModal`, and Settings default account toggles. Related to GitHub Issue [#33](https://github.com/imaerafukien/expense-tracker/issues/33) / Linear `AGE-33`.
+
+**Acceptance Criteria**:
+- [x] **Browse-Until-Typed `Combobox`**: Opening a pre-populated `Combobox` via focus, click, or chevron shows all options and hierarchy headers (`isFiltering === false`), auto-scrolls `.combobox-option.is-selected` into view, suppresses `+ Create` and `allowCustomValueOnBlur` on idle open/blur, and transitions to live search (`isFiltering === true`) with depth-aware orphan header pruning only when typing.
+- [x] **Keyboard & Touch Ergonomics**: `ArrowDown` / `ArrowUp` traverse from the active selection in Browse Mode and wrap cleanly; desktop pointer focus selects text for quick type-to-replace while coarse touch pointers skip `.select()` to prevent mobile text-selection menus; `id: ''` top-level root options remain selectable while keeping placeholder visible when `value === ''`.
+- [x] **5-Tier Preferred Leaf Resolution**: Shared `resolvePreferredLeafAccount()` resolves defaults in exact order: `explicit draft > validated cached leaf > Settings isDefault leaf > first 'wallet' leaf > first leaf`, enforcing `isTransactableLeafAccount()` across every tier (never selecting parent group headers or deleted accounts).
+- [x] **User-Scoped Cache Isolation & Settings Override**: Create-mode explicit selections in `AddTransactionModal` (`Account / Wallet` & `From Account`) and `ReceiptScannerModal` (`Payment Account`) persist `expense_tracker_last_account_<uid>` in `localStorage` and propagate to `+ Add Row`; Edit Mode, Duplicate Row (`#15`), and `Settle Debt` auto-fills never overwrite the cache; toggling ⭐ Default in Settings (`setDefaultAccount()`) clears the cached key immediately.
+
+
+---
+
 ## Evaluation & Testing Spec
 
 ### Copilot Evals
