@@ -360,12 +360,12 @@ Types: `feat`, `fix`, `docs`, `ci`, `refactor`, `test`, `chore`
 
 ---
 
-## Component Size Guidelines
+## Module Design & Architecture (`codebase-design`)
 
-- **Pages** should orchestrate data fetching and compose components, not contain all UI logic.
-- If a page exceeds ~300 lines, extract sub-components.
-- If a component handles more than one domain concern, split it.
-- Pure logic (sorting, filtering, tree operations) belongs in `src/utils/`, not inline in components.
+- **Design Deep Modules**: Aim for modules with small, simple **interfaces** that hide substantial internal **implementation** at clean **seams**, maximizing **leverage** for callers and **locality** for maintainers.
+- **No Arbitrary Line Caps**: Do not split cohesive files just to stay under a numeric line count (e.g., 300 or 500 lines). Splitting a cohesive module into shallow pass-through sub-files widens interfaces and scatters locality.
+- **The Deletion Test**: Before extracting a helper or sub-module, ask whether deleting it would concentrate complexity or merely remove a pass-through layer.
+- **The Interface is the Test Surface**: Place pure domain and ledger calculations behind clean module interfaces in `src/utils/` or `src/firebase/` so tests assert on observable outcomes at the module's interface rather than internal implementation state.
 
 ---
 

@@ -47,6 +47,8 @@ export {
     subscribeToDebtPayments,
     revertDebtPayment,
     revertLegacySettlement,
+    prepareDebtPaymentRecordInTx,
+    applyDebtPaymentRecordInTx,
     prepareDebtPaymentReversalInTx,
     applyDebtPaymentReversalInTx,
     prepareDebtPaymentUpdateInTx,
@@ -54,6 +56,7 @@ export {
 } from './debtSettlements';
 export type {
     RecordDebtPaymentParams,
+    PreparedDebtPaymentRecord,
     PreparedDebtSettlementReversal,
     PreparedDebtSettlementUpdate
 } from './debtSettlements';

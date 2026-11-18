@@ -89,6 +89,217 @@ export interface RecordDebtPaymentParams {
     paymentAccountId?: string;
     paymentAccountName?: string;
     note?: string;
+    merchant?: string;
+    date?: Date;
+}
+
+/**
+ * @purpose Prepared settlement payment payload assembled during Phase 1 (Reads) of runTransaction.
+ */
+export interface PreparedDebtPaymentRecord {
+    userId: string;
+    amount: number;
+    debtRef: DocumentReference;
+    debtData: DebtRecord;
+    newAmountSettled: number;
+    newRemainingAmount: number;
+    newStatus: DebtStatus;
+    contactRef?: DocumentReference;
+    contactDelta: number;
+    accRef?: DocumentReference;
+    accDelta?: number;
+    accountId?: string;
+    accountName?: string;
+    paymentDocRef: DocumentReference;
+    txDocRef?: DocumentReference;
+    paymentDate: Date;
+    note?: string;
+    merchant?: string;
+}
+
+/**
+ * @purpose Executes Phase 1 (Reads) and headroom/leaf-account validation for recording a new debt settlement payment
+ *          inside an active Firestore transaction.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ * @invariant Enforces leaf account selection and rejects payments exceeding remainingAmount + 0.001.
+ * @sideEffects Pure Firestore reads inside transaction context; zero writes.
+ *
+ * @param txn Active Firestore transaction context.
+ * @param userId Target user UID.
+ * @param params Settlement payment parameters.
+ * @returns Prepared payment payload ready for Phase 2 writes.
+ */
+export async function prepareDebtPaymentRecordInTx(
+    txn: FirestoreTransaction,
+    userId: string,
+    params: RecordDebtPaymentParams
+): Promise<PreparedDebtPaymentRecord> {
+    if (!params.amount || params.amount <= 0 || !Number.isFinite(params.amount)) {
+        throw new Error('Payment amount must be a positive number.');
+    }
+
+    const debtRef = doc(db, 'users', userId, 'debt_records', params.debtRecordId);
+    const debtSnap = await txn.get(debtRef);
+    if (!debtSnap.exists()) {
+        throw new Error('Debt record not found');
+    }
+
+    const debtData = debtSnap.data() as DebtRecord;
+    const currentRemaining = debtData.remainingAmount !== undefined
+        ? debtData.remainingAmount
+        : Math.max(0, debtData.amount - (debtData.amountSettled || 0));
+
+    if (params.amount > currentRemaining + 0.001) {
+        throw new Error(
+            `Payment amount (₱${params.amount.toFixed(2)}) cannot exceed remaining debt balance (₱${currentRemaining.toFixed(2)}).`
+        );
+    }
+
+    const targetContactId = params.contactId || debtData.contactId;
+    let contactRef: DocumentReference | undefined;
+    if (targetContactId) {
+        const candidateContactRef = doc(db, 'users', userId, 'contacts', targetContactId);
+        const contactSnap = await txn.get(candidateContactRef);
+        if (contactSnap.exists()) {
+            contactRef = candidateContactRef;
+        }
+    }
+
+    let accRef: DocumentReference | undefined;
+    let accountType: Account['type'] | undefined;
+    let accountName = params.paymentAccountName;
+    let accDelta: number | undefined;
+    let accountId: string | undefined;
+
+    if (params.paymentAccountId && params.paymentAccountId !== 'unlinked') {
+        accountId = params.paymentAccountId;
+        accRef = doc(db, 'users', userId, 'accounts', params.paymentAccountId);
+        const accSnap = await txn.get(accRef);
+        if (!accSnap.exists()) {
+            throw new Error('Selected payment account not found.');
+        }
+        const accData = accSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
+        if (accData.isGroupHeader || (Array.isArray(accData.children) && accData.children.length > 0)) {
+            throw new Error('Cannot link debt settlement to a parent group header account. Please select a leaf account.');
+        }
+        accountType = accData.type;
+        accountName = accData.name || accountName;
+        accDelta = calculateDebtBalanceDelta(accountType, debtData.type, params.amount, true);
+    }
+
+    const newAmountSettled = Math.round(((debtData.amountSettled || 0) + params.amount) * 100) / 100;
+    const newRemainingAmount = Math.max(0, Math.round((debtData.amount - newAmountSettled) * 100) / 100);
+    const newStatus: DebtStatus = newRemainingAmount <= 0.001 ? 'settled' : 'partial';
+    const contactDelta = debtData.type === 'receivable' ? -params.amount : params.amount;
+    const paymentDate = params.date instanceof Date && !isNaN(params.date.getTime()) ? params.date : new Date();
+
+    const paymentDocRef = doc(collection(db, 'users', userId, 'debt_payments'));
+    const txDocRef = accRef ? doc(collection(db, 'users', userId, 'transactions')) : undefined;
+
+    return {
+        userId,
+        amount: params.amount,
+        debtRef,
+        debtData,
+        newAmountSettled,
+        newRemainingAmount,
+        newStatus,
+        contactRef,
+        contactDelta,
+        accRef,
+        accDelta,
+        accountId,
+        accountName,
+        paymentDocRef,
+        txDocRef,
+        paymentDate,
+        note: params.note,
+        merchant: params.merchant
+    };
+}
+
+/**
+ * @purpose Executes Phase 2 (Writes) for a prepared debt settlement payment inside an active Firestore transaction,
+ *          updating debt_records, contacts, accounts, and creating debt_payments and transactions documents.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ * @sideEffects Mutates Firestore transaction context; returns created transaction document ID (or payment document ID if unlinked).
+ *
+ * @param txn Active Firestore transaction context.
+ * @param prepared Prepared settlement payment payload.
+ * @param options Optional flags to defer account or contact increment updates when accumulated in a larger batch.
+ * @returns Created transaction document ID or debt payment document ID.
+ */
+export function applyDebtPaymentRecordInTx(
+    txn: FirestoreTransaction,
+    prepared: PreparedDebtPaymentRecord,
+    options?: { skipAccountDelta?: boolean; skipContactDelta?: boolean }
+): string {
+    txn.update(prepared.debtRef, {
+        amountSettled: prepared.newAmountSettled,
+        remainingAmount: prepared.newRemainingAmount,
+        status: prepared.newStatus,
+        settledAt: prepared.newStatus === 'settled' ? Timestamp.now() : null,
+        updatedAt: Timestamp.now()
+    });
+
+    if (!options?.skipContactDelta && prepared.contactRef && prepared.contactDelta !== 0) {
+        txn.update(prepared.contactRef, {
+            currentBalance: increment(prepared.contactDelta),
+            updatedAt: Timestamp.now()
+        });
+    }
+
+    if (prepared.accRef && prepared.txDocRef) {
+        if (!options?.skipAccountDelta && prepared.accDelta !== undefined && prepared.accDelta !== 0) {
+            txn.update(prepared.accRef, { balance: increment(prepared.accDelta) });
+        }
+
+        const txType: 'income' | 'expense' = prepared.debtData.type === 'receivable' ? 'income' : 'expense';
+        const txDateTs = Timestamp.fromDate(prepared.paymentDate);
+        const defaultNote = prepared.debtData.type === 'receivable'
+            ? `Debt repayment received from ${prepared.debtData.contactName}: ${prepared.note?.trim() || prepared.debtData.notes || 'Settled shared bill'}`
+            : `Debt repayment paid to ${prepared.debtData.contactName}: ${prepared.note?.trim() || prepared.debtData.notes || 'Settled loan'}`;
+
+        const payload = cleanFirestoreData({
+            userId: prepared.userId,
+            type: txType,
+            amount: prepared.amount,
+            category: 'Debt Repayment',
+            debtRecordId: prepared.debtRef.id,
+            debtPaymentId: prepared.paymentDocRef.id,
+            contactId: prepared.contactRef?.id || prepared.debtData.contactId,
+            contactName: prepared.debtData.contactName,
+            debtType: prepared.debtData.type,
+            account: prepared.accountName || 'Account',
+            accountId: prepared.accountId,
+            merchant: prepared.merchant?.trim() || undefined,
+            date: txDateTs,
+            note: defaultNote,
+            createdAt: Timestamp.now()
+        });
+        txn.set(prepared.txDocRef, payload);
+    }
+
+    const paymentDateTs = Timestamp.fromDate(prepared.paymentDate);
+    const paymentPayload = cleanFirestoreData({
+        userId: prepared.userId,
+        debtRecordId: prepared.debtRef.id,
+        contactId: prepared.contactRef?.id || prepared.debtData.contactId,
+        amount: prepared.amount,
+        accountId: prepared.accountId || undefined,
+        paymentAccountId: prepared.accountId || undefined,
+        accountName: prepared.accountName || undefined,
+        paymentAccountName: prepared.accountName || undefined,
+        transactionId: prepared.txDocRef ? prepared.txDocRef.id : undefined,
+        date: paymentDateTs,
+        note: prepared.note?.trim() || undefined,
+        createdAt: Timestamp.now()
+    });
+    txn.set(prepared.paymentDocRef, paymentPayload);
+
+    return prepared.txDocRef ? prepared.txDocRef.id : prepared.paymentDocRef.id;
 }
 
 /**
@@ -135,102 +346,8 @@ export const recordDebtPayment = async (
 
     try {
         await runTransaction(db, async (txn) => {
-            const debtRef = doc(db, 'users', userId, 'debt_records', params.debtRecordId);
-            const contactRef = doc(db, 'users', userId, 'contacts', params.contactId);
-            const debtSnap = await txn.get(debtRef);
-            if (!debtSnap.exists()) {
-                throw new Error('Debt record not found');
-            }
-
-            const data = debtSnap.data() as DebtRecord;
-            const currentRemaining = data.remainingAmount !== undefined
-                ? data.remainingAmount
-                : Math.max(0, data.amount - (data.amountSettled || 0));
-
-            if (params.amount > currentRemaining + 0.001) {
-                throw new Error(`Payment amount (₱${params.amount.toFixed(2)}) cannot exceed remaining debt balance (₱${currentRemaining.toFixed(2)}).`);
-            }
-
-            const contactSnap = await txn.get(contactRef);
-
-            let accRef: DocumentReference | undefined;
-            let accountType: Account['type'] | undefined;
-            let accountName = params.paymentAccountName;
-            if (params.paymentAccountId && params.paymentAccountId !== 'unlinked') {
-                accRef = doc(db, 'users', userId, 'accounts', params.paymentAccountId);
-                const accSnap = await txn.get(accRef);
-                if (accSnap.exists()) {
-                    const accData = accSnap.data() as Account;
-                    accountType = accData.type;
-                    accountName = accData.name || accountName;
-                }
-            }
-
-            // 2. Writes
-            const newAmountSettled = (data.amountSettled || 0) + params.amount;
-            const newRemaining = Math.max(0, data.amount - newAmountSettled);
-            const newStatus = newRemaining <= 0.001 ? 'settled' : 'partial';
-
-            txn.update(debtRef, {
-                amountSettled: newAmountSettled,
-                remainingAmount: newRemaining,
-                status: newStatus,
-                settledAt: newStatus === 'settled' ? Timestamp.now() : null,
-                updatedAt: Timestamp.now()
-            });
-
-            if (contactSnap.exists()) {
-                const balanceDelta = data.type === 'receivable' ? -params.amount : params.amount;
-                txn.update(contactRef, {
-                    currentBalance: increment(balanceDelta),
-                    updatedAt: Timestamp.now()
-                });
-            }
-
-            const paymentDocRef = doc(collection(db, 'users', userId, 'debt_payments'));
-
-            let txDocRef: DocumentReference | undefined;
-            if (accRef) {
-                const txType = data.type === 'receivable' ? 'income' : 'expense';
-                const delta = calculateDebtBalanceDelta(accountType, data.type, params.amount, true);
-                txn.update(accRef, { balance: increment(delta) });
-
-                txDocRef = doc(collection(db, 'users', userId, 'transactions'));
-                const payload = cleanFirestoreData({
-                    userId,
-                    type: txType,
-                    amount: params.amount,
-                    category: 'Debt Repayment',
-                    debtRecordId: params.debtRecordId,
-                    debtPaymentId: paymentDocRef.id,
-                    contactId: params.contactId,
-                    contactName: data.contactName,
-                    debtType: data.type,
-                    account: accountName || 'Account',
-                    accountId: params.paymentAccountId,
-                    date: Timestamp.now(),
-                    note: data.type === 'receivable'
-                        ? `Debt repayment received from ${data.contactName}: ${params.note || data.notes || 'Settled shared bill'}`
-                        : `Debt repayment paid to ${data.contactName}: ${params.note || data.notes || 'Settled loan'}`,
-                    createdAt: Timestamp.now()
-                });
-                txn.set(txDocRef, payload);
-            }
-            const paymentPayload = cleanFirestoreData({
-                userId,
-                debtRecordId: params.debtRecordId,
-                contactId: params.contactId,
-                amount: params.amount,
-                accountId: params.paymentAccountId && params.paymentAccountId !== 'unlinked' ? params.paymentAccountId : undefined,
-                paymentAccountId: params.paymentAccountId && params.paymentAccountId !== 'unlinked' ? params.paymentAccountId : undefined,
-                accountName: accountName || undefined,
-                paymentAccountName: accountName || undefined,
-                transactionId: txDocRef ? txDocRef.id : undefined,
-                date: Timestamp.now(),
-                note: params.note?.trim() || undefined,
-                createdAt: Timestamp.now()
-            });
-            txn.set(paymentDocRef, paymentPayload);
+            const prepared = await prepareDebtPaymentRecordInTx(txn, userId, params);
+            applyDebtPaymentRecordInTx(txn, prepared);
         });
     } catch (error) {
         console.error("Error recording debt payment: ", error);

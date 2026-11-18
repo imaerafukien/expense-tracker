@@ -22,16 +22,21 @@ export * from './users';
 export {
     isDebtRepaymentTransaction,
     calculateDebtSettlementEdit,
-    calculateContactBalanceAfterPaymentEdit
+    calculateContactBalanceAfterPaymentEdit,
+    hydrateTransactionData,
+    getTransactionAccountDeltas
 } from './helpers';
 
 export {
+    prepareDebtPaymentRecordInTx,
+    applyDebtPaymentRecordInTx,
     prepareDebtPaymentReversalInTx,
     applyDebtPaymentReversalInTx,
     prepareDebtPaymentUpdateInTx,
     applyDebtPaymentUpdateInTx
 } from './debtSettlements';
 export type {
+    PreparedDebtPaymentRecord,
     PreparedDebtSettlementReversal,
     PreparedDebtSettlementUpdate
 } from './debtSettlements';

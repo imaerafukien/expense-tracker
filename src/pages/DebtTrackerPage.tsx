@@ -1,18 +1,18 @@
 /**
  * @purpose Debt Tracker and Counterparty Receivables/Payables Management Page.
- *          Orchestrates real-time debt subscriptions, top-level receivable/payable summary metrics,
- *          tab navigation between the Contacts Overview and Debt Ledger sections, and imperative
- *          coordination of the contact and debt lifecycle modals.
+ *          Consumes the shared debt cache from FinancialDataContext, renders receivable/payable summary metrics,
+ *          tab navigation between the Contacts Overview, Debt Ledger, and Shared Pools sections, and coordinates
+ *          contact, debt, and escrow lifecycle modals.
  *
  * @primitive DebtRecord (Domain: EXP)
  *
  * @invariant Contacts with active unsettled debts or non-zero balances cannot be deleted (enforced via canDeleteContactSafely).
  *
- * @sideEffects Subscribes to `debt_records` in Firestore and deletes contacts via `deleteContactSafely`;
- *              all other contact, debt, and settlement mutations are owned by the child modals and sections.
+ * @sideEffects Subscribes to `subscription_pools` in Firestore and deletes contacts/pools via Firebase services;
+ *              all contact, debt, and settlement mutations refresh shared context state.
  */
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
     Users,
     UserPlus,
@@ -31,12 +31,9 @@ import Topbar from '../components/Topbar';
 import SummaryCard from '../components/SummaryCard';
 import {
     deleteContactSafely,
-    getDebtRecords,
-    subscribeToDebtRecords,
     canDeleteContactSafely,
     subscribeToSubscriptionPools,
     deleteSubscriptionPool,
-    type DebtRecord,
     type Contact,
     type SubscriptionPool,
     type EscrowMember
@@ -74,14 +71,13 @@ import './DebtTrackerPage.css';
  *
  * @primitive DebtRecord (Domain: EXP)
  *
- * @invariant Summary metrics sum only unsettled debt remaining amounts across all subscribed records.
+ * @invariant Summary metrics sum only unsettled debt remaining amounts across the shared FinancialDataContext debt cache.
  *
- * @sideEffects Establishes a Firestore `debt_records` listener on mount and invokes `deleteContactSafely` on confirmed contact deletion.
+ * @sideEffects Establishes a Firestore `subscription_pools` listener on mount and invokes `deleteContactSafely` on confirmed contact deletion.
  */
 export default function DebtTrackerPage() {
     const { user } = useAuth();
-    const { contacts } = useFinancialData();
-    const [debts, setDebts] = useState<DebtRecord[]>([]);
+    const { contacts, debtRecords: debts, refreshDebtRecords } = useFinancialData();
     const [pools, setPools] = useState<SubscriptionPool[]>([]);
     const [activeTab, setActiveTab] = useState<'contacts' | 'records' | 'pools'>('contacts');
 
@@ -96,31 +92,17 @@ export default function DebtTrackerPage() {
     const payPoolBillModalRef = useRef<PayPoolBillModalHandle>(null);
     const escrowRefundModalRef = useRef<EscrowRefundModalHandle>(null);
 
-    const loadData = useCallback(async () => {
-        if (!user) return;
-        try {
-            const d = await getDebtRecords(user.uid);
-            setDebts(d);
-        } catch (error) {
-            console.error('Error loading debt records:', error);
-        }
-    }, [user]);
+    const loadData = refreshDebtRecords;
 
-    // Real-time subscriptions to debt records and subscription pools
+    // Real-time subscription to subscription pools (debts live in shared FinancialDataContext)
     useEffect(() => {
         if (!user) return;
-        const unsubDebts = subscribeToDebtRecords(
-            user.uid,
-            (d) => setDebts(d),
-            (err) => console.error('Error in debt records subscription:', err)
-        );
         const unsubPools = subscribeToSubscriptionPools(
             user.uid,
             (p) => setPools(p),
             (err) => console.error('Error in subscription pools subscription:', err)
         );
         return () => {
-            unsubDebts();
             unsubPools();
         };
     }, [user]);

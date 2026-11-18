@@ -11,6 +11,8 @@ import path from 'node:path';
 
 const CSS_PATH = path.resolve('src/components/AddTransactionModal.css');
 const cssContent = fs.readFileSync(CSS_PATH, 'utf-8');
+const SHEET_CSS_PATH = path.resolve('src/components/SheetLedger.css');
+const sheetCssContent = fs.readFileSync(SHEET_CSS_PATH, 'utf-8');
 
 /**
  * Extracts the body of a specific @media block from CSS.
@@ -156,6 +158,55 @@ test('7. Action Cell Clamping: @media (max-width: 960px) clamps .cell-action to 
         tabletBlock,
         /\.cell-action\s*\{[^}]*width:\s*auto;?[^}]*\}/,
         '.cell-action in narrow media query must specify width: auto to prevent overflowing row container'
+    );
+});
+
+test('8. SheetLedger Containment: .sheet-grid-wrapper and .col-actions anchor .sheet-sr-only and .sheet-table uses table-layout: fixed', () => {
+    const wrapperMatch = sheetCssContent.match(/\.sheet-grid-wrapper\s*\{([^}]+)\}/);
+    assert.ok(wrapperMatch, '.sheet-grid-wrapper rule must exist');
+    assert.match(wrapperMatch[1], /position:\s*relative/, '.sheet-grid-wrapper must specify position: relative so position: absolute .sheet-sr-only never escapes overflow-x: auto');
+
+    const srOnlyMatch = sheetCssContent.match(/\.sheet-sr-only\s*\{([^}]+)\}/);
+    assert.ok(srOnlyMatch, '.sheet-sr-only rule must exist');
+    assert.match(srOnlyMatch[1], /left:\s*0/, '.sheet-sr-only must anchor left: 0');
+
+    const tableMatch = sheetCssContent.match(/\.sheet-table\s*\{([^}]+)\}/);
+    assert.ok(tableMatch, '.sheet-table rule must exist');
+    assert.match(tableMatch[1], /table-layout:\s*fixed/, '.sheet-table must specify table-layout: fixed so all 9 SOA columns fit Desktop 1440x900 without horizontal clipping');
+
+    const accountBadgeMatch = sheetCssContent.match(/\.account-badge\s*\{([^}]+)\}/);
+    assert.ok(accountBadgeMatch, '.account-badge rule must exist');
+    assert.match(accountBadgeMatch[1], /max-width:\s*100%/, '.account-badge must specify max-width: 100% so long transfer labels truncate inside the Accounts column');
+
+    const categoryBadgeMatch = sheetCssContent.match(/\.category-badge\s*\{([^}]+)\}/);
+    assert.ok(categoryBadgeMatch, '.category-badge rule must exist');
+    assert.match(categoryBadgeMatch[1], /max-width:\s*100%/, '.category-badge must specify max-width: 100% so long labels truncate inside the Analysis column');
+});
+
+test('9. Desktop Create Mode Grid Budget: @media (min-width: 961px) .batch-tx-row 8 track minimums plus 7 gaps fit within 1062px', () => {
+    const desktopBlock = extractMediaQueryBlock(cssContent, '@media (min-width: 961px)');
+    assert.ok(desktopBlock, 'Expected @media (min-width: 961px) block in AddTransactionModal.css');
+
+    const createRuleMatch = desktopBlock.match(/\.batch-table-header,\s*\.batch-tx-row\s*\{([^}]+)\}/);
+    assert.ok(createRuleMatch, 'Expected .batch-table-header, .batch-tx-row rule inside @media (min-width: 961px)');
+
+    const colsMatch = createRuleMatch[1].match(/grid-template-columns:\s*([^;]+);/);
+    assert.ok(colsMatch, 'Expected grid-template-columns declaration on desktop .batch-tx-row');
+
+    const tracks = colsMatch[1].trim().match(/minmax\([^)]+\)|[^\s]+/g) || [];
+    assert.strictEqual(tracks.length, 8, `Expected 8 grid columns for Create Mode .batch-tx-row, got ${tracks.length}`);
+
+    const minTrackSumPx = tracks.reduce((sum, track) => {
+        const minMatch = track.match(/(\d+(?:\.\d+)?)px/);
+        assert.ok(minMatch, `Expected pixel minimum width in track "${track}"`);
+        return sum + parseFloat(minMatch[1]);
+    }, 0);
+
+    const gapsPx = 7 * 10.4; // 7 * 0.65rem at 16px root font-size
+    const totalMinWidth = minTrackSumPx + gapsPx;
+    assert.ok(
+        totalMinWidth <= 1062,
+        `Desktop Create Mode .batch-tx-row minimum width (${minTrackSumPx}px tracks + ${gapsPx.toFixed(1)}px gaps = ${totalMinWidth.toFixed(1)}px) exceeds 1062px modal inner width`
     );
 });
 

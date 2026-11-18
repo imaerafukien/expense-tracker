@@ -20,13 +20,16 @@ import {
     subscribeToCategories,
     subscribeToContacts,
     subscribeToTransactions,
+    subscribeToDebtRecords,
     getAccounts,
     getCategories,
     getContacts,
+    getDebtRecords,
     type Account,
     type Category,
     type Contact,
-    type Transaction
+    type Transaction,
+    type DebtRecord
 } from '../firebase/db';
 
 /**
@@ -37,20 +40,23 @@ export interface FinancialDataContextType {
     categories: Category[];
     contacts: Contact[];
     transactions: Transaction[];
+    debtRecords: DebtRecord[];
     loading: boolean;
     loadingTransactions: boolean;
     getAccountById: (id: string | undefined | null) => Account | undefined;
     getCategoryById: (id: string | undefined | null) => Category | undefined;
     getContactById: (id: string | undefined | null) => Contact | undefined;
+    getDebtRecordById: (id: string | undefined | null) => DebtRecord | undefined;
     refreshAccounts: () => Promise<void>;
     refreshCategories: () => Promise<void>;
     refreshContacts: () => Promise<void>;
+    refreshDebtRecords: () => Promise<void>;
 }
 
 const FinancialDataContext = createContext<FinancialDataContextType | undefined>(undefined);
 
 /**
- * @purpose Shared reference data provider caching accounts, categories, contacts, and transactions in memory with real-time listeners.
+ * @purpose Shared reference data provider caching accounts, categories, contacts, transactions, and debt records in memory with real-time listeners.
  */
 export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const { user } = useAuth();
@@ -58,6 +64,7 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const [categories, setCategories] = useState<Category[]>([]);
     const [contacts, setContacts] = useState<Contact[]>([]);
     const [transactions, setTransactions] = useState<Transaction[]>([]);
+    const [debtRecords, setDebtRecords] = useState<DebtRecord[]>([]);
     const [loading, setLoading] = useState<boolean>(true);
     const [loadingTransactions, setLoadingTransactions] = useState<boolean>(true);
     const [prevUserId, setPrevUserId] = useState<string | null>(user?.uid ?? null);
@@ -69,6 +76,7 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
             setCategories([]);
             setContacts([]);
             setTransactions([]);
+            setDebtRecords([]);
             setLoading(false);
             setLoadingTransactions(false);
         } else {
@@ -150,12 +158,23 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
             }
         );
 
+        const unsubDebtRecords = subscribeToDebtRecords(
+            user.uid,
+            (debts) => {
+                setDebtRecords(debts);
+            },
+            (err) => {
+                console.warn('FinancialDataContext: DebtRecords subscription error', err);
+            }
+        );
+
         return () => {
             clearTimeout(safetyTimeout);
             unsubAccounts();
             unsubCategories();
             unsubContacts();
             unsubTransactions();
+            unsubDebtRecords();
         };
     }, [user]);
 
@@ -173,6 +192,11 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         if (!id) return undefined;
         return contacts.find(c => c.id === id);
     }, [contacts]);
+
+    const getDebtRecordById = useCallback((id: string | undefined | null): DebtRecord | undefined => {
+        if (!id) return undefined;
+        return debtRecords.find(d => d.id === id);
+    }, [debtRecords]);
 
     const refreshAccounts = useCallback(async () => {
         if (!user) return;
@@ -204,32 +228,48 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
     }, [user]);
 
+    const refreshDebtRecords = useCallback(async () => {
+        if (!user) return;
+        try {
+            const debts = await getDebtRecords(user.uid);
+            setDebtRecords(debts);
+        } catch (err) {
+            console.error('Manual refreshDebtRecords failed', err);
+        }
+    }, [user]);
+
     const value = useMemo<FinancialDataContextType>(() => ({
         accounts,
         categories,
         contacts,
         transactions,
+        debtRecords,
         loading,
         loadingTransactions,
         getAccountById,
         getCategoryById,
         getContactById,
+        getDebtRecordById,
         refreshAccounts,
         refreshCategories,
-        refreshContacts
+        refreshContacts,
+        refreshDebtRecords
     }), [
         accounts,
         categories,
         contacts,
         transactions,
+        debtRecords,
         loading,
         loadingTransactions,
         getAccountById,
         getCategoryById,
         getContactById,
+        getDebtRecordById,
         refreshAccounts,
         refreshCategories,
-        refreshContacts
+        refreshContacts,
+        refreshDebtRecords
     ]);
 
     return (
