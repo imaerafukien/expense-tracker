@@ -744,7 +744,7 @@ export async function updateTransaction(
             delete rawPayload.id;
             delete rawPayload.userId; // Enforce immutable userId for security rules
 
-            if (oldTx.type === 'transfer' && newType !== 'transfer') {
+            if (oldTx.type === 'transfer' && (newType !== 'transfer' || (clonedSplitsUpdate && clonedSplitsUpdate.length > 0))) {
                 rawPayload.toAccount = deleteField();
                 rawPayload.toAccountId = deleteField();
             }

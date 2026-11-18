@@ -1328,6 +1328,8 @@ export function validateDraftRow(
                     accountId: cleanAccountId,
                     note: cleanNote,
                     date: dateCheck.parsedDate!,
+                    toAccount: undefined,
+                    toAccountId: undefined,
                     categorySplits: convertedSplits
                 }
             };
@@ -1366,7 +1368,8 @@ export function validateDraftRow(
                 toAccount: selectedToAcc?.name || sanitizeText(row.toAccount),
                 toAccountId: selectedToAcc?.id || (row.toAccountId.trim() || undefined),
                 note: cleanNote,
-                date: dateCheck.parsedDate!
+                date: dateCheck.parsedDate!,
+                categorySplits: undefined
             }
         };
     }
