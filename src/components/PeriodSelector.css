@@ -4,6 +4,8 @@
  */
 
 .period-selector-container {
+    --scrollbar-thumb: var(--fg-subtle, #6e7681);
+    --scrollbar-track: transparent;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -15,16 +17,9 @@
     gap: 0.75rem;
     overflow-x: auto;
     max-width: 100%;
+    box-sizing: border-box;
     scrollbar-width: thin;
-}
-
-.period-selector-container::-webkit-scrollbar {
-    height: 3px;
-}
-
-.period-selector-container::-webkit-scrollbar-thumb {
-    background: var(--border-default, #30363d);
-    border-radius: 3px;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 .period-year-wrapper {
@@ -55,6 +50,8 @@
 }
 
 .period-months-track {
+    --scrollbar-thumb: var(--fg-subtle, #6e7681);
+    --scrollbar-track: transparent;
     display: flex;
     align-items: center;
     gap: 2px;
@@ -62,6 +59,26 @@
     overflow-x: auto;
     min-width: 0;
     flex: 1;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+    .period-selector-container,
+    .period-months-track {
+        scrollbar-width: auto;
+    }
+
+    .period-selector-container::-webkit-scrollbar,
+    .period-months-track::-webkit-scrollbar {
+        height: 3px;
+    }
+
+    .period-selector-container::-webkit-scrollbar-thumb,
+    .period-months-track::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border-radius: 3px;
+    }
 }
 
 .period-tab-btn {
@@ -75,6 +92,7 @@
     cursor: pointer;
     transition: all 0.15s ease;
     white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .period-tab-btn:hover {
