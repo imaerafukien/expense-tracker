@@ -27,7 +27,8 @@ import { useBillSplitting } from '../hooks/useBillSplitting';
 import {
     addTransaction,
     updateTransaction,
-    addCategory
+    addCategory,
+    type TransactionItem
 } from '../firebase/db';
 import {
     checkReceiptStorageQuota,
@@ -437,7 +438,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 noteText += ` [Personal: ${formatCurrency(calculations.payableTotal)}, A/R Friends: ${formatCurrency(totalAssignedDebt)}]`;
             }
 
-            const itemsWithCategoryIds = proratedSelectedItems.map(item => {
+            const itemsWithCategoryIds: TransactionItem[] = proratedSelectedItems.map(item => {
                 const itemCatName = item.category || selectedCategoryName;
                 const leafName = itemCatName.includes('>') ? itemCatName.split('>').pop()!.trim() : itemCatName;
                 const matchedCat = categories.find(c =>
@@ -447,11 +448,27 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 return {
                     ...item,
                     category: matchedCat?.name || leafName,
-                    categoryId: matchedCat?.id
+                    categoryId: matchedCat?.id,
+                    isReceivable: false
                 };
             });
 
-            // Determine dominant category by financial weight across itemized lines
+            const receivableItems: TransactionItem[] = unselectedAssignedItems
+                .filter(({ contactId }) => contacts.some(c => c.id === contactId))
+                .map(({ item, contactId, proratedAmount }) => {
+                    const contact = contacts.find(c => c.id === contactId);
+                    return {
+                        name: item.name,
+                        price: item.totalPrice,
+                        proratedTotal: proratedAmount,
+                        category: 'Account Receivable',
+                        assignedContactId: contactId,
+                        assignedContactName: contact?.name || 'Contact',
+                        isReceivable: true
+                    };
+                });
+
+            // Determine dominant category by financial weight across personal itemized lines
             const catWeights: Record<string, { total: number; categoryId?: string }> = {};
             for (const item of itemsWithCategoryIds) {
                 const cat = item.category || selectedCategoryName;
@@ -469,7 +486,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
             const dominantCategoryName = sortedDominant[0]?.[0] || selectedCategoryName;
             const dominantCategoryId = sortedDominant[0]?.[1]?.categoryId || categories.find(c => c.name.toLowerCase() === dominantCategoryName.toLowerCase())?.id;
 
-            // 2. Save transaction to Firestore first (instant sub-second response)
+            // 2. Atomically save transaction, leaf account delta, linked friend debt_records, and contact balances via runTransaction
             const transactionId = await addTransaction({
                 userId: user.uid,
                 type: 'expense',
@@ -481,7 +498,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 accountId: selectedAccountId || undefined,
                 date: date ? new Date(`${date}T12:00:00`) : new Date(),
                 note: noteText,
-                itemizedBreakdown: itemsWithCategoryIds
+                itemizedBreakdown: [...itemsWithCategoryIds, ...receivableItems]
             });
 
             // 3. Asynchronously upload receipt photo in background if quota allows
@@ -495,39 +512,6 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                         })
                         .catch(err => console.warn('Background receipt photo upload skipped or failed:', err));
                 }
-            }
-
-            // 4. Create debt records atomically using writeBatch.
-            //    Previously these were written sequentially in a for-loop, meaning
-            //    a failure midway would leave partial debt records. writeBatch
-            //    ensures all-or-nothing: either every friend's debt is created, or
-            //    none are (and the user sees an error to retry).
-            if (unselectedAssignedItems.length > 0) {
-                const { writeBatch, doc: firestoreDoc, collection: firestoreCol } = await import('firebase/firestore');
-                const { db: firestoreDb } = await import('../firebase/config');
-                const batch = writeBatch(firestoreDb);
-
-                for (const { item, contactId, proratedAmount } of unselectedAssignedItems) {
-                    const contact = contacts.find(c => c.id === contactId);
-                    if (contact && contact.id) {
-                        const debtRef = firestoreDoc(firestoreCol(firestoreDb, 'users', user.uid, 'debt_records'));
-                        batch.set(debtRef, {
-                            userId: user.uid,
-                            contactId: contact.id,
-                            contactName: contact.name,
-                            transactionId: transactionId || null,
-                            type: 'receivable',
-                            amount: proratedAmount,
-                            amountSettled: 0,
-                            remainingAmount: proratedAmount,
-                            status: 'pending',
-                            notes: `Receipt share at ${merchant || breakdown.merchant}: ${item.name} (${itemCategories[item.id] || item.suggestedCategory || selectedCategoryName})`,
-                            createdAt: new Date()
-                        });
-                    }
-                }
-
-                await batch.commit();
             }
 
             onTransactionAdded();

@@ -16,7 +16,8 @@
  */
 
 import type { Transaction } from '../firebase/transactions';
-import { getEscrowBillOffsetAmount } from './escrowAccounting.ts';
+import { isDebtRepaymentTransaction } from '../firebase/helpers.ts';
+import { isEscrowFinancingTransaction, getEscrowBillOffsetAmount } from './escrowAccounting.ts';
 
 /**
  * @purpose Category amount breakdown line representing total expenditure assigned to a specific category.
@@ -87,8 +88,13 @@ export function getReceivableSplitAmount(tx: Transaction): number {
  * @returns Array of CategoryAmount objects with non-zero positive amounts.
  */
 export function getCategoryAmounts(tx: Transaction): CategoryAmount[] {
-    const receivableSum = getReceivableSplitAmount(tx);
-    const escrowOffset = getEscrowBillOffsetAmount(tx);
+    if (tx.type === 'transfer') {
+        return [];
+    }
+
+    const fallbackCategory = tx.type === 'income' ? 'Salary / Income' : 'General Expense';
+    const receivableSum = tx.type === 'income' ? 0 : getReceivableSplitAmount(tx);
+    const escrowOffset = tx.type === 'income' ? 0 : getEscrowBillOffsetAmount(tx);
 
     const hasSplits = Array.isArray(tx.categorySplits) && tx.categorySplits.length > 0;
     const hasItems = Array.isArray(tx.itemizedBreakdown) && tx.itemizedBreakdown.length > 0;
@@ -98,7 +104,7 @@ export function getCategoryAmounts(tx: Transaction): CategoryAmount[] {
         if (netAmount <= 0) return [];
         return [
             {
-                category: tx.category || 'General Expense',
+                category: tx.category || fallbackCategory,
                 categoryId: tx.categoryId,
                 amount: netAmount
             }
@@ -116,7 +122,7 @@ export function getCategoryAmounts(tx: Transaction): CategoryAmount[] {
             if (isRec) continue;
 
             const splitAmount = typeof split.amount === 'number' ? split.amount : 0;
-            const catName = split.category?.trim() || tx.category?.trim() || 'General Expense';
+            const catName = split.category?.trim() || tx.category?.trim() || fallbackCategory;
             const key = catName.toLowerCase();
 
             operatingItemsTotal += splitAmount;
@@ -146,7 +152,7 @@ export function getCategoryAmounts(tx: Transaction): CategoryAmount[] {
                 ? item.proratedTotal
                 : (typeof item.price === 'number' ? item.price : 0);
 
-            const catName = item.category?.trim() || tx.category?.trim() || 'General Expense';
+            const catName = item.category?.trim() || tx.category?.trim() || fallbackCategory;
             const key = catName.toLowerCase();
 
             operatingItemsTotal += itemAmount;
@@ -171,7 +177,7 @@ export function getCategoryAmounts(tx: Transaction): CategoryAmount[] {
     const discrepancy = Math.round((effectiveOperatingTotal - operatingItemsTotal) * 100) / 100;
 
     if (Math.abs(discrepancy) >= 0.01) {
-        const topCatName = tx.category?.trim() || 'General Expense';
+        const topCatName = tx.category?.trim() || fallbackCategory;
         const key = topCatName.toLowerCase();
         const existing = categoryMap.get(key);
         if (existing) {
@@ -186,4 +192,284 @@ export function getCategoryAmounts(tx: Transaction): CategoryAmount[] {
     }
 
     return Array.from(categoryMap.values()).filter(item => item.amount > 0);
+}
+
+/**
+ * @purpose Rounds a numeric monetary value to two decimal places.
+ */
+function roundCashFlow(value: number): number {
+    return Math.round(value * 100) / 100;
+}
+
+/**
+ * @purpose Determines whether a transaction is a non-operating financing, capital transfer, or internal transfer flow
+ *          excluded from GAAP operating P&L revenue and expense totals.
+ *
+ * @primitive CashFlowClassifier (Domain: EXP)
+ * @invariant Returns true for transfer type, 'Debt Repayment', 'Debt / Receivable', debtType, debtPaymentId,
+ *            'Investments', and subscription escrow deposit/refund transactions.
+ * @sideEffects Pure predicate; zero mutations.
+ */
+export function isNonOperatingTransaction(
+    tx: Partial<Transaction> | null | undefined
+): boolean {
+    if (!tx) return false;
+    if (tx.type === 'transfer') return true;
+    if (isDebtRepaymentTransaction(tx)) return true;
+    if (tx.category === 'Debt / Receivable' || Boolean(tx.debtType)) return true;
+    if (tx.category === 'Investments') return true;
+    if (isEscrowFinancingTransaction(tx)) return true;
+    return false;
+}
+
+/**
+ * @purpose Complete GAAP classification result for a single transaction.
+ */
+export interface TransactionCashFlowClassification {
+    isOperating: boolean;
+    operatingIncome: number;
+    operatingExpense: number;
+    incomeBreakdown: CategoryAmount[];
+    expenseBreakdown: CategoryAmount[];
+    financing: {
+        debtCollectionsInflow: number;
+        debtRepaymentsOutflow: number;
+        debtBorrowingsInflow: number;
+        debtAdvancesOutflow: number;
+        investmentWithdrawalsInflow: number;
+        investmentContributionsOutflow: number;
+    };
+}
+
+/**
+ * @purpose Classifies a single transaction into GAAP operating revenue/expense (with split category breakdown
+ *          for both expense and income splits #28) versus non-operating financing cash flows.
+ *
+ * @primitive CashFlowClassifier (Domain: EXP)
+ * @sideEffects Pure calculation; zero mutations.
+ */
+export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlowClassification {
+    const financing = {
+        debtCollectionsInflow: 0,
+        debtRepaymentsOutflow: 0,
+        debtBorrowingsInflow: 0,
+        debtAdvancesOutflow: 0,
+        investmentWithdrawalsInflow: 0,
+        investmentContributionsOutflow: 0
+    };
+
+    if (tx.type === 'transfer') {
+        return {
+            isOperating: false,
+            operatingIncome: 0,
+            operatingExpense: 0,
+            incomeBreakdown: [],
+            expenseBreakdown: [],
+            financing
+        };
+    }
+
+    if (isDebtRepaymentTransaction(tx)) {
+        if (tx.type === 'income') {
+            financing.debtCollectionsInflow = roundCashFlow(tx.amount);
+        } else if (tx.type === 'expense') {
+            financing.debtRepaymentsOutflow = roundCashFlow(tx.amount);
+        }
+        return {
+            isOperating: false,
+            operatingIncome: 0,
+            operatingExpense: 0,
+            incomeBreakdown: [],
+            expenseBreakdown: [],
+            financing
+        };
+    }
+
+    if (tx.category === 'Debt / Receivable' || Boolean(tx.debtType)) {
+        if (tx.type === 'expense' || tx.debtType === 'receivable') {
+            financing.debtAdvancesOutflow = roundCashFlow(tx.amount);
+        } else if (tx.type === 'income' || tx.debtType === 'payable') {
+            financing.debtBorrowingsInflow = roundCashFlow(tx.amount);
+        }
+        return {
+            isOperating: false,
+            operatingIncome: 0,
+            operatingExpense: 0,
+            incomeBreakdown: [],
+            expenseBreakdown: [],
+            financing
+        };
+    }
+
+    if (tx.category === 'Investments') {
+        if (tx.type === 'income') {
+            financing.investmentWithdrawalsInflow = roundCashFlow(tx.amount);
+        } else if (tx.type === 'expense') {
+            financing.investmentContributionsOutflow = roundCashFlow(tx.amount);
+        }
+        return {
+            isOperating: false,
+            operatingIncome: 0,
+            operatingExpense: 0,
+            incomeBreakdown: [],
+            expenseBreakdown: [],
+            financing
+        };
+    }
+
+    if (isEscrowFinancingTransaction(tx)) {
+        if (tx.type === 'income') {
+            financing.debtBorrowingsInflow = roundCashFlow(tx.amount);
+        } else if (tx.type === 'expense') {
+            financing.debtRepaymentsOutflow = roundCashFlow(tx.amount);
+        }
+        return {
+            isOperating: false,
+            operatingIncome: 0,
+            operatingExpense: 0,
+            incomeBreakdown: [],
+            expenseBreakdown: [],
+            financing
+        };
+    }
+
+    if (tx.type === 'income') {
+        const operatingIncome = Math.max(0, roundCashFlow(tx.amount));
+        const incomeBreakdown = getCategoryAmounts(tx);
+        return {
+            isOperating: true,
+            operatingIncome,
+            operatingExpense: 0,
+            incomeBreakdown,
+            expenseBreakdown: [],
+            financing
+        };
+    }
+
+    if (tx.type === 'expense') {
+        const nonOpOffset = roundCashFlow(getReceivableSplitAmount(tx) + getEscrowBillOffsetAmount(tx));
+        const operatingExpense = Math.max(0, roundCashFlow(tx.amount - nonOpOffset));
+        if (nonOpOffset > 0) {
+            financing.debtAdvancesOutflow = roundCashFlow(financing.debtAdvancesOutflow + nonOpOffset);
+        }
+        const expenseBreakdown = getCategoryAmounts(tx);
+        return {
+            isOperating: true,
+            operatingIncome: 0,
+            operatingExpense,
+            incomeBreakdown: [],
+            expenseBreakdown,
+            financing
+        };
+    }
+
+    return {
+        isOperating: false,
+        operatingIncome: 0,
+        operatingExpense: 0,
+        incomeBreakdown: [],
+        expenseBreakdown: [],
+        financing
+    };
+}
+
+/**
+ * @purpose Aggregated GAAP operating and financing cash-flow summary across a list of transactions.
+ */
+export interface OperatingCashFlowSummary {
+    operatingIncome: number;
+    operatingExpense: number;
+    netSavings: number;
+    savingsRate: number;
+    financingInflows: number;
+    financingOutflows: number;
+    debtCollectionsInflows: number;
+    debtRepaymentsOutflows: number;
+    debtBorrowingsInflows: number;
+    debtAdvancesOutflows: number;
+    investmentWithdrawalsInflows: number;
+    investmentContributionsOutflows: number;
+    netCashFlow: number;
+    revenueEntries: { categoryName: string; categoryId?: string; amount: number }[];
+    expenseEntries: { categoryName: string; categoryId?: string; amount: number }[];
+}
+
+/**
+ * @purpose Aggregates operating income, operating expenses, category breakdowns, and financing flows across a period's transactions.
+ *          Replaces inline exclusion filter loops in Dashboard.tsx, SheetLedger.tsx, and InsightsPage.tsx.
+ *
+ * @primitive CashFlowClassifier (Domain: EXP)
+ * @sideEffects Pure calculation; zero mutations.
+ */
+export function summarizeOperatingCashFlow(transactions: Transaction[]): OperatingCashFlowSummary {
+    let operatingIncome = 0;
+    let operatingExpense = 0;
+    let debtCollectionsInflows = 0;
+    let debtRepaymentsOutflows = 0;
+    let debtBorrowingsInflows = 0;
+    let debtAdvancesOutflows = 0;
+    let investmentWithdrawalsInflows = 0;
+    let investmentContributionsOutflows = 0;
+    const revenueEntries: { categoryName: string; categoryId?: string; amount: number }[] = [];
+    const expenseEntries: { categoryName: string; categoryId?: string; amount: number }[] = [];
+
+    for (const tx of transactions) {
+        const classified = classifyTransactionCashFlow(tx);
+        operatingIncome += classified.operatingIncome;
+        operatingExpense += classified.operatingExpense;
+        debtCollectionsInflows += classified.financing.debtCollectionsInflow;
+        debtRepaymentsOutflows += classified.financing.debtRepaymentsOutflow;
+        debtBorrowingsInflows += classified.financing.debtBorrowingsInflow;
+        debtAdvancesOutflows += classified.financing.debtAdvancesOutflow;
+        investmentWithdrawalsInflows += classified.financing.investmentWithdrawalsInflow;
+        investmentContributionsOutflows += classified.financing.investmentContributionsOutflow;
+
+        for (const item of classified.incomeBreakdown) {
+            revenueEntries.push({
+                categoryName: item.category,
+                categoryId: item.categoryId,
+                amount: item.amount
+            });
+        }
+        for (const item of classified.expenseBreakdown) {
+            expenseEntries.push({
+                categoryName: item.category,
+                categoryId: item.categoryId,
+                amount: item.amount
+            });
+        }
+    }
+
+    operatingIncome = roundCashFlow(operatingIncome);
+    operatingExpense = roundCashFlow(operatingExpense);
+    debtCollectionsInflows = roundCashFlow(debtCollectionsInflows);
+    debtRepaymentsOutflows = roundCashFlow(debtRepaymentsOutflows);
+    debtBorrowingsInflows = roundCashFlow(debtBorrowingsInflows);
+    debtAdvancesOutflows = roundCashFlow(debtAdvancesOutflows);
+    investmentWithdrawalsInflows = roundCashFlow(investmentWithdrawalsInflows);
+    investmentContributionsOutflows = roundCashFlow(investmentContributionsOutflows);
+
+    const netSavings = roundCashFlow(operatingIncome - operatingExpense);
+    const savingsRate = operatingIncome > 0 ? (netSavings / operatingIncome) * 100 : 0;
+    const financingInflows = roundCashFlow(debtCollectionsInflows + investmentWithdrawalsInflows + debtBorrowingsInflows);
+    const financingOutflows = roundCashFlow(debtRepaymentsOutflows + investmentContributionsOutflows + debtAdvancesOutflows);
+    const netCashFlow = roundCashFlow(netSavings + financingInflows - financingOutflows);
+
+    return {
+        operatingIncome,
+        operatingExpense,
+        netSavings,
+        savingsRate,
+        financingInflows,
+        financingOutflows,
+        debtCollectionsInflows,
+        debtRepaymentsOutflows,
+        debtBorrowingsInflows,
+        debtAdvancesOutflows,
+        investmentWithdrawalsInflows,
+        investmentContributionsOutflows,
+        netCashFlow,
+        revenueEntries,
+        expenseEntries
+    };
 }

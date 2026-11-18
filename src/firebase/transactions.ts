@@ -24,26 +24,42 @@ import {
     increment,
     onSnapshot,
     runTransaction,
+    deleteField,
     type DocumentReference,
     type DocumentSnapshot
 } from 'firebase/firestore';
 import { db } from './config';
 import {
     cleanFirestoreData,
-    calculateAccountBalanceDelta,
-    isDebtRepaymentTransaction
+    isDebtRepaymentTransaction,
+    hydrateTransactionData,
+    getTransactionAccountDeltas
 } from './helpers';
 import type { Account } from './accounts';
-import type { DebtRecord, CategorySplit } from '../types/accounting';
+import type { DebtRecord, CategorySplit, DebtType } from '../types/accounting';
 import {
+    prepareDebtPaymentRecordInTx,
+    applyDebtPaymentRecordInTx,
     prepareDebtPaymentUpdateInTx,
     applyDebtPaymentUpdateInTx,
     prepareDebtPaymentReversalInTx,
     applyDebtPaymentReversalInTx,
+    type PreparedDebtPaymentRecord,
     type PreparedDebtSettlementUpdate,
     type PreparedDebtSettlementReversal
 } from './debtSettlements';
 import { prepareEscrowReversalInTx, applyEscrowReversalInTx } from './subscriptionPools';
+
+/**
+ * @purpose Verifies that an existing Firestore account snapshot does not represent a parent group header.
+ */
+function assertLeafAccountSnap(snap: DocumentSnapshot, contextLabel: string): void {
+    if (!snap.exists()) return;
+    const data = snap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
+    if (data.isGroupHeader || (Array.isArray(data.children) && data.children.length > 0)) {
+        throw new Error(`Cannot link ${contextLabel} to a parent group header account. Please select a leaf account.`);
+    }
+}
 
 export type { CategorySplit };
 
@@ -106,11 +122,14 @@ export interface Transaction {
 }
 
 /**
- * @purpose Atomically inserts multiple transactions in chunked batches, updating account balances and creating split debt records.
+ * @purpose Atomically inserts multiple transactions inside a single runTransaction, supporting standard flows,
+ *          multi-type splits (#28: expense, income, 1-to-N transfer, 1-to-N debt), whole-transaction debt creation,
+ *          itemized receipt receivables, and inline debt settlements (#29).
  *
  * @primitive Transaction (Domain: EXP)
- *
- * @sideEffects Commits Firestore writeBatch operations across transactions, accounts, and debt_records.
+ * @invariant 1. All reads precede all writes inside runTransaction; leaf-account constraints are enforced on all legs.
+ * @invariant 2. Account and contact balance increments are aggregated per document to prevent write conflicts.
+ * @sideEffects Commits atomic Firestore runTransaction across `transactions`, `accounts`, `debt_records`, `debt_payments`, and `contacts`.
  *
  * @param transactions Array of Transaction entities to add.
  * @returns Array of created transaction document IDs.
@@ -133,59 +152,110 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
     try {
         return await runTransaction(db, async (txn) => {
             // Phase 1: All Reads First
-            // Firestore transactions strictly require all reads (txn.get) to precede all writes (txn.set / txn.update).
-            // We collect all unique accounts and contacts touched across all transactions.
             const uniqueAccountRefs = new Map<string, DocumentReference>();
             const uniqueContactRefs = new Map<string, DocumentReference>();
+            const preparedSettlements = new Map<number, PreparedDebtPaymentRecord>();
+            const seenSettlementDebtIds = new Set<string>();
 
-            for (const tx of transactions) {
-                if (tx.userId && tx.accountId) {
-                    const key = `${tx.userId}:::${tx.accountId}`;
-                    if (!uniqueAccountRefs.has(key)) {
-                        uniqueAccountRefs.set(key, doc(db, 'users', tx.userId, 'accounts', tx.accountId));
+            const addAccountRef = (userId: string, accountId?: string) => {
+                if (!accountId || accountId === 'unlinked') return;
+                const key = `${userId}:::${accountId}`;
+                if (!uniqueAccountRefs.has(key)) {
+                    uniqueAccountRefs.set(key, doc(db, 'users', userId, 'accounts', accountId));
+                }
+            };
+
+            const addContactRef = (userId: string, contactId?: string) => {
+                if (!contactId) return;
+                const key = `${userId}:::${contactId}`;
+                if (!uniqueContactRefs.has(key)) {
+                    uniqueContactRefs.set(key, doc(db, 'users', userId, 'contacts', contactId));
+                }
+            };
+
+            for (let i = 0; i < transactions.length; i++) {
+                const tx = transactions[i];
+                const isSettlementIntent = isDebtRepaymentTransaction(tx) && Boolean(tx.debtRecordId) && !tx.debtPaymentId;
+
+                if (isSettlementIntent) {
+                    if (seenSettlementDebtIds.has(tx.debtRecordId!)) {
+                        throw new Error('Cannot record multiple settlements for the same debt record in a single batch.');
+                    }
+                    seenSettlementDebtIds.add(tx.debtRecordId!);
+
+                    const prepared = await prepareDebtPaymentRecordInTx(txn, tx.userId, {
+                        debtRecordId: tx.debtRecordId!,
+                        contactId: tx.contactId || '',
+                        amount: tx.amount,
+                        paymentAccountId: tx.accountId,
+                        paymentAccountName: tx.account,
+                        note: tx.note,
+                        merchant: tx.merchant,
+                        date: tx.date
+                    });
+                    preparedSettlements.set(i, prepared);
+                    continue;
+                }
+
+                addAccountRef(tx.userId, tx.accountId);
+                if (tx.type === 'transfer') {
+                    addAccountRef(tx.userId, tx.toAccountId);
+                    if (tx.categorySplits) {
+                        for (const split of tx.categorySplits) {
+                            addAccountRef(tx.userId, split.toAccountId);
+                        }
                     }
                 }
-                if (tx.type === 'transfer' && tx.userId && tx.toAccountId) {
-                    const destKey = `${tx.userId}:::${tx.toAccountId}`;
-                    if (!uniqueAccountRefs.has(destKey)) {
-                        uniqueAccountRefs.set(destKey, doc(db, 'users', tx.userId, 'accounts', tx.toAccountId));
-                    }
+
+                if (tx.contactId) {
+                    addContactRef(tx.userId, tx.contactId);
                 }
                 if (tx.categorySplits) {
                     for (const split of tx.categorySplits) {
-                        if (split.isReceivable && split.contactId && tx.userId) {
-                            const contactKey = `${tx.userId}:::${split.contactId}`;
-                            if (!uniqueContactRefs.has(contactKey)) {
-                                uniqueContactRefs.set(contactKey, doc(db, 'users', tx.userId, 'contacts', split.contactId));
-                            }
+                        if (split.isReceivable && split.contactId) {
+                            addContactRef(tx.userId, split.contactId);
+                        }
+                    }
+                }
+                if (tx.itemizedBreakdown) {
+                    for (const item of tx.itemizedBreakdown) {
+                        if (item.isReceivable && item.assignedContactId) {
+                            addContactRef(tx.userId, item.assignedContactId);
                         }
                     }
                 }
             }
 
-            // Read all account snapshots inside the transaction
-            const accountSnapshots = new Map<string, { exists: boolean; type?: Account['type']; ref: DocumentReference }>();
+            // Read all account snapshots inside the transaction and verify leaf-account invariants
+            const accountSnapshots = new Map<string, { exists: boolean; type?: Account['type']; name?: string; ref: DocumentReference }>();
             for (const [key, accRef] of uniqueAccountRefs.entries()) {
                 const snap = await txn.get(accRef);
+                assertLeafAccountSnap(snap, 'transaction');
                 accountSnapshots.set(key, {
                     exists: snap.exists(),
                     type: snap.exists() ? (snap.data()?.type as Account['type'] | undefined) : undefined,
+                    name: snap.exists() ? (snap.data()?.name as string | undefined) : undefined,
                     ref: accRef
                 });
             }
 
             // Read all contact snapshots inside the transaction
-            const contactSnapshots = new Map<string, { exists: boolean; ref: DocumentReference }>();
+            const contactSnapshots = new Map<string, { exists: boolean; name?: string; ref: DocumentReference }>();
             for (const [key, cRef] of uniqueContactRefs.entries()) {
                 const snap = await txn.get(cRef);
-                contactSnapshots.set(key, { exists: snap.exists(), ref: cRef });
+                contactSnapshots.set(key, {
+                    exists: snap.exists(),
+                    name: snap.exists() ? (snap.data()?.name as string | undefined) : undefined,
+                    ref: cRef
+                });
             }
 
             // Phase 2: All Writes & Balance Delta Aggregation
             const createdIds: string[] = [];
             const accountDeltas = new Map<string, { ref: DocumentReference; delta: number }>();
+            const contactDeltas = new Map<string, { ref: DocumentReference; delta: number }>();
 
-            const accumulateDelta = (key: string, ref: DocumentReference, delta: number) => {
+            const accumulateAccountDelta = (key: string, ref: DocumentReference, delta: number) => {
                 const existing = accountDeltas.get(key);
                 if (existing) {
                     existing.delta += delta;
@@ -194,44 +264,193 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                 }
             };
 
-            for (const tx of transactions) {
+            const accumulateContactDelta = (key: string, ref: DocumentReference, delta: number) => {
+                const existing = contactDeltas.get(key);
+                if (existing) {
+                    existing.delta += delta;
+                } else {
+                    contactDeltas.set(key, { ref, delta });
+                }
+            };
+
+            for (let i = 0; i < transactions.length; i++) {
+                const tx = transactions[i];
+                const preparedSettlement = preparedSettlements.get(i);
+
+                // Intent 1: Inline Debt Settlement (#29)
+                if (preparedSettlement) {
+                    const createdId = applyDebtPaymentRecordInTx(txn, preparedSettlement, {
+                        skipAccountDelta: true,
+                        skipContactDelta: true
+                    });
+                    createdIds.push(createdId);
+
+                    if (preparedSettlement.accRef && preparedSettlement.accountId && preparedSettlement.accDelta) {
+                        const accKey = `${tx.userId}:::${preparedSettlement.accountId}`;
+                        accumulateAccountDelta(accKey, preparedSettlement.accRef, preparedSettlement.accDelta);
+                    }
+                    if (preparedSettlement.contactRef && preparedSettlement.contactDelta !== 0) {
+                        const targetContactId = preparedSettlement.contactRef.id;
+                        const cKey = `${tx.userId}:::${targetContactId}`;
+                        accumulateContactDelta(cKey, preparedSettlement.contactRef, preparedSettlement.contactDelta);
+                    }
+                    continue;
+                }
+
                 const newDocRef = doc(collection(db, 'users', tx.userId, 'transactions'));
+                const getAccType = (accId: string) => accountSnapshots.get(`${tx.userId}:::${accId}`)?.type;
+                const sourceAccInfo = tx.accountId ? accountSnapshots.get(`${tx.userId}:::${tx.accountId}`) : undefined;
+
+                // Intent 2: Whole-Transaction Debt Creation
+                const isWholeDebtIntent =
+                    (tx.category === 'Debt / Receivable' || Boolean(tx.debtType)) &&
+                    Boolean(tx.contactId) &&
+                    !tx.debtRecordId &&
+                    (!tx.categorySplits || tx.categorySplits.length === 0);
+
+                if (isWholeDebtIntent) {
+                    const debtDirection: DebtType = tx.debtType || (tx.type === 'income' ? 'payable' : 'receivable');
+                    const canonicalTxType: 'income' | 'expense' = debtDirection === 'payable' ? 'income' : 'expense';
+                    const newDebtRef = doc(collection(db, 'users', tx.userId, 'debt_records'));
+
+                    const contactKey = `${tx.userId}:::${tx.contactId!}`;
+                    const cSnap = contactSnapshots.get(contactKey);
+                    const resolvedContactName = tx.contactName || cSnap?.name || 'Contact';
+
+                    const debtPayload = cleanFirestoreData({
+                        userId: tx.userId,
+                        contactId: tx.contactId!,
+                        contactName: resolvedContactName,
+                        transactionId: newDocRef.id,
+                        accountId: tx.accountId,
+                        accountName: sourceAccInfo?.name || tx.account,
+                        type: debtDirection,
+                        amount: tx.amount,
+                        amountSettled: 0,
+                        remainingAmount: tx.amount,
+                        status: 'pending',
+                        notes: tx.note || (debtDirection === 'payable' ? `Borrowed from ${resolvedContactName}` : `Lent to ${resolvedContactName}`),
+                        createdAt: Timestamp.fromDate(tx.date),
+                        updatedAt: Timestamp.now()
+                    });
+                    txn.set(newDebtRef, debtPayload);
+
+                    if (cSnap && cSnap.exists) {
+                        const contactDelta = debtDirection === 'payable' ? -tx.amount : tx.amount;
+                        accumulateContactDelta(contactKey, cSnap.ref, contactDelta);
+                    }
+
+                    const txForPersistence: Transaction = {
+                        ...tx,
+                        type: canonicalTxType,
+                        category: 'Debt / Receivable',
+                        debtType: debtDirection,
+                        debtRecordId: newDebtRef.id,
+                        contactName: resolvedContactName
+                    };
+
+                    const rawPayload: Record<string, unknown> = {
+                        ...txForPersistence,
+                        date: Timestamp.fromDate(tx.date),
+                        createdAt: Timestamp.now()
+                    };
+                    delete rawPayload.id;
+                    txn.set(newDocRef, cleanFirestoreData(rawPayload));
+                    createdIds.push(newDocRef.id);
+
+                    const txDeltas = getTransactionAccountDeltas(txForPersistence, getAccType, false);
+                    for (const [accId, delta] of txDeltas.entries()) {
+                        const accKey = `${tx.userId}:::${accId}`;
+                        const accInfo = accountSnapshots.get(accKey);
+                        if (accInfo && accInfo.exists) {
+                            accumulateAccountDelta(accKey, accInfo.ref, delta);
+                        }
+                    }
+                    continue;
+                }
+
+                // Intents 3, 4, 5: Split Debt (#28), Split Expense Receivables, Receipt Itemized Receivables,
+                // Split Transfer (#28), Standard Transfer, and Standard / Split Expense & Income
+                const clonedSplits = tx.categorySplits ? tx.categorySplits.map((split) => ({ ...split })) : undefined;
+                const clonedItems = tx.itemizedBreakdown ? tx.itemizedBreakdown.map((item) => ({ ...item })) : undefined;
                 const linkedDebtRecordIds: string[] = [];
 
-                // Create linked debt_records for receivable split rows
-                if (tx.categorySplits && tx.categorySplits.length > 0) {
-                    for (const split of tx.categorySplits) {
+                if (clonedSplits && clonedSplits.length > 0) {
+                    for (const split of clonedSplits) {
                         if (split.isReceivable && split.contactId && split.amount > 0) {
+                            const splitDebtType: DebtType = split.debtType || tx.debtType || 'receivable';
                             const debtRef = doc(collection(db, 'users', tx.userId, 'debt_records'));
                             split.debtRecordId = debtRef.id;
                             linkedDebtRecordIds.push(debtRef.id);
 
+                            const contactKey = `${tx.userId}:::${split.contactId}`;
+                            const cSnap = contactSnapshots.get(contactKey);
+                            const resolvedContactName = split.contactName || cSnap?.name || 'Contact';
+                            split.contactName = resolvedContactName;
+
                             const debtPayload = cleanFirestoreData({
                                 userId: tx.userId,
                                 contactId: split.contactId,
-                                contactName: split.contactName || 'Contact',
+                                contactName: resolvedContactName,
                                 transactionId: newDocRef.id,
                                 accountId: tx.accountId,
-                                accountName: tx.account,
+                                accountName: sourceAccInfo?.name || tx.account,
                                 isSplitItem: true,
-                                type: 'receivable',
+                                type: splitDebtType,
                                 amount: split.amount,
                                 amountSettled: 0,
                                 remainingAmount: split.amount,
                                 status: 'pending',
-                                notes: split.notes || `Split expense: ${tx.merchant || tx.category || 'Receipt'}`,
+                                notes: split.notes || `Split ${splitDebtType === 'payable' ? 'debt' : 'expense'}: ${tx.merchant || tx.category || 'Receipt'}`,
                                 createdAt: Timestamp.now(),
                                 updatedAt: Timestamp.now()
                             });
                             txn.set(debtRef, debtPayload);
 
-                            const contactKey = `${tx.userId}:::${split.contactId}`;
-                            const cSnap = contactSnapshots.get(contactKey);
                             if (cSnap && cSnap.exists) {
-                                txn.update(cSnap.ref, {
-                                    currentBalance: increment(split.amount),
+                                const contactDelta = splitDebtType === 'payable' ? -split.amount : split.amount;
+                                accumulateContactDelta(contactKey, cSnap.ref, contactDelta);
+                            }
+                        }
+                    }
+                }
+
+                if (clonedItems && clonedItems.length > 0) {
+                    for (const item of clonedItems) {
+                        if (item.isReceivable && item.assignedContactId) {
+                            const itemAmount = typeof item.proratedTotal === 'number' ? item.proratedTotal : item.price;
+                            if (typeof itemAmount === 'number' && itemAmount > 0) {
+                                const debtRef = doc(collection(db, 'users', tx.userId, 'debt_records'));
+                                item.debtRecordId = debtRef.id;
+                                linkedDebtRecordIds.push(debtRef.id);
+
+                                const contactKey = `${tx.userId}:::${item.assignedContactId}`;
+                                const cSnap = contactSnapshots.get(contactKey);
+                                const resolvedContactName = item.assignedContactName || cSnap?.name || 'Contact';
+                                item.assignedContactName = resolvedContactName;
+
+                                const debtPayload = cleanFirestoreData({
+                                    userId: tx.userId,
+                                    contactId: item.assignedContactId,
+                                    contactName: resolvedContactName,
+                                    transactionId: newDocRef.id,
+                                    accountId: tx.accountId,
+                                    accountName: sourceAccInfo?.name || tx.account,
+                                    isSplitItem: true,
+                                    type: 'receivable',
+                                    amount: itemAmount,
+                                    amountSettled: 0,
+                                    remainingAmount: itemAmount,
+                                    status: 'pending',
+                                    notes: `Receipt share at ${tx.merchant || 'Receipt'}: ${item.name}`,
+                                    createdAt: Timestamp.now(),
                                     updatedAt: Timestamp.now()
                                 });
+                                txn.set(debtRef, debtPayload);
+
+                                if (cSnap && cSnap.exists) {
+                                    accumulateContactDelta(contactKey, cSnap.ref, itemAmount);
+                                }
                             }
                         }
                     }
@@ -239,39 +458,40 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
 
                 const rawPayload: Record<string, unknown> = {
                     ...tx,
+                    ...(clonedSplits ? { categorySplits: clonedSplits } : {}),
+                    ...(clonedItems ? { itemizedBreakdown: clonedItems } : {}),
                     ...(linkedDebtRecordIds.length > 0 ? { linkedDebtRecordIds } : {}),
                     date: Timestamp.fromDate(tx.date),
                     createdAt: Timestamp.now()
                 };
                 delete rawPayload.id;
-                const payload = cleanFirestoreData(rawPayload);
-                txn.set(newDocRef, payload);
+                txn.set(newDocRef, cleanFirestoreData(rawPayload));
                 createdIds.push(newDocRef.id);
 
-                if (tx.userId && tx.accountId && typeof tx.amount === 'number') {
-                    const key = `${tx.userId}:::${tx.accountId}`;
-                    const accountInfo = accountSnapshots.get(key);
-                    if (accountInfo && accountInfo.exists) {
-                        const delta = calculateAccountBalanceDelta(accountInfo.type, tx.type, tx.amount, false);
-                        accumulateDelta(key, accountInfo.ref, delta);
-                    }
-                }
-
-                if (tx.type === 'transfer' && tx.userId && tx.toAccountId && typeof tx.amount === 'number') {
-                    const destKey = `${tx.userId}:::${tx.toAccountId}`;
-                    const destAccountInfo = accountSnapshots.get(destKey);
-                    if (destAccountInfo && destAccountInfo.exists) {
-                        const destDelta = calculateAccountBalanceDelta(destAccountInfo.type, tx.type, tx.amount, true);
-                        accumulateDelta(destKey, destAccountInfo.ref, destDelta);
+                const txDeltas = getTransactionAccountDeltas(tx, getAccType, false);
+                for (const [accId, delta] of txDeltas.entries()) {
+                    const accKey = `${tx.userId}:::${accId}`;
+                    const accInfo = accountSnapshots.get(accKey);
+                    if (accInfo && accInfo.exists) {
+                        accumulateAccountDelta(accKey, accInfo.ref, delta);
                     }
                 }
             }
 
-            // Apply accumulated balance updates per account
+            // Apply accumulated balance updates per account and contact
             for (const { ref, delta } of accountDeltas.values()) {
                 const roundedDelta = Math.round(delta * 100) / 100;
                 if (roundedDelta !== 0) {
                     txn.update(ref, { balance: increment(roundedDelta) });
+                }
+            }
+            for (const { ref, delta } of contactDeltas.values()) {
+                const roundedDelta = Math.round(delta * 100) / 100;
+                if (roundedDelta !== 0) {
+                    txn.update(ref, {
+                        currentBalance: increment(roundedDelta),
+                        updatedAt: Timestamp.now()
+                    });
                 }
             }
 
@@ -303,10 +523,13 @@ export const addTransaction = async (transaction: Transaction): Promise<string> 
 
 /**
  * @purpose Atomically updates a transaction, rolling back previous account and debt balance impacts and applying new deltas.
+ *          Supports multi-leg transfer splits (#28), split debt directionality (#28), and enforces settlement guards
+ *          when linked split debts or whole-debt principals already have recorded settlement payments.
  *
  * @primitive Transaction (Domain: EXP)
  *
- * @invariant Atomically reconciles previous and updated account balances, debt records, and contact balances in a single runTransaction.
+ * @invariant 1. Atomically reconciles previous and updated account balances (including 1-to-N transfer splits), debt records, and contact balances in a single runTransaction.
+ * @invariant 2. Split debt allocations and settled whole-debt principal/account/direction cannot be modified once settlements exist.
  *
  * @sideEffects Commits atomic Firestore runTransaction updating transactions, accounts, debt_records, and contacts.
  *
@@ -337,7 +560,6 @@ export async function updateTransaction(
             }
 
             const oldTx = txSnap.data() as Transaction;
-
             const isRepayment = isDebtRepaymentTransaction(oldTx);
             let preparedSettlementUpdate: PreparedDebtSettlementUpdate | null = null;
 
@@ -350,25 +572,49 @@ export async function updateTransaction(
             const newAmount = updates.amount ?? oldTx.amount;
             const newAccountId = updates.accountId !== undefined ? updates.accountId : oldTx.accountId;
             const newToAccountId = updates.toAccountId !== undefined ? updates.toAccountId : oldTx.toAccountId;
+            const isModifyingSplitsOrType = 'categorySplits' in updates || (updates.type !== undefined && updates.type !== oldTx.type);
 
-            // Collect all unique account IDs involved in either old or new transaction
+            // Collect all unique account IDs involved in either old or new transaction (including 1-to-N transfer splits)
             const accountIds = new Set<string>();
             if (oldTx.accountId) accountIds.add(oldTx.accountId);
             if (oldTx.toAccountId) accountIds.add(oldTx.toAccountId);
+            if (oldTx.categorySplits) {
+                for (const split of oldTx.categorySplits) {
+                    if (split.toAccountId) accountIds.add(split.toAccountId);
+                }
+            }
             if (newAccountId) accountIds.add(newAccountId);
             if (newToAccountId) accountIds.add(newToAccountId);
-
-            // Read all account snapshots in parallel inside transaction
-            const accountSnaps = new Map<string, DocumentSnapshot>();
-            for (const accId of accountIds) {
-                if (userId) {
-                    const accRef = doc(db, 'users', userId, 'accounts', accId);
-                    const snap = await txn.get(accRef);
-                    accountSnaps.set(accId, snap);
+            if (updates.categorySplits) {
+                for (const split of updates.categorySplits) {
+                    if (split.toAccountId) accountIds.add(split.toAccountId);
                 }
             }
 
-            // Linked debt doc read if present
+            // Read all account snapshots inside transaction
+            const accountSnaps = new Map<string, DocumentSnapshot>();
+            for (const accId of accountIds) {
+                const accRef = doc(db, 'users', userId, 'accounts', accId);
+                const snap = await txn.get(accRef);
+                accountSnaps.set(accId, snap);
+            }
+
+            // Verify leaf account invariant on new/updated accounts
+            if (newAccountId && accountSnaps.has(newAccountId)) {
+                assertLeafAccountSnap(accountSnaps.get(newAccountId)!, 'transaction source account');
+            }
+            if (newType === 'transfer' && newToAccountId && accountSnaps.has(newToAccountId)) {
+                assertLeafAccountSnap(accountSnaps.get(newToAccountId)!, 'transfer destination account');
+            }
+            if (newType === 'transfer' && updates.categorySplits) {
+                for (const split of updates.categorySplits) {
+                    if (split.toAccountId && accountSnaps.has(split.toAccountId)) {
+                        assertLeafAccountSnap(accountSnaps.get(split.toAccountId)!, 'split transfer destination account');
+                    }
+                }
+            }
+
+            // Linked whole debt doc read if present
             let linkedDebtRef: DocumentReference | undefined;
             let linkedDebtData: DebtRecord | undefined;
             let linkedDebtContactRef: DocumentReference | undefined;
@@ -385,6 +631,22 @@ export async function updateTransaction(
                 }
             }
 
+            // Guard 2: Whole-Debt Principal Lock Guard
+            if (linkedDebtData && !isRepayment && (linkedDebtData.amountSettled || 0) > 0.001) {
+                if (updates.amount !== undefined && Math.abs(newAmount - oldTx.amount) > 0.005) {
+                    throw new Error('Cannot modify principal amount of a debt transaction that already has recorded settlement payments.');
+                }
+                if (updates.accountId !== undefined && updates.accountId !== oldTx.accountId) {
+                    throw new Error('Cannot modify linked account of a debt transaction that already has recorded settlement payments.');
+                }
+                if (updates.debtType !== undefined && updates.debtType !== (oldTx.debtType || linkedDebtData.type)) {
+                    throw new Error('Cannot modify debt direction of a debt transaction that already has recorded settlement payments.');
+                }
+                if (updates.category !== undefined && updates.category !== 'Debt / Receivable') {
+                    throw new Error('Cannot change category of a debt transaction that already has recorded settlement payments.');
+                }
+            }
+
             let newContactRef: DocumentReference | undefined;
             const effectiveOldContactId = linkedDebtData?.contactId || oldTx.contactId;
             if (updates.contactId && updates.contactId !== effectiveOldContactId) {
@@ -392,12 +654,13 @@ export async function updateTransaction(
                 await txn.get(newContactRef);
             }
 
+            // Read old split debt items whenever splits or transaction type are modified
             const oldSplitDebtItems: Array<{
                 debtRef: DocumentReference;
                 debtData: DebtRecord;
                 contactRef?: DocumentReference;
             }> = [];
-            if (oldTx.linkedDebtRecordIds && oldTx.linkedDebtRecordIds.length > 0 && updates.categorySplits) {
+            if (oldTx.linkedDebtRecordIds && oldTx.linkedDebtRecordIds.length > 0 && isModifyingSplitsOrType) {
                 for (const lId of oldTx.linkedDebtRecordIds) {
                     const lRef = doc(db, 'users', userId, 'debt_records', lId);
                     const lSnap = await txn.get(lRef);
@@ -410,6 +673,13 @@ export async function updateTransaction(
                         }
                         oldSplitDebtItems.push({ debtRef: lRef, debtData: lData, contactRef: lContactRef });
                     }
+                }
+            }
+
+            // Guard 1: Split Debt Settlement Guard
+            for (const item of oldSplitDebtItems) {
+                if ((item.debtData.amountSettled || 0) > 0.001) {
+                    throw new Error(`Cannot modify split debt allocations: linked debt for ${item.debtData.contactName || 'contact'} already has recorded settlement payments.`);
                 }
             }
 
@@ -426,43 +696,58 @@ export async function updateTransaction(
                 }
             }
 
-            // Calculate balance deltas for all touched accounts
+            // Calculate balance deltas for all touched accounts (including 1-to-N transfer splits)
+            const getAccType = (accId: string) => accountSnaps.get(accId)?.data()?.type as Account['type'] | undefined;
             const deltas = new Map<string, number>();
             const applyDelta = (accId: string, delta: number) => {
                 deltas.set(accId, (deltas.get(accId) || 0) + delta);
             };
 
-            // 1. Revert effect of the old transaction
-            if (oldTx.accountId && typeof oldTx.amount === 'number') {
-                const accType = accountSnaps.get(oldTx.accountId)?.data()?.type as Account['type'];
-                const revertDelta = -calculateAccountBalanceDelta(accType, oldTx.type, oldTx.amount, false);
-                applyDelta(oldTx.accountId, revertDelta);
-            }
-            if (oldTx.type === 'transfer' && oldTx.toAccountId && typeof oldTx.amount === 'number') {
-                const destType = accountSnaps.get(oldTx.toAccountId)?.data()?.type as Account['type'];
-                const revertDestDelta = -calculateAccountBalanceDelta(destType, oldTx.type, oldTx.amount, true);
-                applyDelta(oldTx.toAccountId, revertDestDelta);
+            const revertDeltas = getTransactionAccountDeltas(oldTx, getAccType, true);
+            for (const [accId, revertDelta] of revertDeltas.entries()) {
+                applyDelta(accId, revertDelta);
             }
 
-            // 2. Apply effect of the updated transaction
-            if (newAccountId && typeof newAmount === 'number') {
-                const accType = accountSnaps.get(newAccountId)?.data()?.type as Account['type'];
-                const forwardDelta = calculateAccountBalanceDelta(accType, newType, newAmount, false);
-                applyDelta(newAccountId, forwardDelta);
-            }
-            if (newType === 'transfer' && newToAccountId && typeof newAmount === 'number') {
-                const destType = accountSnaps.get(newToAccountId)?.data()?.type as Account['type'];
-                const forwardDestDelta = calculateAccountBalanceDelta(destType, newType, newAmount, true);
-                applyDelta(newToAccountId, forwardDestDelta);
+            const mergedNewTx = {
+                type: newType,
+                amount: newAmount,
+                accountId: newAccountId,
+                toAccountId: newToAccountId,
+                categorySplits: 'categorySplits' in updates ? updates.categorySplits : oldTx.categorySplits
+            };
+            const forwardDeltas = getTransactionAccountDeltas(mergedNewTx, getAccType, false);
+            for (const [accId, forwardDelta] of forwardDeltas.entries()) {
+                applyDelta(accId, forwardDelta);
             }
 
-            // --- Writes ---
-            const rawPayload: Record<string, unknown> = { ...updates };
+            // Accumulate contact balance deltas to avoid duplicate updates per contact
+            const contactDeltas = new Map<string, { ref: DocumentReference; delta: number }>();
+            const applyContactDelta = (contactId: string, ref: DocumentReference | undefined, delta: number) => {
+                if (!ref || delta === 0) return;
+                const existing = contactDeltas.get(contactId);
+                if (existing) {
+                    existing.delta += delta;
+                } else {
+                    contactDeltas.set(contactId, { ref, delta });
+                }
+            };
+
+            // --- Phase 2: Writes ---
+            const clonedSplitsUpdate = updates.categorySplits ? updates.categorySplits.map(s => ({ ...s })) : undefined;
+            const rawPayload: Record<string, unknown> = {
+                ...updates,
+                ...(clonedSplitsUpdate ? { categorySplits: clonedSplitsUpdate } : {})
+            };
             if (updates.date) {
                 rawPayload.date = Timestamp.fromDate(updates.date);
             }
             delete rawPayload.id;
             delete rawPayload.userId; // Enforce immutable userId for security rules
+
+            if (oldTx.type === 'transfer' && newType !== 'transfer') {
+                rawPayload.toAccount = deleteField();
+                rawPayload.toAccountId = deleteField();
+            }
 
             if (preparedSettlementUpdate) {
                 rawPayload.type = preparedSettlementUpdate.canonicalTxType;
@@ -474,55 +759,116 @@ export async function updateTransaction(
                 rawPayload.contactName = preparedSettlementUpdate.debtData.contactName;
             }
 
-            // Synchronize split expense receivable lines if categorySplits updated
-            if (updates.categorySplits) {
+            // Synchronize split receivable/payable debt lines if categorySplits or type updated
+            if (isModifyingSplitsOrType) {
                 for (const item of oldSplitDebtItems) {
                     txn.delete(item.debtRef);
-                    if (item.contactRef) {
+                    if (item.contactRef && item.debtData.contactId) {
                         const revDelta = item.debtData.type === 'receivable' ? -item.debtData.amount : item.debtData.amount;
-                        txn.update(item.contactRef, {
-                            currentBalance: increment(revDelta),
-                            updatedAt: Timestamp.now()
-                        });
+                        applyContactDelta(item.debtData.contactId, item.contactRef, revDelta);
                     }
                 }
 
-                const updatedLinkedDebtIds: string[] = [];
-                for (const split of updates.categorySplits) {
-                    if (split.isReceivable && split.contactId && split.amount > 0) {
-                        const newDebtRef = doc(collection(db, 'users', userId, 'debt_records'));
-                        split.debtRecordId = newDebtRef.id;
-                        updatedLinkedDebtIds.push(newDebtRef.id);
+                if (clonedSplitsUpdate && clonedSplitsUpdate.length > 0) {
+                    const updatedLinkedDebtIds: string[] = [];
+                    for (const split of clonedSplitsUpdate) {
+                        if (split.isReceivable && split.contactId && split.amount > 0) {
+                            const splitDebtType: DebtType = split.debtType || updates.debtType || oldTx.debtType || 'receivable';
+                            const newDebtRef = doc(collection(db, 'users', userId, 'debt_records'));
+                            split.debtRecordId = newDebtRef.id;
+                            updatedLinkedDebtIds.push(newDebtRef.id);
 
-                        const debtPayload = cleanFirestoreData({
-                            userId,
-                            contactId: split.contactId,
-                            contactName: split.contactName || 'Contact',
-                            transactionId,
-                            accountId: newAccountId,
-                            accountName: updates.account || oldTx.account,
-                            isSplitItem: true,
-                            type: 'receivable',
-                            amount: split.amount,
-                            amountSettled: 0,
-                            remainingAmount: split.amount,
-                            status: 'pending',
-                            notes: split.notes || `Split expense: ${updates.merchant || oldTx.merchant || updates.category || 'Receipt'}`,
-                            createdAt: Timestamp.now(),
-                            updatedAt: Timestamp.now()
-                        });
-                        txn.set(newDebtRef, debtPayload);
-
-                        const cRef = newSplitContactRefs.get(split.contactId);
-                        if (cRef) {
-                            txn.update(cRef, {
-                                currentBalance: increment(split.amount),
+                            const debtPayload = cleanFirestoreData({
+                                userId,
+                                contactId: split.contactId,
+                                contactName: split.contactName || 'Contact',
+                                transactionId,
+                                accountId: newAccountId,
+                                accountName: updates.account || oldTx.account,
+                                isSplitItem: true,
+                                type: splitDebtType,
+                                amount: split.amount,
+                                amountSettled: 0,
+                                remainingAmount: split.amount,
+                                status: 'pending',
+                                notes: split.notes || `Split ${splitDebtType === 'payable' ? 'debt' : 'expense'}: ${updates.merchant || oldTx.merchant || updates.category || 'Receipt'}`,
+                                createdAt: Timestamp.now(),
                                 updatedAt: Timestamp.now()
                             });
+                            txn.set(newDebtRef, debtPayload);
+
+                            const cRef = newSplitContactRefs.get(split.contactId);
+                            const fwdDelta = splitDebtType === 'payable' ? -split.amount : split.amount;
+                            applyContactDelta(split.contactId, cRef, fwdDelta);
+                        }
+                    }
+                    rawPayload.linkedDebtRecordIds = updatedLinkedDebtIds.length > 0 ? updatedLinkedDebtIds : deleteField();
+                } else {
+                    rawPayload.categorySplits = deleteField();
+                    rawPayload.linkedDebtRecordIds = deleteField();
+                }
+            }
+
+            // Update or synchronize linked whole-debt record
+            if (linkedDebtRef && linkedDebtData && oldTx.category === 'Debt / Receivable' && !isRepayment) {
+                const stayedWholeDebt = (updates.category === undefined || updates.category === 'Debt / Receivable') &&
+                    (!clonedSplitsUpdate || clonedSplitsUpdate.length === 0);
+
+                if (!stayedWholeDebt) {
+                    txn.delete(linkedDebtRef);
+                    if (linkedDebtContactRef && effectiveOldContactId) {
+                        const revDelta = linkedDebtData.type === 'receivable' ? -oldTx.amount : oldTx.amount;
+                        applyContactDelta(effectiveOldContactId, linkedDebtContactRef, revDelta);
+                    }
+                    rawPayload.debtRecordId = deleteField();
+                    if (updates.category !== 'Debt / Receivable') {
+                        rawPayload.debtType = deleteField();
+                        rawPayload.contactId = deleteField();
+                        rawPayload.contactName = deleteField();
+                    }
+                } else {
+                    const effectiveNewAmount = typeof newAmount === 'number' ? newAmount : oldTx.amount;
+                    const diff = effectiveNewAmount - oldTx.amount;
+                    const newRem = Math.max(0, (linkedDebtData.remainingAmount ?? linkedDebtData.amount) + diff);
+                    const targetType: DebtType = updates.debtType || linkedDebtData.type;
+                    const debtUpdates: Record<string, unknown> = {
+                        amount: effectiveNewAmount,
+                        remainingAmount: newRem,
+                        type: targetType,
+                        updatedAt: Timestamp.now()
+                    };
+                    if (updates.contactId) {
+                        debtUpdates.contactId = updates.contactId;
+                        debtUpdates.contactName = updates.contactName || linkedDebtData.contactName;
+                    }
+                    if (newAccountId) {
+                        debtUpdates.accountId = newAccountId;
+                        debtUpdates.accountName = updates.account || oldTx.account;
+                    }
+                    if (updates.note !== undefined) {
+                        debtUpdates.notes = updates.note;
+                    }
+                    txn.update(linkedDebtRef, debtUpdates);
+
+                    const oldContactImpact = linkedDebtData.type === 'receivable'
+                        ? (linkedDebtData.remainingAmount ?? oldTx.amount)
+                        : -(linkedDebtData.remainingAmount ?? oldTx.amount);
+
+                    if (!updates.contactId || updates.contactId === effectiveOldContactId) {
+                        if (linkedDebtContactRef && effectiveOldContactId) {
+                            const newContactImpact = targetType === 'receivable' ? newRem : -newRem;
+                            applyContactDelta(effectiveOldContactId, linkedDebtContactRef, newContactImpact - oldContactImpact);
+                        }
+                    } else {
+                        if (linkedDebtContactRef && effectiveOldContactId) {
+                            applyContactDelta(effectiveOldContactId, linkedDebtContactRef, -oldContactImpact);
+                        }
+                        if (newContactRef && updates.contactId) {
+                            const newContactImpact = targetType === 'receivable' ? newRem : -newRem;
+                            applyContactDelta(updates.contactId, newContactRef, newContactImpact);
                         }
                     }
                 }
-                rawPayload.linkedDebtRecordIds = updatedLinkedDebtIds;
             }
 
             const payload = cleanFirestoreData(rawPayload);
@@ -534,62 +880,21 @@ export async function updateTransaction(
 
             // Update balances for accounts with net non-zero deltas
             for (const [accId, delta] of deltas.entries()) {
-                if (delta !== 0 && userId && accountSnaps.get(accId)?.exists()) {
+                const roundedDelta = Math.round(delta * 100) / 100;
+                if (roundedDelta !== 0 && accountSnaps.get(accId)?.exists()) {
                     const accRef = doc(db, 'users', userId, 'accounts', accId);
-                    txn.update(accRef, { balance: increment(delta) });
+                    txn.update(accRef, { balance: increment(roundedDelta) });
                 }
             }
 
-            // Update linked debt record if amount, contact, or metadata changed
-            if (linkedDebtRef && linkedDebtData && oldTx.category === 'Debt / Receivable' && !isRepayment) {
-                const effectiveNewAmount = typeof newAmount === 'number' ? newAmount : oldTx.amount;
-                const diff = effectiveNewAmount - oldTx.amount;
-                const newRem = Math.max(0, (linkedDebtData.remainingAmount ?? linkedDebtData.amount) + diff);
-                const debtUpdates: Record<string, unknown> = {
-                    amount: effectiveNewAmount,
-                    remainingAmount: newRem,
-                    updatedAt: Timestamp.now()
-                };
-                if (updates.contactId) {
-                    debtUpdates.contactId = updates.contactId;
-                    debtUpdates.contactName = updates.contactName || linkedDebtData.contactName;
-                }
-                if (newAccountId) {
-                    debtUpdates.accountId = newAccountId;
-                    debtUpdates.accountName = updates.account || oldTx.account;
-                }
-                if (updates.note !== undefined) {
-                    debtUpdates.notes = updates.note;
-                }
-                if (updates.debtType) {
-                    debtUpdates.type = updates.debtType;
-                }
-                txn.update(linkedDebtRef, debtUpdates);
-
-                if (!updates.contactId || updates.contactId === effectiveOldContactId) {
-                    if (linkedDebtContactRef && diff !== 0) {
-                        const contactDelta = linkedDebtData.type === 'receivable' ? diff : -diff;
-                        txn.update(linkedDebtContactRef, {
-                            currentBalance: increment(contactDelta),
-                            updatedAt: Timestamp.now()
-                        });
-                    }
-                } else {
-                    if (linkedDebtContactRef) {
-                        const oldRevDelta = linkedDebtData.type === 'receivable' ? -oldTx.amount : oldTx.amount;
-                        txn.update(linkedDebtContactRef, {
-                            currentBalance: increment(oldRevDelta),
-                            updatedAt: Timestamp.now()
-                        });
-                    }
-                    if (newContactRef) {
-                        const targetType = updates.debtType || linkedDebtData.type;
-                        const newFwdDelta = targetType === 'receivable' ? effectiveNewAmount : -effectiveNewAmount;
-                        txn.update(newContactRef, {
-                            currentBalance: increment(newFwdDelta),
-                            updatedAt: Timestamp.now()
-                        });
-                    }
+            // Apply aggregated contact balance deltas
+            for (const { ref, delta } of contactDeltas.values()) {
+                const roundedDelta = Math.round(delta * 100) / 100;
+                if (roundedDelta !== 0) {
+                    txn.update(ref, {
+                        currentBalance: increment(roundedDelta),
+                        updatedAt: Timestamp.now()
+                    });
                 }
             }
         });
@@ -597,10 +902,11 @@ export async function updateTransaction(
         console.error("Error updating transaction: ", error);
         throw error;
     }
-};
+}
 
 /**
- * @purpose Atomically deletes a transaction and rolls back its balance deltas across accounts, contacts, and linked debts.
+ * @purpose Atomically deletes a transaction and rolls back its balance deltas across accounts (including 1-to-N transfer splits),
+ *          contacts, and linked debts.
  *
  * @primitive Transaction (Domain: EXP)
  *
@@ -631,24 +937,23 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                 });
             }
 
-            // Phase 1: Reads
-            let sourceAccRef: DocumentReference | undefined;
-            let sourceAccountType: Account['type'] | undefined;
-            if (data.accountId && userId) {
-                sourceAccRef = doc(db, 'users', userId, 'accounts', data.accountId);
-                const accSnap = await txn.get(sourceAccRef);
-                if (accSnap.exists()) {
-                    sourceAccountType = accSnap.data().type as Account['type'];
+            // Phase 1: Reads (all accounts touched by standard, 1-to-1, or 1-to-N split transfers)
+            const accountIds = new Set<string>();
+            if (data.accountId) accountIds.add(data.accountId);
+            if (data.type === 'transfer') {
+                if (data.toAccountId) accountIds.add(data.toAccountId);
+                if (data.categorySplits) {
+                    for (const split of data.categorySplits) {
+                        if (split.toAccountId) accountIds.add(split.toAccountId);
+                    }
                 }
             }
 
-            let destAccRef: DocumentReference | undefined;
-            let destAccountType: Account['type'] | undefined;
-            if (data.type === 'transfer' && data.toAccountId && userId) {
-                destAccRef = doc(db, 'users', userId, 'accounts', data.toAccountId);
-                const destSnap = await txn.get(destAccRef);
-                if (destSnap.exists()) {
-                    destAccountType = destSnap.data().type as Account['type'];
+            const accountSnaps = new Map<string, DocumentSnapshot>();
+            if (!preparedSettlementReversal) {
+                for (const accId of accountIds) {
+                    const accRef = doc(db, 'users', userId, 'accounts', accId);
+                    accountSnaps.set(accId, await txn.get(accRef));
                 }
             }
 
@@ -675,7 +980,7 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                 }
             }
 
-            // Linked split receivables
+            // Linked split receivables / payables
             const linkedDebtItems: Array<{
                 debtRef: DocumentReference;
                 debtData: DebtRecord;
@@ -697,6 +1002,18 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                 }
             }
 
+            // Guard before writes
+            if (!preparedSettlementReversal && debtRef && debtData && !isRepayment) {
+                if ((debtData.amountSettled || 0) > 0.001) {
+                    throw new Error('Cannot delete a debt transaction that has existing settlement payments. Please delete or revert the settlement payments first.');
+                }
+            }
+            for (const item of linkedDebtItems) {
+                if ((item.debtData.amountSettled || 0) > 0.001) {
+                    throw new Error(`Cannot delete split transaction: linked debt for ${item.debtData.contactName || 'contact'} has existing settlement payments. Please delete the settlements first.`);
+                }
+            }
+
             // Linked subscription escrow reversal
             const escrowReversal = await prepareEscrowReversalInTx(txn, userId, data);
 
@@ -711,62 +1028,48 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                     txn.delete(paymentRef);
                 }
 
-                if (sourceAccRef && typeof data.amount === 'number') {
-                    const reverseDelta = -calculateAccountBalanceDelta(sourceAccountType, data.type, data.amount, false);
-                    txn.update(sourceAccRef, { balance: increment(reverseDelta) });
+                const reverseDeltas = getTransactionAccountDeltas(
+                    data,
+                    (accId) => accountSnaps.get(accId)?.data()?.type as Account['type'] | undefined,
+                    true
+                );
+                for (const [accId, reverseDelta] of reverseDeltas.entries()) {
+                    if (reverseDelta !== 0 && accountSnaps.get(accId)?.exists()) {
+                        const accRef = doc(db, 'users', userId, 'accounts', accId);
+                        txn.update(accRef, { balance: increment(reverseDelta) });
+                    }
                 }
 
-                if (destAccRef && typeof data.amount === 'number') {
-                    const reverseDestDelta = -calculateAccountBalanceDelta(destAccountType, data.type, data.amount, true);
-                    txn.update(destAccRef, { balance: increment(reverseDestDelta) });
-                }
-
-                if (debtRef && debtData) {
-                    if (data.category === 'Debt Repayment') {
-                        // Revert settlement
-                        const newSettled = Math.max(0, (debtData.amountSettled || 0) - data.amount);
-                        const newRemaining = Math.min(debtData.amount, (debtData.remainingAmount ?? 0) + data.amount);
-                        const newStatus = newSettled <= 0.001 ? 'pending' : 'partial';
-                        txn.update(debtRef, {
-                            amountSettled: newSettled,
-                            remainingAmount: newRemaining,
-                            status: newStatus,
-                            settledAt: null,
+                if (debtRef && debtData && !isRepayment) {
+                    txn.delete(debtRef);
+                    if (debtContactRef) {
+                        const revDelta = debtData.type === 'receivable' ? -debtData.amount : debtData.amount;
+                        txn.update(debtContactRef, {
+                            currentBalance: increment(revDelta),
                             updatedAt: Timestamp.now()
                         });
-                        if (debtContactRef) {
-                            const revDelta = debtData.type === 'receivable' ? data.amount : -data.amount;
-                            txn.update(debtContactRef, {
-                                currentBalance: increment(revDelta),
-                                updatedAt: Timestamp.now()
-                            });
-                        }
-                    } else if (!isRepayment) {
-                        // Whole transaction debt creation (category === 'Debt / Receivable')
-                        if ((debtData.amountSettled || 0) > 0.001) {
-                            throw new Error('Cannot delete a debt transaction that has existing settlement payments. Please delete or revert the settlement payments first.');
-                        }
-                        txn.delete(debtRef);
-                        if (debtContactRef) {
-                            const revDelta = debtData.type === 'receivable' ? -debtData.amount : debtData.amount;
-                            txn.update(debtContactRef, {
-                                currentBalance: increment(revDelta),
-                                updatedAt: Timestamp.now()
-                            });
-                        }
                     }
                 }
             }
 
+            const splitContactDeltas = new Map<string, { ref: DocumentReference; delta: number }>();
             for (const item of linkedDebtItems) {
-                if ((item.debtData.amountSettled || 0) > 0.001) {
-                    throw new Error(`Cannot delete split transaction: linked debt for ${item.debtData.contactName || 'contact'} has existing settlement payments. Please delete the settlements first.`);
-                }
                 txn.delete(item.debtRef);
-                if (item.contactRef) {
+                if (item.contactRef && item.debtData.contactId) {
                     const revDelta = item.debtData.type === 'receivable' ? -item.debtData.amount : item.debtData.amount;
-                    txn.update(item.contactRef, {
-                        currentBalance: increment(revDelta),
+                    const existing = splitContactDeltas.get(item.debtData.contactId);
+                    if (existing) {
+                        existing.delta += revDelta;
+                    } else {
+                        splitContactDeltas.set(item.debtData.contactId, { ref: item.contactRef, delta: revDelta });
+                    }
+                }
+            }
+            for (const { ref, delta } of splitContactDeltas.values()) {
+                const roundedDelta = Math.round(delta * 100) / 100;
+                if (roundedDelta !== 0) {
+                    txn.update(ref, {
+                        currentBalance: increment(roundedDelta),
                         updatedAt: Timestamp.now()
                     });
                 }
@@ -779,7 +1082,8 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
 };
 
 /**
- * @purpose Subscribes to real-time changes in user transactions collection ordered by date descending.
+ * @purpose Subscribes to real-time changes in user transactions collection ordered by date descending,
+ *          hydrating both `date` and `createdAt` fields identically to getUserTransactions.
  *
  * @primitive Transaction (Domain: EXP)
  *
@@ -805,12 +1109,7 @@ export const subscribeToTransactions = (
         (snapshot) => {
             const txs: Transaction[] = [];
             snapshot.forEach((docSnapshot) => {
-                const data = docSnapshot.data();
-                txs.push({
-                    id: docSnapshot.id,
-                    ...data,
-                    date: data.date.toDate(),
-                } as Transaction);
+                txs.push(hydrateTransactionData(docSnapshot.id, docSnapshot.data()) as Transaction);
             });
             callback(txs);
         },
@@ -822,7 +1121,8 @@ export const subscribeToTransactions = (
 };
 
 /**
- * @purpose Retrieves historical transaction records for a user ordered by date descending.
+ * @purpose Retrieves historical transaction records for a user ordered by date descending,
+ *          hydrating both `date` and `createdAt` fields via hydrateTransactionData.
  *
  * @primitive Transaction (Domain: EXP)
  *
@@ -839,15 +1139,9 @@ export const getUserTransactions = async (userId: string) => {
         );
 
         const querySnapshot = await getDocs(q);
-        return querySnapshot.docs.map(docSnapshot => {
-            const data = docSnapshot.data();
-            return {
-                id: docSnapshot.id,
-                ...data,
-                date: data.date.toDate(),
-                createdAt: data.createdAt?.toDate()
-            } as Transaction;
-        });
+        return querySnapshot.docs.map(docSnapshot =>
+            hydrateTransactionData(docSnapshot.id, docSnapshot.data()) as Transaction
+        );
     } catch (error) {
         console.error("Error getting transactions: ", error);
         throw error;

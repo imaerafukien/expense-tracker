@@ -313,6 +313,8 @@ The copilot agent must enforce these rules at all times:
 - [x] Bidirectional Atomic Reversal: Deleting a transaction or debt record atomically rolls back account balances, contact balances, and linked opposite documents in `transactions` or `debt_records` with zero orphan records
 - [x] GAAP Financial Statements: Both whole-transaction debts and itemized receivable split amounts are strictly excluded from Operating Expenses on `/insights` (P&L and 12-Month Annual Overview), routing into Non-Operating Financing cash flows
 - [x] Bounded Settlement Editing & Safe Deletion (AGE-30 / #30): Existing `Debt Repayment` transactions edited from `SheetLedger` lock transaction type and contact while allowing edits to date, notes, merchant, leaf account, and amount within parent debt headroom; deleting or reverting settlements atomically synchronizes `debt_records`, `debt_payments`, contact balances, and accounts with recovery for pre-corrupted rows.
+- [x] Inline Debt Settlement (`#29` / `AGE-23`): Users can select **Settle Debt** (`type: 'settlement'`) inside `AddTransactionModal` from the Home page, choose an active unsettled debt obligation from the shared `FinancialDataContext` debt cache (`debtRecords`), and record partial or full repayments atomically inside `addTransactionsBatch` via the unified `prepareDebtPaymentRecordInTx` / `applyDebtPaymentRecordInTx` engine.
+- [x] Multi-Contact Split Debt (`#28` / `AGE-23`): **Debt / Receivable** entries can split 1 leaf account advancement or borrowing across `N` contacts (`Receivable` or `Payable`), creating linked `debt_records` atomically and rejecting edits to split allocations once any linked debt record has `amountSettled > 0.001`.
 
 ---
 
@@ -329,6 +331,25 @@ The copilot agent must enforce these rules at all times:
 - [x] Master Bill Drawdowns & Shortfall A/R: When paying the pool's monthly master bill from a leaf account, active member shares draw down held escrow first. Any uncovered member share automatically creates a linked Accounts Receivable `DebtRecord` (`isSplitItem: true`), keeping the host's net operating expense strictly equal to their personal share.
 - [x] Bidirectional Atomic Reversal: Reverting an escrow entry or deleting a linked transaction atomically rolls back leaf account balance, member escrow balances, auto-created shortfall receivables, and contact balances with zero orphan records.
 - [x] Contact Deletion Guard: Contacts holding non-zero pool escrow cannot be deleted until their escrow credit is refunded or drawn down.
+
+---
+
+### F17: Statement of Accounts (SOA) Ledger & Multi-Type Splits
+
+**Status**: ✅ Completed
+
+**Description**: Aligns the Home spreadsheet ledger with the operator's original 9-column Statement of Accounts layout (`#15`), adds 1-click safe transaction duplication and deterministic `Transaction Date` vs `Created Date` sorting (`#15`), and generalizes split transactions across all 4 core entry types (`#28`: Expense, Income, 1-to-N Transfer, and 1-to-N Debt/Receivable) backed by a consolidated GAAP cash-flow classifier and deep atomic Firestore mutations. Related to GitHub Issues [#15](https://github.com/imaerafukien/expense-tracker/issues/15), [#28](https://github.com/imaerafukien/expense-tracker/issues/28), and [#29](https://github.com/imaerafukien/expense-tracker/issues/29) / Linear `AGE-23`.
+
+**Acceptance Criteria**:
+- [x] **9-Column Statement of Accounts Grid (`#15`)**: `SheetLedger` renders `No. | Date | Name | Transaction Details | Analysis | Accounts | Debit | Credit | Notes` via pure `projectSoaLedgerRow()`, populating `Debit` for inflows and transfer destinations and `Credit` for outflows and transfer sources.
+- [x] **Transaction Date vs Created Date Sort Toggle (`#15`)**: `hydrateTransactionData()` preserves `createdAt` across real-time and one-shot Firestore queries, enabling `SheetLedger` to switch between **Transaction Date** and **Created Date** using deterministic tie-breakers (`sortLedgerTransactions()`).
+- [x] **1-Click Safe Row Duplication (`#15`)**: Every ledger row provides a 1-click `Duplicate` button (and `Duplicate Row` menu item) that sanitizes foreign debt, settlement, escrow, and receipt storage pointers via `sanitizeDuplicateTransactionDraft()` and launches `AddTransactionModal` in Create Mode (`initialDraft`).
+- [x] **Multi-Type Split Transactions (`#28`)**: `AddTransactionModal` supports expanding `.split-panel` across:
+  - **Expense**: Split across multiple expense categories and/or friend Accounts Receivable shares.
+  - **Income**: Split a single deposit across multiple revenue categories, accurately aggregated across P&L and the 12-Month Annual Overview Matrix.
+  - **Transfer (1-to-N)**: Distribute 1 source leaf account across `N` destination leaf accounts (banks, wallets, or credit card payoffs) with atomic multi-leg double-entry deltas (`getTransactionAccountDeltas()`).
+  - **Debt / Receivable (1-to-N)**: Allocate 1 leaf account advancement or borrowing across `N` contacts with linked `debt_records` creation and settlement-lock edit protection.
+- [x] **Consolidated GAAP Cash-Flow Seam**: `Dashboard`, `SheetLedger`, and `InsightsPage` (Income Statement & 12-Month Matrix) share `summarizeOperatingCashFlow()` and `classifyTransactionCashFlow()` with zero inline exclusion loop duplication.
 
 
 ---

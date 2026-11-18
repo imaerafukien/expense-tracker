@@ -1,60 +1,74 @@
 /**
- * @purpose Tabular financial spreadsheet ledger component rendering transaction rows, status bars, and inline actions.
+ * @purpose Statement of Accounts (SOA) tabular spreadsheet ledger component rendering the 9-column
+ *          financial grid (No. | Date | Name | Transaction Details | Analysis | Accounts | Debit | Credit | Notes),
+ *          Transaction Date vs Created Date sorting (#15), 1-click row duplication, and GAAP operating status bar.
+ *
+ * @primitive SheetLedger (Domain: EXP)
+ * @sideEffects Manages local menu/sort UI state; delegates row edits, duplication, and atomic deletions to parent callbacks.
  */
 
-import React, { useState, useRef, useEffect } from 'react';
-import { format } from 'date-fns';
+import React, { useState, useRef, useEffect, useMemo, useId } from 'react';
 import {
     MoreHorizontal,
     Edit2,
+    Copy,
     Trash2,
     Receipt as ReceiptIcon,
     ArrowDownRight,
     ArrowUpRight,
     ArrowLeftRight,
+    ArrowUpDown,
     AlertCircle,
     X
 } from 'lucide-react';
 import type { Transaction } from '../firebase/db';
+import type { LedgerSortBy } from '../types/accounting';
 import { formatCurrency } from '../utils/formatters';
-import { getReceivableSplitAmount } from '../utils/categoryAggregation';
-import { isEscrowFinancingTransaction, getEscrowBillOffsetAmount } from '../utils/escrowAccounting';
+import { summarizeOperatingCashFlow } from '../utils/categoryAggregation';
+import { sortLedgerTransactions, projectSoaLedgerRow } from '../utils/ledgerProjection';
 import { useFinancialData } from '../context/FinancialDataContext';
 import './SheetLedger.css';
 
-interface SheetLedgerProps {
+/**
+ * @purpose Props contract for the 9-column Statement of Accounts SheetLedger component.
+ */
+export interface SheetLedgerProps {
     transactions: Transaction[];
     onEditTransaction?: (tx: Transaction) => void;
+    onDuplicateTransaction?: (tx: Transaction) => void;
     onDeleteTransaction?: (txId: string) => Promise<void>;
     periodLabel?: string;
     filterQuery?: string;
     onClearFilter?: () => void;
+    sortBy?: LedgerSortBy;
+    onSortByChange?: (sortBy: LedgerSortBy) => void;
 }
 
 /**
- * @purpose Render high-density spreadsheet grid with frozen headers, category Primer dots, and tabular monetary alignment.
- * 
- * Replaces disconnected floating transaction cards with a professional, high-density
- * spreadsheet data grid. Features:
- * - 36px compact rows with frozen column headers
- * - Monospace tabular alignment for row index (#), date, and financial figures
- * - 3px solid status indicator with subtle 90° horizontal linear gradient wash on hover
- * - Category badge with calibrated Primer swatch indicator dot
- * - Excel-style bottom workbook status bar
+ * @purpose Render high-density 9-column Statement of Accounts spreadsheet grid with sort mode toggle,
+ *          1-click duplication, category Primer dots, Debit/Credit alignment, and GAAP status bar.
  */
 export const SheetLedger: React.FC<SheetLedgerProps> = ({
     transactions,
     onEditTransaction,
+    onDuplicateTransaction,
     onDeleteTransaction,
     periodLabel,
     filterQuery,
-    onClearFilter
+    onClearFilter,
+    sortBy,
+    onSortByChange
 }) => {
     const { categories } = useFinancialData();
     const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const [deleteError, setDeleteError] = useState<string | null>(null);
+    const [internalSortBy, setInternalSortBy] = useState<LedgerSortBy>('date');
+    const [sortAnnouncement, setSortAnnouncement] = useState('');
     const menuRef = useRef<HTMLDivElement | null>(null);
+    const tableCaptionId = useId();
+
+    const activeSortBy: LedgerSortBy = sortBy ?? internalSortBy;
 
     // Close action dropdown when clicking outside
     useEffect(() => {
@@ -67,6 +81,15 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
+
+    const handleSortModeChange = (nextSortBy: LedgerSortBy) => {
+        if (sortBy === undefined) {
+            setInternalSortBy(nextSortBy);
+        }
+        onSortByChange?.(nextSortBy);
+        const label = nextSortBy === 'createdAt' ? 'Created Date' : 'Transaction Date';
+        setSortAnnouncement(`Sorted by ${label}, descending, ${transactions.length} rows`);
+    };
 
     const handleDelete = async (txId: string) => {
         setDeleteError(null);
@@ -86,32 +109,60 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
         }
     };
 
-    // Category color lookup
-    const getCatColor = (tx: Transaction): string | undefined => {
-        const catObj = tx.categoryId
-            ? categories.find(c => c.id === tx.categoryId)
-            : categories.find(c => c.name.toLowerCase() === tx.category?.toLowerCase());
-        return catObj?.color;
-    };
+    // Deterministic sorting and 9-column SOA projection
+    const projectedRows = useMemo(() => {
+        const sorted = sortLedgerTransactions(transactions, activeSortBy, 'desc');
+        return sorted.map((tx, idx) => ({
+            tx,
+            row: projectSoaLedgerRow(tx, idx, categories)
+        }));
+    }, [transactions, activeSortBy, categories]);
 
-    // Status type mapping
-    const getStatusClass = (tx: Transaction): string => {
-        if (tx.type === 'income') return 'status-income';
-        if (tx.type === 'transfer') return 'status-transfer';
-        return 'status-expense';
-    };
-
-    // Summary calculations for the bottom status bar (GAAP operating cash flows)
-    const totalOutflow = transactions
-        .filter(t => t.type === 'expense' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments' && !isEscrowFinancingTransaction(t))
-        .reduce((sum, t) => sum + Math.max(0, t.amount - getReceivableSplitAmount(t) - getEscrowBillOffsetAmount(t)), 0);
-
-    const totalInflow = transactions
-        .filter(t => t.type === 'income' && t.category !== 'Debt Repayment' && t.category !== 'Debt / Receivable' && !t.debtType && t.category !== 'Investments' && !isEscrowFinancingTransaction(t))
-        .reduce((sum, t) => sum + t.amount, 0);
+    // Summary calculations for the bottom status bar (consolidated GAAP operating cash flows)
+    const {
+        operatingIncome: totalInflow,
+        operatingExpense: totalOutflow,
+        netSavings
+    } = useMemo(() => summarizeOperatingCashFlow(transactions), [transactions]);
 
     return (
         <div className="sheet-ledger-container" role="region" aria-label="Sheet Ledger Grid">
+            {/* SOA Header Toolbar with Sort Mode Toggle (#15) */}
+            <div className="sheet-ledger-toolbar">
+                <div className="sheet-ledger-title-group">
+                    <span className="sheet-ledger-kicker">Statement of Accounts</span>
+                    {periodLabel && <span className="sheet-ledger-period">{periodLabel}</span>}
+                </div>
+                <div className="sheet-sort-control" role="group" aria-label="Sort ledger rows by">
+                    <span className="sheet-sort-label">
+                        <ArrowUpDown size={12} aria-hidden="true" />
+                        <span>Sort</span>
+                    </span>
+                    <div className="sheet-sort-pill">
+                        <button
+                            type="button"
+                            className={`sheet-sort-btn ${activeSortBy === 'date' ? 'active' : ''}`}
+                            aria-pressed={activeSortBy === 'date'}
+                            onClick={() => handleSortModeChange('date')}
+                        >
+                            Transaction Date
+                        </button>
+                        <button
+                            type="button"
+                            className={`sheet-sort-btn ${activeSortBy === 'createdAt' ? 'active' : ''}`}
+                            aria-pressed={activeSortBy === 'createdAt'}
+                            onClick={() => handleSortModeChange('createdAt')}
+                        >
+                            Created Date
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div className="sheet-sr-only" role="status" aria-live="polite">
+                {sortAnnouncement}
+            </div>
+
             {deleteError && (
                 <div className="sheet-ledger-error-banner error-banner" role="alert">
                     <div className="sheet-ledger-error-content">
@@ -124,30 +175,35 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                         onClick={() => setDeleteError(null)}
                         aria-label="Dismiss error"
                     >
-                        <X size={14} />
+                        <X size={14} aria-hidden="true" />
                     </button>
                 </div>
             )}
 
-            {/* Sheet Ledger Table */}
-            <div className="sheet-grid-wrapper">
-                <table className="sheet-table" role="table">
+            {/* 9-Column Statement of Accounts Ledger Table */}
+            <div className="sheet-grid-wrapper" tabIndex={0} role="region" aria-labelledby={tableCaptionId}>
+                <table className="sheet-table">
+                    <caption id={tableCaptionId} className="sheet-sr-only">
+                        Statement of Accounts transaction ledger sorted by {activeSortBy === 'createdAt' ? 'Created Date' : 'Transaction Date'}
+                    </caption>
                     <thead>
                         <tr className="sheet-header-row">
-                            <th className="col-index">#</th>
-                            <th className="col-status" title="Transaction Type / Status">ST</th>
-                            <th className="col-date">DATE</th>
-                            <th className="col-desc">DESCRIPTION & NOTES</th>
-                            <th className="col-account">ACCOUNT</th>
-                            <th className="col-category">CATEGORY</th>
-                            <th className="col-amount">AMOUNT</th>
-                            <th className="col-actions"></th>
+                            <th scope="col" className="col-index">No.</th>
+                            <th scope="col" className="col-date" aria-sort="descending">Date</th>
+                            <th scope="col" className="col-name">Name</th>
+                            <th scope="col" className="col-desc">Transaction Details</th>
+                            <th scope="col" className="col-category">Analysis</th>
+                            <th scope="col" className="col-account">Accounts</th>
+                            <th scope="col" className="col-debit">Debit</th>
+                            <th scope="col" className="col-credit">Credit</th>
+                            <th scope="col" className="col-notes">Notes</th>
+                            <th scope="col" className="col-actions"><span className="sheet-sr-only">Actions</span></th>
                         </tr>
                     </thead>
                     <tbody>
-                        {transactions.length === 0 ? (
+                        {projectedRows.length === 0 ? (
                             <tr className="sheet-empty-row">
-                                <td colSpan={8} className="sheet-empty-cell">
+                                <td colSpan={10} className="sheet-empty-cell">
                                     <div className="empty-message">
                                         <span>No transactions found in this sheet view.</span>
                                         {filterQuery && (
@@ -163,149 +219,212 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                 </td>
                             </tr>
                         ) : (
-                            transactions.map((tx, idx) => {
-                                const rowNumber = String(idx + 1).padStart(2, '0');
-                                const catColor = getCatColor(tx);
-                                const statusClass = getStatusClass(tx);
+                            projectedRows.map(({ tx, row }, idx) => {
                                 const isIncome = tx.type === 'income';
                                 const isTransfer = tx.type === 'transfer';
                                 const isMenuOpen = activeMenuId === tx.id;
 
                                 return (
                                     <tr
-                                        key={tx.id || idx}
-                                        className={`sheet-row ${statusClass} ${deletingId === tx.id ? 'row-deleting' : ''}`}
+                                        key={tx.id || `${row.id}-${idx}`}
+                                        className={`sheet-row ${row.statusClass} ${deletingId === tx.id ? 'row-deleting' : ''}`}
                                     >
-                                        {/* Row Index */}
+                                        {/* 1. No. */}
                                         <td className="col-index tabular-nums">
-                                            {rowNumber}
+                                            {row.rowNumber}
                                         </td>
 
-                                        {/* 3px Solid Status Bar & Type Pip */}
-                                        <td className="col-status">
-                                            <div className="status-indicator-bar" />
-                                            {isIncome ? (
-                                                <ArrowUpRight size={13} className="type-icon type-income" />
-                                            ) : isTransfer ? (
-                                                <ArrowLeftRight size={13} className="type-icon type-transfer" />
-                                            ) : (
-                                                <ArrowDownRight size={13} className="type-icon type-expense" />
-                                            )}
+                                        {/* 2. Date */}
+                                        <td
+                                            className="col-date tabular-nums"
+                                            title={row.createdAtFormatted ? `Created: ${row.createdAtFormatted}` : undefined}
+                                        >
+                                            <div className="date-cell-stack">
+                                                <span>{row.dateFormatted}</span>
+                                                {activeSortBy === 'createdAt' && row.createdAtFormatted && (
+                                                    <span className="created-at-sub">{row.createdAtFormatted}</span>
+                                                )}
+                                            </div>
                                         </td>
 
-                                        {/* Date */}
-                                        <td className="col-date tabular-nums">
-                                            {format(tx.date, 'MMM dd, yyyy')}
+                                        {/* 3. Name */}
+                                        <td className="col-name">
+                                            <div className="name-cell-content">
+                                                {isIncome ? (
+                                                    <ArrowUpRight size={13} className="type-icon type-income" aria-hidden="true" />
+                                                ) : isTransfer ? (
+                                                    <ArrowLeftRight size={13} className="type-icon type-transfer" aria-hidden="true" />
+                                                ) : (
+                                                    <ArrowDownRight size={13} className="type-icon type-expense" aria-hidden="true" />
+                                                )}
+                                                <span className="merchant-name" title={row.name}>{row.name}</span>
+                                            </div>
                                         </td>
 
-                                        {/* Description + Notes */}
+                                        {/* 4. Transaction Details */}
                                         <td className="col-desc">
                                             <div className="desc-content">
-                                                <span className="merchant-name">{tx.merchant || tx.category || 'Transaction'}</span>
-                                                {tx.note && (
-                                                    <span className="note-snippet" title={tx.note}>
-                                                        "{tx.note}"
-                                                    </span>
-                                                )}
-                                                {Boolean(tx.receiptUrl || tx.storagePath) && (
+                                                <span className="details-text" title={row.transactionDetails}>
+                                                    {row.transactionDetails}
+                                                </span>
+                                                {row.badges.hasReceipt && (
                                                     <span className="receipt-chip" title="Receipt image attached">
-                                                        <ReceiptIcon size={11} />
+                                                        <ReceiptIcon size={11} aria-hidden="true" />
                                                         <span>Receipt</span>
                                                     </span>
                                                 )}
-                                                {Boolean(tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) && (
-                                                    <span className="itemized-chip" title={`${tx.itemizedBreakdown!.length} itemized items`}>
-                                                        {tx.itemizedBreakdown!.length} items
+                                                {row.badges.itemizedCount > 0 && (
+                                                    <span className="itemized-chip" title={`${row.badges.itemizedCount} itemized items`}>
+                                                        {row.badges.itemizedCount} items
                                                     </span>
                                                 )}
-                                                {Boolean(tx.debtType || tx.category === 'Debt / Receivable') && (
-                                                    <span className="itemized-chip" title={tx.contactName ? `Linked to ${tx.contactName}` : 'Linked Debt'} style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#a5b4fc', border: '1px solid rgba(99, 102, 241, 0.3)' }}>
-                                                        {tx.debtType === 'receivable' ? 'Receivable' : 'Debt'}
+                                                {row.badges.debtBadgeLabel && (
+                                                    <span
+                                                        className="itemized-chip debt-chip"
+                                                        title={tx.contactName ? `Linked to ${tx.contactName}` : 'Linked Debt'}
+                                                    >
+                                                        {row.badges.debtBadgeLabel}
                                                     </span>
                                                 )}
-                                                {Boolean(tx.linkedDebtRecordIds && tx.linkedDebtRecordIds.length > 0) && (
-                                                    <span className="itemized-chip" title={`${tx.linkedDebtRecordIds?.length || 0} receivable split(s)`} style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#a5b4fc', border: '1px solid rgba(99, 102, 241, 0.3)' }}>
-                                                        {tx.linkedDebtRecordIds?.length || 0} Split A/R
+                                                {row.badges.splitReceivableCount > 0 && (
+                                                    <span
+                                                        className="itemized-chip debt-chip"
+                                                        title={`${row.badges.splitReceivableCount} receivable split(s)`}
+                                                    >
+                                                        {row.badges.splitReceivableCount} Split A/R
                                                     </span>
                                                 )}
-                                                {Boolean(tx.escrowEntryType) && (
-                                                    <span className="itemized-chip" title={tx.escrowPoolName ? `Pool: ${tx.escrowPoolName}` : 'Subscription Escrow'} style={{ background: 'rgba(56, 189, 248, 0.15)', color: '#7dd3fc', border: '1px solid rgba(56, 189, 248, 0.3)' }}>
-                                                        {tx.escrowEntryType === 'deposit' ? 'Escrow Deposit' : tx.escrowEntryType === 'bill_drawdown' ? 'Pool Bill' : 'Escrow Refund'}
+                                                {row.badges.escrowBadgeLabel && (
+                                                    <span
+                                                        className="itemized-chip escrow-chip"
+                                                        title={tx.escrowPoolName ? `Pool: ${tx.escrowPoolName}` : 'Subscription Escrow'}
+                                                    >
+                                                        {row.badges.escrowBadgeLabel}
                                                     </span>
                                                 )}
                                             </div>
                                         </td>
 
-                                        {/* Account Badge */}
-                                        <td className="col-account">
-                                            <span className="account-badge">
-                                                {isTransfer && tx.toAccount
-                                                    ? `${tx.account} → ${tx.toAccount}`
-                                                    : tx.account}
-                                            </span>
-                                        </td>
-
-                                        {/* Category Badge with Color Dot */}
+                                        {/* 5. Analysis */}
                                         <td className="col-category">
-                                            <span className="category-badge">
-                                                {catColor && (
+                                            <span className="category-badge" title={row.analysis}>
+                                                {row.categoryColor && (
                                                     <span
                                                         className="category-swatch-dot"
-                                                        style={{ backgroundColor: catColor }}
+                                                        style={{ backgroundColor: row.categoryColor }}
+                                                        aria-hidden="true"
                                                     />
                                                 )}
-                                                <span className="category-label">{tx.category}</span>
+                                                <span className="category-label">{row.analysis}</span>
                                             </span>
                                         </td>
 
-                                        {/* Amount */}
-                                        <td className="col-amount tabular-nums">
-                                            <span className={`amount-value ${isIncome ? 'amount-income' : isTransfer ? 'amount-transfer' : 'amount-expense'}`}>
-                                                {isIncome ? '+' : isTransfer ? '' : '-'}
-                                                {formatCurrency(tx.amount)}
+                                        {/* 6. Accounts */}
+                                        <td className="col-account">
+                                            <span className="account-badge" title={row.accountsLabel}>
+                                                {row.accountsLabel}
                                             </span>
                                         </td>
 
-                                        {/* Actions */}
+                                        {/* 7. Debit */}
+                                        <td className="col-debit tabular-nums">
+                                            {row.debitAmount !== null ? (
+                                                <span className={`amount-value ${isTransfer ? 'amount-transfer' : 'amount-income'}`}>
+                                                    {formatCurrency(row.debitAmount)}
+                                                </span>
+                                            ) : (
+                                                <span className="amount-empty">—</span>
+                                            )}
+                                        </td>
+
+                                        {/* 8. Credit */}
+                                        <td className="col-credit tabular-nums">
+                                            {row.creditAmount !== null ? (
+                                                <span className={`amount-value ${isTransfer ? 'amount-transfer' : 'amount-expense'}`}>
+                                                    {formatCurrency(row.creditAmount)}
+                                                </span>
+                                            ) : (
+                                                <span className="amount-empty">—</span>
+                                            )}
+                                        </td>
+
+                                        {/* 9. Notes */}
+                                        <td className="col-notes">
+                                            <span
+                                                className={`notes-cell-text ${row.notes === '—' ? 'notes-empty' : ''}`}
+                                                title={row.notes !== '—' ? row.notes : undefined}
+                                            >
+                                                {row.notes}
+                                            </span>
+                                        </td>
+
+                                        {/* 10. Actions */}
                                         <td className="col-actions">
-                                            <div className="action-wrapper" ref={isMenuOpen ? menuRef : null}>
-                                                <button
-                                                    type="button"
-                                                    className="sheet-action-trigger"
-                                                    onClick={() => setActiveMenuId(isMenuOpen ? null : (tx.id || null))}
-                                                    title="Row actions"
-                                                    aria-label="Row actions"
-                                                >
-                                                    <MoreHorizontal size={14} />
-                                                </button>
-
-                                                {isMenuOpen && (
-                                                    <div className="sheet-action-dropdown">
-                                                        {onEditTransaction && (
-                                                            <button
-                                                                type="button"
-                                                                className="dropdown-item"
-                                                                onClick={() => {
-                                                                    onEditTransaction(tx);
-                                                                    setActiveMenuId(null);
-                                                                }}
-                                                            >
-                                                                <Edit2 size={12} />
-                                                                <span>Edit Row</span>
-                                                            </button>
-                                                        )}
-                                                        {onDeleteTransaction && tx.id && (
-                                                            <button
-                                                                type="button"
-                                                                className="dropdown-item delete-item"
-                                                                onClick={() => handleDelete(tx.id!)}
-                                                            >
-                                                                <Trash2 size={12} />
-                                                                <span>Delete Row</span>
-                                                            </button>
-                                                        )}
-                                                    </div>
+                                            <div className="row-actions-group">
+                                                {onDuplicateTransaction && (
+                                                    <button
+                                                        type="button"
+                                                        className="sheet-duplicate-btn"
+                                                        onClick={() => onDuplicateTransaction(tx)}
+                                                        aria-label="Duplicate transaction"
+                                                        title="Duplicate transaction"
+                                                    >
+                                                        <Copy size={13} aria-hidden="true" />
+                                                    </button>
                                                 )}
+                                                <div className="action-wrapper" ref={isMenuOpen ? menuRef : null}>
+                                                    <button
+                                                        type="button"
+                                                        className="sheet-action-trigger"
+                                                        onClick={() => setActiveMenuId(isMenuOpen ? null : (tx.id || null))}
+                                                        title="Row actions"
+                                                        aria-label="Row actions"
+                                                        aria-expanded={isMenuOpen}
+                                                    >
+                                                        <MoreHorizontal size={14} aria-hidden="true" />
+                                                    </button>
+
+                                                    {isMenuOpen && (
+                                                        <div className="sheet-action-dropdown">
+                                                            {onDuplicateTransaction && (
+                                                                <button
+                                                                    type="button"
+                                                                    className="dropdown-item"
+                                                                    onClick={() => {
+                                                                        onDuplicateTransaction(tx);
+                                                                        setActiveMenuId(null);
+                                                                    }}
+                                                                >
+                                                                    <Copy size={12} aria-hidden="true" />
+                                                                    <span>Duplicate Row</span>
+                                                                </button>
+                                                            )}
+                                                            {onEditTransaction && (
+                                                                <button
+                                                                    type="button"
+                                                                    className="dropdown-item"
+                                                                    onClick={() => {
+                                                                        onEditTransaction(tx);
+                                                                        setActiveMenuId(null);
+                                                                    }}
+                                                                >
+                                                                    <Edit2 size={12} aria-hidden="true" />
+                                                                    <span>Edit Row</span>
+                                                                </button>
+                                                            )}
+                                                            {onDeleteTransaction && tx.id && (
+                                                                <button
+                                                                    type="button"
+                                                                    className="dropdown-item delete-item"
+                                                                    onClick={() => handleDelete(tx.id!)}
+                                                                >
+                                                                    <Trash2 size={12} aria-hidden="true" />
+                                                                    <span>Delete Row</span>
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
                                             </div>
                                         </td>
                                     </tr>
@@ -320,7 +439,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
             <div className="sheet-status-bar">
                 <div className="status-bar-left">
                     <span className="status-pill status-ready">READY</span>
-                    <span>{transactions.length} rows in workbook</span>
+                    <span>{projectedRows.length} rows in workbook</span>
                     {periodLabel && <span>· {periodLabel}</span>}
                 </div>
                 <div className="status-bar-right tabular-nums">
@@ -328,8 +447,8 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                     <span className="status-divider">|</span>
                     <span>Outflow: <strong>-{formatCurrency(totalOutflow)}</strong></span>
                     <span className="status-divider">|</span>
-                    <span>Net: <strong className={totalInflow >= totalOutflow ? 'net-pos' : 'net-neg'}>
-                        {totalInflow >= totalOutflow ? '+' : ''}{formatCurrency(totalInflow - totalOutflow)}
+                    <span>Net: <strong className={netSavings >= 0 ? 'net-pos' : 'net-neg'}>
+                        {netSavings >= 0 ? '+' : ''}{formatCurrency(netSavings)}
                     </strong></span>
                 </div>
             </div>

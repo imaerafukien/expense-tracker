@@ -17,9 +17,25 @@ import {
     resolveMergedCategories,
     isDebtRepaymentTransaction,
     calculateDebtSettlementEdit,
-    calculateContactBalanceAfterPaymentEdit
+    calculateContactBalanceAfterPaymentEdit,
+    hydrateTransactionData,
+    getTransactionAccountDeltas
 } from '../src/firebase/helpers.ts';
-import { getCategoryAmounts, getReceivableSplitAmount } from '../src/utils/categoryAggregation.ts';
+import {
+    getCategoryAmounts,
+    getReceivableSplitAmount,
+    isNonOperatingTransaction,
+    classifyTransactionCashFlow,
+    summarizeOperatingCashFlow
+} from '../src/utils/categoryAggregation.ts';
+import { sortLedgerTransactions, projectSoaLedgerRow } from '../src/utils/ledgerProjection.ts';
+import {
+    sanitizeDuplicateTransactionDraft,
+    validateDraftRow,
+    isTransactableLeafAccount,
+    hydrateTransactionDraftRows,
+    transitionDraftRowType
+} from '../src/utils/validators.ts';
 
 test('1. Balance Delta: Lending money (Receivable) decrements bank asset balance', () => {
     const delta = calculateDebtBalanceDelta('bank', 'receivable', 1000, false);
@@ -510,5 +526,523 @@ test('42. Pre-Corrupted Settlement Reversal: Reverses account using actual trans
     // When reversing corrupted row, we must invert the actual effect (-(-500) = +500)
     const reversalDelta = -calculateAccountBalanceDelta(accType, corruptedTx.type, corruptedTx.amount, false);
     assert.strictEqual(reversalDelta, 500); // Restores the erroneously deducted 500
+});
+
+// =============================================================================
+// AGE-23: DEEPENED TRANSACTION & DEBT HUB SEAMS + #15, #29, #28
+// =============================================================================
+
+test('43. hydrateTransactionData: Hydrates both date and createdAt Timestamps while preserving legacy undefined createdAt', () => {
+    const txDate = new Date('2026-11-10T12:00:00Z');
+    const createdDate = new Date('2026-11-18T08:30:00Z');
+
+    const withCreatedAt = hydrateTransactionData('tx_1', {
+        userId: 'u1',
+        type: 'expense',
+        amount: 250,
+        category: 'Food & Drinks',
+        account: 'GCash',
+        date: { toDate: () => txDate },
+        createdAt: { toDate: () => createdDate }
+    });
+
+    assert.strictEqual(withCreatedAt.id, 'tx_1');
+    assert.ok(withCreatedAt.date instanceof Date);
+    assert.strictEqual(withCreatedAt.date.getTime(), txDate.getTime());
+    assert.ok(withCreatedAt.createdAt instanceof Date);
+    assert.strictEqual(withCreatedAt.createdAt.getTime(), createdDate.getTime());
+
+    const legacyWithoutCreatedAt = hydrateTransactionData('tx_legacy', {
+        userId: 'u1',
+        type: 'income',
+        amount: 1000,
+        category: 'Salary / Income',
+        account: 'BPI',
+        date: '2026-11-01T12:00:00Z'
+    });
+
+    assert.strictEqual(legacyWithoutCreatedAt.id, 'tx_legacy');
+    assert.ok(legacyWithoutCreatedAt.date instanceof Date);
+    assert.strictEqual(legacyWithoutCreatedAt.createdAt, undefined);
+});
+
+test('44. sortLedgerTransactions: Deterministically orders by Transaction Date vs Created Date with tie-breakers', () => {
+    const txA = {
+        id: 'tx_a',
+        userId: 'u1',
+        type: 'expense',
+        amount: 100,
+        category: 'Food & Drinks',
+        account: 'GCash',
+        date: new Date('2026-01-10T12:00:00Z'),
+        createdAt: new Date('2026-01-10T09:00:00Z')
+    };
+    const txB = {
+        id: 'tx_b',
+        userId: 'u1',
+        type: 'expense',
+        amount: 200,
+        category: 'Transportation',
+        account: 'GCash',
+        date: new Date('2026-01-10T12:00:00Z'),
+        createdAt: new Date('2026-01-12T18:00:00Z')
+    };
+    const txC = {
+        id: 'tx_c',
+        userId: 'u1',
+        type: 'income',
+        amount: 500,
+        category: 'Salary / Income',
+        account: 'BPI',
+        date: new Date('2026-01-11T12:00:00Z'),
+        createdAt: new Date('2026-01-11T10:00:00Z')
+    };
+
+    const input = [txA, txB, txC];
+    const byDateDesc = sortLedgerTransactions(input, 'date', 'desc');
+    assert.deepStrictEqual(byDateDesc.map(t => t.id), ['tx_c', 'tx_b', 'tx_a']);
+
+    const byCreatedDesc = sortLedgerTransactions(input, 'createdAt', 'desc');
+    assert.deepStrictEqual(byCreatedDesc.map(t => t.id), ['tx_b', 'tx_c', 'tx_a']);
+
+    // Input array was not mutated
+    assert.deepStrictEqual(input.map(t => t.id), ['tx_a', 'tx_b', 'tx_c']);
+});
+
+test('45. projectSoaLedgerRow: Projects expense, income, and transfer rows into 9-column SOA Debit/Credit layout', () => {
+    const categories = [
+        { id: 'cat_trans', userId: 'u1', name: 'Transportation', type: 'expense', color: '#58a6ff' },
+        { id: 'cat_int', userId: 'u1', name: 'Interest Earned', type: 'income', color: '#3fb950' }
+    ];
+
+    const expenseRow = projectSoaLedgerRow({
+        id: 'e1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 1000,
+        category: 'Transportation',
+        categoryId: 'cat_trans',
+        account: 'GCash',
+        merchant: 'inDrive',
+        note: 'Airport ride',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 0, categories);
+
+    assert.strictEqual(expenseRow.rowNumber, '01');
+    assert.strictEqual(expenseRow.debitAmount, null);
+    assert.strictEqual(expenseRow.creditAmount, 1000);
+    assert.strictEqual(expenseRow.name, 'inDrive');
+    assert.strictEqual(expenseRow.analysis, 'Transportation');
+    assert.strictEqual(expenseRow.categoryColor, '#58a6ff');
+    assert.strictEqual(expenseRow.notes, 'Airport ride');
+
+    const incomeRow = projectSoaLedgerRow({
+        id: 'i1',
+        userId: 'u1',
+        type: 'income',
+        amount: 355.79,
+        category: 'Interest Earned',
+        categoryId: 'cat_int',
+        account: 'CIMB Bank',
+        merchant: 'CIMB Bank',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 1, categories);
+
+    assert.strictEqual(incomeRow.rowNumber, '02');
+    assert.strictEqual(incomeRow.debitAmount, 355.79);
+    assert.strictEqual(incomeRow.creditAmount, null);
+    assert.strictEqual(incomeRow.name, 'CIMB Bank');
+    assert.strictEqual(incomeRow.analysis, 'Interest Earned');
+
+    const transferRow = projectSoaLedgerRow({
+        id: 't1',
+        userId: 'u1',
+        type: 'transfer',
+        amount: 5000,
+        category: '',
+        account: 'BPI',
+        toAccount: 'GCash',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 2, categories);
+
+    assert.strictEqual(transferRow.rowNumber, '03');
+    assert.strictEqual(transferRow.debitAmount, 5000);
+    assert.strictEqual(transferRow.creditAmount, 5000);
+    assert.strictEqual(transferRow.accountsLabel, 'BPI → GCash');
+    assert.strictEqual(transferRow.analysis, 'Transfer');
+});
+
+test('46. sanitizeDuplicateTransactionDraft: Strips foreign debt, escrow, and storage IDs while keeping split allocations', () => {
+    const sourceTx = {
+        id: 'tx_orig',
+        userId: 'u1',
+        type: 'expense',
+        amount: 1500,
+        category: 'Food & Drinks',
+        categoryId: 'cat_food',
+        account: 'GCash',
+        accountId: 'acc_gcash',
+        merchant: 'Wildflour',
+        note: 'Brunch',
+        date: new Date('2026-10-01T12:00:00Z'),
+        createdAt: new Date('2026-10-01T12:05:00Z'),
+        debtRecordId: 'debt_main',
+        debtPaymentId: 'pay_main',
+        linkedDebtRecordIds: ['debt_99'],
+        escrowPoolId: 'pool_1',
+        escrowEntryId: 'esc_1',
+        escrowEntryType: 'bill_drawdown',
+        receiptUrl: 'https://example.com/r.jpg',
+        storagePath: 'users/u1/receipts/tx_orig.jpg',
+        categorySplits: [
+            { category: 'Food & Drinks', categoryId: 'cat_food', amount: 1000 },
+            { category: 'Account Receivable', amount: 500, isReceivable: true, contactId: 'c1', contactName: 'Alice', debtRecordId: 'debt_99' }
+        ]
+    };
+
+    const overrideDate = new Date('2026-11-18T12:00:00Z');
+    const draft = sanitizeDuplicateTransactionDraft(sourceTx, overrideDate);
+
+    assert.strictEqual(draft.id, undefined);
+    assert.strictEqual(draft.createdAt, undefined);
+    assert.strictEqual(draft.debtRecordId, undefined);
+    assert.strictEqual(draft.debtPaymentId, undefined);
+    assert.strictEqual(draft.linkedDebtRecordIds, undefined);
+    assert.strictEqual(draft.escrowPoolId, undefined);
+    assert.strictEqual(draft.escrowEntryId, undefined);
+    assert.strictEqual(draft.receiptUrl, undefined);
+    assert.strictEqual(draft.storagePath, undefined);
+    assert.strictEqual(draft.amount, 1500);
+    assert.strictEqual(draft.account, 'GCash');
+    assert.strictEqual(draft.merchant, 'Wildflour');
+    assert.strictEqual(draft.note, 'Brunch');
+    assert.strictEqual(draft.date.getTime(), overrideDate.getTime());
+    assert.strictEqual(draft.categorySplits.length, 2);
+    assert.strictEqual(draft.categorySplits[1].debtRecordId, undefined);
+    assert.strictEqual(draft.categorySplits[1].contactId, 'c1');
+    assert.strictEqual(draft.categorySplits[1].amount, 500);
+});
+
+test('47. 1-to-N Split Transfer Validation & Multi-Leg Balance Deltas (#28)', () => {
+    const accounts = [
+        { id: 'grp_bpi', userId: 'u1', name: 'BPI Group', type: 'bank', isGroupHeader: true },
+        { id: 'acc_bpi', userId: 'u1', name: 'BPI Personal', type: 'bank', parentAccountId: 'grp_bpi' },
+        { id: 'acc_gcash', userId: 'u1', name: 'GCash', type: 'wallet' },
+        { id: 'acc_bdo_cc', userId: 'u1', name: 'BDO Credit Card', type: 'credit' }
+    ];
+
+    assert.strictEqual(isTransactableLeafAccount(accounts[0], accounts), false);
+    assert.strictEqual(isTransactableLeafAccount(accounts[1], accounts), true);
+
+    const ctx = {
+        userId: 'u1',
+        accounts,
+        categories: [],
+        contacts: [],
+        debtRecords: []
+    };
+
+    const validRow = {
+        rowId: 'r1',
+        type: 'transfer',
+        amount: '8000',
+        category: '',
+        categoryId: '',
+        account: 'BPI Personal',
+        accountId: 'acc_bpi',
+        toAccount: '',
+        toAccountId: '',
+        merchant: '',
+        note: 'Payroll distribution',
+        date: '2026-11-18',
+        errors: {},
+        isSplitExpanded: true,
+        splits: [
+            { id: 's1', category: 'Transfer', amount: '5000', isReceivable: false, toAccountId: 'acc_gcash', toAccount: 'GCash' },
+            { id: 's2', category: 'Transfer', amount: '3000', isReceivable: false, toAccountId: 'acc_bdo_cc', toAccount: 'BDO Credit Card' }
+        ]
+    };
+
+    const validRes = validateDraftRow(validRow, ctx);
+    assert.strictEqual(validRes.isValid, true, JSON.stringify(validRes.errors));
+    assert.ok(validRes.sanitizedData);
+
+    const accountMap = new Map(accounts.map(a => [a.id, a.type]));
+    const deltas = getTransactionAccountDeltas(validRes.sanitizedData, id => accountMap.get(id), false);
+    assert.strictEqual(deltas.get('acc_bpi'), -8000);
+    assert.strictEqual(deltas.get('acc_gcash'), 5000);
+    assert.strictEqual(deltas.get('acc_bdo_cc'), -3000);
+
+    const inverted = getTransactionAccountDeltas(validRes.sanitizedData, id => accountMap.get(id), true);
+    assert.strictEqual(inverted.get('acc_bpi'), 8000);
+    assert.strictEqual(inverted.get('acc_gcash'), -5000);
+    assert.strictEqual(inverted.get('acc_bdo_cc'), 3000);
+
+    // Reject parent group header in split leg
+    const groupTargetRow = {
+        ...validRow,
+        splits: [
+            { id: 's1', category: 'Transfer', amount: '5000', isReceivable: false, toAccountId: 'grp_bpi', toAccount: 'BPI Group' },
+            { id: 's2', category: 'Transfer', amount: '3000', isReceivable: false, toAccountId: 'acc_bdo_cc', toAccount: 'BDO Credit Card' }
+        ]
+    };
+    const groupRes = validateDraftRow(groupTargetRow, ctx);
+    assert.strictEqual(groupRes.isValid, false);
+    assert.ok(groupRes.errors.splits);
+
+    // Reject source account in split leg
+    const selfTargetRow = {
+        ...validRow,
+        splits: [
+            { id: 's1', category: 'Transfer', amount: '5000', isReceivable: false, toAccountId: 'acc_bpi', toAccount: 'BPI Personal' },
+            { id: 's2', category: 'Transfer', amount: '3000', isReceivable: false, toAccountId: 'acc_bdo_cc', toAccount: 'BDO Credit Card' }
+        ]
+    };
+    const selfRes = validateDraftRow(selfTargetRow, ctx);
+    assert.strictEqual(selfRes.isValid, false);
+    assert.ok(selfRes.errors.splits);
+});
+
+test('49. 1-Account-to-N-Contacts Split Debt Validation (#28)', () => {
+    const accounts = [{ id: 'acc_gcash', userId: 'u1', name: 'GCash', type: 'wallet' }];
+    const contacts = [
+        { id: 'c_a', userId: 'u1', name: 'Contact A', currentBalance: 0 },
+        { id: 'c_b', userId: 'u1', name: 'Contact B', currentBalance: 0 }
+    ];
+    const ctx = {
+        userId: 'u1',
+        accounts,
+        categories: [],
+        contacts,
+        debtRecords: []
+    };
+
+    const splitDebtRow = {
+        rowId: 'r_debt_split',
+        type: 'debt',
+        debtType: 'receivable',
+        amount: '3000',
+        category: 'Debt / Receivable',
+        categoryId: '',
+        account: 'GCash',
+        accountId: 'acc_gcash',
+        toAccount: '',
+        toAccountId: '',
+        merchant: '',
+        note: 'Group ticket advance',
+        date: '2026-11-18',
+        errors: {},
+        isSplitExpanded: true,
+        splits: [
+            { id: 'd1', category: 'Account Receivable', amount: '1800', isReceivable: true, contactId: 'c_a', contactName: 'Contact A' },
+            { id: 'd2', category: 'Account Receivable', amount: '1200', isReceivable: true, contactId: 'c_b', contactName: 'Contact B' }
+        ]
+    };
+
+    const res = validateDraftRow(splitDebtRow, ctx);
+    assert.strictEqual(res.isValid, true, JSON.stringify(res.errors));
+    assert.strictEqual(res.sanitizedData.category, 'Debt / Receivable');
+    assert.strictEqual(res.sanitizedData.type, 'expense');
+    assert.strictEqual(res.sanitizedData.categorySplits.length, 2);
+    assert.strictEqual(res.sanitizedData.categorySplits[0].contactId, 'c_a');
+    assert.strictEqual(res.sanitizedData.categorySplits[0].debtType, 'receivable');
+    assert.strictEqual(res.sanitizedData.categorySplits[1].contactId, 'c_b');
+    assert.strictEqual(res.sanitizedData.categorySplits[1].debtType, 'receivable');
+});
+
+test('50. Inline Settlement Validation & Headroom Guard + Draft Hydration/Transition (#29)', () => {
+    const accounts = [{ id: 'acc_bpi', userId: 'u1', name: 'BPI', type: 'bank', isDefault: true }];
+    const debtRecords = [{
+        id: 'debt_1',
+        userId: 'u1',
+        contactId: 'c1',
+        contactName: 'Alice',
+        type: 'receivable',
+        amount: 1000,
+        amountSettled: 400,
+        remainingAmount: 600,
+        status: 'partial',
+        createdAt: new Date('2026-11-01T00:00:00Z')
+    }];
+    const ctx = {
+        userId: 'u1',
+        accounts,
+        categories: [],
+        contacts: [{ id: 'c1', userId: 'u1', name: 'Alice', currentBalance: 600 }],
+        debtRecords
+    };
+
+    const hydrated = hydrateTransactionDraftRows({
+        accounts,
+        categories: [],
+        defaultLeaf: accounts[0],
+        defaultDate: '2026-11-18'
+    });
+    assert.strictEqual(hydrated.length, 2);
+    const transitioned = transitionDraftRowType(hydrated[0], 'settlement', { accounts, categories: [], defaultLeaf: accounts[0] });
+    assert.strictEqual(transitioned.type, 'settlement');
+    assert.strictEqual(transitioned.category, 'Debt Repayment');
+
+    const validSettlement = validateDraftRow({
+        ...transitioned,
+        debtRecordId: 'debt_1',
+        contactId: 'c1',
+        contactName: 'Alice',
+        amount: '600',
+        account: 'BPI',
+        accountId: 'acc_bpi',
+        date: '2026-11-18'
+    }, ctx);
+    assert.strictEqual(validSettlement.isValid, true, JSON.stringify(validSettlement.errors));
+    assert.strictEqual(validSettlement.sanitizedData.category, 'Debt Repayment');
+    assert.strictEqual(validSettlement.sanitizedData.type, 'income');
+    assert.strictEqual(validSettlement.sanitizedData.debtRecordId, 'debt_1');
+
+    const overpaySettlement = validateDraftRow({
+        ...transitioned,
+        debtRecordId: 'debt_1',
+        contactId: 'c1',
+        contactName: 'Alice',
+        amount: '650',
+        account: 'BPI',
+        accountId: 'acc_bpi',
+        date: '2026-11-18'
+    }, ctx);
+    assert.strictEqual(overpaySettlement.isValid, false);
+    assert.match(overpaySettlement.errors.amount, /cannot exceed remaining debt balance/);
+});
+
+test('48. Split Income Validation & GAAP Category Breakdown (#28)', () => {
+    const accounts = [{ id: 'acc_bpi', userId: 'u1', name: 'BPI Payroll', type: 'bank' }];
+    const categories = [
+        { id: 'cat_sal', userId: 'u1', name: 'Salary / Income', type: 'income' },
+        { id: 'cat_bon', userId: 'u1', name: 'Performance Bonus', type: 'income' }
+    ];
+    const ctx = {
+        userId: 'u1',
+        accounts,
+        categories,
+        contacts: [],
+        debtRecords: []
+    };
+
+    const splitIncomeRow = {
+        rowId: 'r_inc_split',
+        type: 'income',
+        amount: '65000',
+        category: '',
+        categoryId: '',
+        account: 'BPI Payroll',
+        accountId: 'acc_bpi',
+        toAccount: '',
+        toAccountId: '',
+        merchant: 'Acme Corp',
+        note: 'Nov Payroll + Bonus',
+        date: '2026-11-15',
+        errors: {},
+        isSplitExpanded: true,
+        splits: [
+            { id: 'si1', category: 'Salary / Income', categoryId: 'cat_sal', amount: '50000', isReceivable: false },
+            { id: 'si2', category: 'Performance Bonus', categoryId: 'cat_bon', amount: '15000', isReceivable: false }
+        ]
+    };
+
+    const validation = validateDraftRow(splitIncomeRow, ctx);
+    assert.strictEqual(validation.isValid, true, JSON.stringify(validation.errors));
+    assert.ok(validation.sanitizedData);
+
+    const classified = classifyTransactionCashFlow(validation.sanitizedData);
+    assert.strictEqual(classified.isOperating, true);
+    assert.strictEqual(classified.operatingIncome, 65000);
+    assert.strictEqual(classified.operatingExpense, 0);
+
+    const summary = summarizeOperatingCashFlow([validation.sanitizedData]);
+    assert.strictEqual(summary.operatingIncome, 65000);
+    assert.strictEqual(summary.revenueEntries.length, 2);
+    assert.deepStrictEqual(
+        summary.revenueEntries.map(e => ({ categoryName: e.categoryName, amount: e.amount })),
+        [
+            { categoryName: 'Salary / Income', amount: 50000 },
+            { categoryName: 'Performance Bonus', amount: 15000 }
+        ]
+    );
+});
+
+test('51. Consolidated summarizeOperatingCashFlow Invariant across mixed operating and financing flows', () => {
+    const txs = [
+        // 1. Operating income: +40,000
+        { id: 't1', userId: 'u1', type: 'income', amount: 40000, category: 'Salary / Income', account: 'BPI', date: new Date() },
+        // 2. Split income (#28): +25,000 (20k Salary + 5k Allowance)
+        {
+            id: 't2',
+            userId: 'u1',
+            type: 'income',
+            amount: 25000,
+            category: 'Salary / Income',
+            account: 'BPI',
+            date: new Date(),
+            categorySplits: [
+                { category: 'Salary / Income', amount: 20000 },
+                { category: 'Allowance', amount: 5000 }
+            ]
+        },
+        // 3. Operating expense: -3,000
+        { id: 't3', userId: 'u1', type: 'expense', amount: 3000, category: 'Utilities', account: 'BPI', date: new Date() },
+        // 4. Split expense with receivable: total 5,000 -> 3,500 operating + 1,500 receivable advance
+        {
+            id: 't4',
+            userId: 'u1',
+            type: 'expense',
+            amount: 5000,
+            category: 'Food & Drinks',
+            account: 'GCash',
+            date: new Date(),
+            categorySplits: [
+                { category: 'Food & Drinks', amount: 3500 },
+                { category: 'Account Receivable', amount: 1500, isReceivable: true, contactId: 'c1' }
+            ]
+        },
+        // 5. Whole-transaction debt loan (excluded from P&L, goes to debtAdvancesOutflows)
+        { id: 't5', userId: 'u1', type: 'expense', amount: 2000, category: 'Debt / Receivable', debtType: 'receivable', account: 'GCash', date: new Date() },
+        // 6. Debt collection repayment (excluded from P&L, goes to debtCollectionsInflows)
+        { id: 't6', userId: 'u1', type: 'income', amount: 1200, category: 'Debt Repayment', debtType: 'receivable', account: 'GCash', date: new Date() },
+        // 7. Investment contribution (excluded from P&L, goes to investmentContributionsOutflows)
+        { id: 't7', userId: 'u1', type: 'expense', amount: 10000, category: 'Investments', account: 'BPI', date: new Date() },
+        // 8. Escrow deposit (excluded from P&L, goes to debtBorrowingsInflows)
+        { id: 't8', userId: 'u1', type: 'income', amount: 500, category: 'Subscription Escrow', escrowEntryType: 'deposit', account: 'GCash', date: new Date() },
+        // 9. 1-to-N transfer split (excluded from P&L and financing totals)
+        {
+            id: 't9',
+            userId: 'u1',
+            type: 'transfer',
+            amount: 8000,
+            category: 'Transfer',
+            account: 'BPI',
+            date: new Date(),
+            categorySplits: [
+                { category: 'Transfer', amount: 5000, toAccountId: 'acc_gcash', toAccount: 'GCash' },
+                { category: 'Transfer', amount: 3000, toAccountId: 'acc_maya', toAccount: 'Maya' }
+            ]
+        }
+    ];
+
+    assert.strictEqual(isNonOperatingTransaction(txs[4]), true);
+    assert.strictEqual(isNonOperatingTransaction(txs[5]), true);
+    assert.strictEqual(isNonOperatingTransaction(txs[6]), true);
+    assert.strictEqual(isNonOperatingTransaction(txs[7]), true);
+    assert.strictEqual(isNonOperatingTransaction(txs[8]), true);
+    assert.strictEqual(isNonOperatingTransaction(txs[0]), false);
+
+    const summary = summarizeOperatingCashFlow(txs);
+    assert.strictEqual(summary.operatingIncome, 65000);
+    assert.strictEqual(summary.operatingExpense, 6500);
+    assert.strictEqual(summary.netSavings, 58500);
+    assert.strictEqual(summary.debtAdvancesOutflows, 3500); // 1500 split A/R + 2000 whole loan
+    assert.strictEqual(summary.debtCollectionsInflows, 1200);
+    assert.strictEqual(summary.debtBorrowingsInflows, 500);
+    assert.strictEqual(summary.investmentContributionsOutflows, 10000);
+    assert.strictEqual(summary.financingInflows, 1700);
+    assert.strictEqual(summary.financingOutflows, 13500);
+    assert.strictEqual(summary.netCashFlow, 46700); // 58500 + 1700 - 13500
 });
 

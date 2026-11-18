@@ -21,8 +21,8 @@ import { useReceiptDropZone } from '../hooks/useReceiptDropZone';
 import { deleteTransaction, type Transaction } from '../firebase/db';
 
 import { resolveLeafAccountName, resolveCategoryName } from '../utils/quickAddParser';
-import { getReceivableSplitAmount } from '../utils/categoryAggregation';
-import { isEscrowFinancingTransaction, getEscrowBillOffsetAmount } from '../utils/escrowAccounting';
+import { summarizeOperatingCashFlow } from '../utils/categoryAggregation';
+import { sanitizeDuplicateTransactionDraft } from '../utils/validators';
 
 import AddTransactionModal from '../components/AddTransactionModal';
 import BalanceChart from '../components/BalanceChart';
@@ -56,6 +56,7 @@ export default function Dashboard() {
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
     const [droppedReceiptFile, setDroppedReceiptFile] = useState<File | null>(null);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+    const [initialDraft, setInitialDraft] = useState<Partial<Transaction> | null>(null);
 
     // URL Search Params (source of truth for ledger filter)
     const [searchParams, setSearchParams] = useSearchParams();
@@ -110,32 +111,21 @@ export default function Dashboard() {
                 (tx.merchant && tx.merchant.toLowerCase().includes(q)) ||
                 (tx.note && tx.note.toLowerCase().includes(q)) ||
                 (tx.account && tx.account.toLowerCase().includes(q)) ||
+                (tx.toAccount && tx.toAccount.toLowerCase().includes(q)) ||
+                (tx.contactName && tx.contactName.toLowerCase().includes(q)) ||
                 (tx.category && tx.category.toLowerCase().includes(q)) ||
                 tx.amount.toString().includes(q)
             );
         });
     }, [periodTransactions, selectedType, filterQuery]);
 
-    // Period KPI metrics
+    // Period KPI metrics (consolidated GAAP cash-flow classifier)
     const { periodIncome, periodExpenses, periodNetSavings } = useMemo(() => {
-        let income = 0;
-        let expense = 0;
-        periodTransactions.forEach(tx => {
-            // GAAP Alignment: Debt repayments, Debt/Receivable advances/borrowings, Investment transfers, and Escrow deposits/refunds are financing / balance sheet flows, not operating revenue or expense
-            if (tx.category === 'Debt Repayment' || tx.category === 'Debt / Receivable' || tx.debtType || tx.category === 'Investments' || isEscrowFinancingTransaction(tx)) return;
-
-            if (tx.type === 'income') {
-                income += tx.amount;
-            } else if (tx.type === 'expense') {
-                const nonOpOffset = getReceivableSplitAmount(tx) + getEscrowBillOffsetAmount(tx);
-                const operatingAmount = Math.max(0, tx.amount - nonOpOffset);
-                expense += operatingAmount;
-            }
-        });
+        const summary = summarizeOperatingCashFlow(periodTransactions);
         return {
-            periodIncome: income,
-            periodExpenses: expense,
-            periodNetSavings: income - expense,
+            periodIncome: summary.operatingIncome,
+            periodExpenses: summary.operatingExpense,
+            periodNetSavings: summary.netSavings
         };
     }, [periodTransactions]);
 
@@ -148,11 +138,19 @@ export default function Dashboard() {
 
     const handleOpenCreate = () => {
         setEditingTransaction(null);
+        setInitialDraft(null);
         setIsAddModalOpen(true);
     };
 
     const handleEditTransaction = (tx: Transaction) => {
+        setInitialDraft(null);
         setEditingTransaction(tx);
+        setIsAddModalOpen(true);
+    };
+
+    const handleDuplicateTransaction = (tx: Transaction) => {
+        setEditingTransaction(null);
+        setInitialDraft(sanitizeDuplicateTransactionDraft(tx));
         setIsAddModalOpen(true);
     };
 
@@ -164,6 +162,7 @@ export default function Dashboard() {
     const handleCloseModal = () => {
         setIsAddModalOpen(false);
         setEditingTransaction(null);
+        setInitialDraft(null);
     };
 
     const handleCopilotSubmit = (prompt: string) => {
@@ -173,7 +172,8 @@ export default function Dashboard() {
 
     const handleDirectActionCreate = (parsed: { merchant: string; amount: number; accountName?: string; categoryName?: string }) => {
         // Pre-populates the create modal from the formula bar quick command
-        setEditingTransaction({
+        setEditingTransaction(null);
+        setInitialDraft({
             userId: user?.uid || '',
             type: 'expense',
             amount: parsed.amount,
@@ -351,6 +351,7 @@ export default function Dashboard() {
                     <SheetLedger
                         transactions={filteredTransactions}
                         onEditTransaction={handleEditTransaction}
+                        onDuplicateTransaction={handleDuplicateTransaction}
                         onDeleteTransaction={handleDeleteTransaction}
                         periodLabel={periodLabel}
                         filterQuery={filterQuery}
@@ -365,6 +366,7 @@ export default function Dashboard() {
                 isOpen={isAddModalOpen}
                 onClose={handleCloseModal}
                 transactionToEdit={editingTransaction}
+                initialDraft={initialDraft}
             />
             <ReceiptScannerModal
                 isOpen={isReceiptModalOpen}

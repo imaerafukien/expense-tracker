@@ -1,5 +1,10 @@
 /**
- * @purpose Batch transaction entry and editing dialog supporting multi-row input, category splitting, transfers, and debt linkage.
+ * @purpose Batch transaction entry and editing dialog supporting 5 entry modes
+ *          (expense, income, transfer, debt, inline debt settlement #29), 4-type splits (#28),
+ *          and sanitized duplicate drafts (#15).
+ *
+ * @primitive AddTransactionModal (Domain: EXP)
+ * @sideEffects Commits atomic batch transaction mutations to Firestore via addTransactionsBatch and updateTransaction.
  */
 
 import React, { useState, useEffect, useMemo, useCallback, useRef, useId } from 'react';
@@ -12,119 +17,69 @@ import {
     addTransactionsBatch,
     updateTransaction,
     addCategory,
-    addDebtRecord,
     addContact,
-    isDebtRepaymentTransaction
+    isDebtRepaymentTransaction,
+    type Transaction,
+    type CategorySplit
 } from '../firebase/db';
-import type { Transaction, CategorySplit } from '../firebase/db';
+import type { TransactionDraftMode } from '../types/accounting';
 
 import { buildAccountSelectOptions, getLeafAccounts } from '../utils/accountHierarchy';
 import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
 import { formatLocalDateToInput } from '../utils/formatters';
-import { validateTransactionForm, validatePositiveAmount, validateDateString } from '../utils/validators';
+import {
+    createEmptyDraftRow,
+    isDraftRowUntouched,
+    isTransactableLeafAccount,
+    hydrateTransactionDraftRows,
+    transitionDraftRowType,
+    validateDraftRow,
+    type SplitRowState,
+    type TransactionRow
+} from '../utils/validators';
 
 import { Combobox, type ComboboxOption } from './Combobox';
 
 import './AddTransactionModal.css';
 
+export type { SplitRowState, TransactionRow };
+export type { CategorySplit };
+
 interface AddTransactionModalProps {
     isOpen: boolean;
     onClose: () => void;
     transactionToEdit?: Transaction | null;
+    initialDraft?: Partial<Transaction> | null;
 }
 
 /**
- * @purpose State representation for an individual split item within a multi-category split transaction.
+ * @purpose Generates a locally unique client identifier for new split allocations.
  */
-export interface SplitRowState {
-    id: string;
-    category: string;
-    categoryId?: string;
-    amount: string;
-    isReceivable: boolean;
-    contactId?: string;
-    contactName?: string;
+function generateClientId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+    }
+    return Math.random().toString(36).slice(2);
 }
 
 /**
- * @purpose Form state model for an individual transaction row in the batch creation grid.
- */
-export interface TransactionRow {
-    rowId: string;
-    type: 'expense' | 'income' | 'transfer' | 'debt';
-    debtType?: 'receivable' | 'payable';
-    contactId?: string;
-    contactName?: string;
-    amount: string;
-    category: string;
-    categoryId: string;
-    account: string;
-    accountId: string;
-    toAccount: string;
-    toAccountId: string;
-    merchant: string;
-    note: string;
-    date: string;
-    errors: Record<string, string>;
-    isSplitExpanded?: boolean;
-    splits?: SplitRowState[];
-}
-
-function createEmptyRow(
-    defaultDate = formatLocalDateToInput(),
-    defaultAccountId = '',
-    defaultAccountName = ''
-): TransactionRow {
-    const rowId = typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : Math.random().toString(36).slice(2);
-    return {
-        rowId,
-        type: 'expense',
-        debtType: 'receivable',
-        amount: '',
-        category: '',
-        categoryId: '',
-        account: defaultAccountName,
-        accountId: defaultAccountId,
-        toAccount: '',
-        toAccountId: '',
-        merchant: '',
-        note: '',
-        date: defaultDate,
-        errors: {},
-        isSplitExpanded: false,
-        splits: []
-    };
-}
-
-function isRowUntouched(row: TransactionRow): boolean {
-    return (
-        !row.amount.trim() &&
-        !row.category.trim() &&
-        !row.categoryId.trim() &&
-        !row.account.trim() &&
-        !row.accountId.trim() &&
-        !row.toAccount.trim() &&
-        !row.toAccountId.trim() &&
-        !row.merchant.trim() &&
-        !row.note.trim() &&
-        !row.contactId &&
-        (!row.splits || row.splits.length === 0)
-    );
-}
-
-/**
- * @purpose Render batch transaction entry modal with real-time validation, category splitting, and debt generation.
+ * @purpose Render batch transaction entry modal with 5 modes, 4-type splits (#28), inline debt settlement (#29),
+ *          and duplicate draft hydration (#15).
  * @primitive AddTransactionModal React component.
  * @sideEffects Commits batch transaction mutations to Firestore and updates financial context.
  */
-export default function AddTransactionModal({ isOpen, onClose, transactionToEdit }: AddTransactionModalProps) {
+export default function AddTransactionModal({
+    isOpen,
+    onClose,
+    transactionToEdit,
+    initialDraft
+}: AddTransactionModalProps) {
     const { user } = useAuth();
     const {
         accounts: accountsList,
         categories: categoriesList,
         contacts: contactsList,
+        debtRecords: debtRecordsList,
         refreshCategories,
         refreshContacts
     } = useFinancialData();
@@ -139,83 +94,51 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
     }, [leafAccounts, accountsList]);
 
     const [rows, setRows] = useState<TransactionRow[]>(() =>
-        isEditMode ? [] : [
-            createEmptyRow(formatLocalDateToInput(), defaultLeaf?.id || '', defaultLeaf?.name || ''),
-            createEmptyRow(formatLocalDateToInput(), defaultLeaf?.id || '', defaultLeaf?.name || '')
-        ]
+        hydrateTransactionDraftRows({
+            transactionToEdit,
+            initialDraft,
+            accounts: accountsList,
+            categories: categoriesList,
+            defaultLeaf
+        })
     );
     const [formError, setFormError] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
-    // Track modal session to avoid wiping form state when accountsList or categoriesList updates in real time
-    const initializedSessionRef = useRef<{ wasOpen: boolean; editId: string | null }>({
+    // Track modal session to avoid wiping form state when context lists update in real time
+    const initializedSessionRef = useRef<{ wasOpen: boolean; sessionKey: string | null }>({
         wasOpen: false,
-        editId: null
+        sessionKey: null
     });
 
-    // Populate row state when modal opens or edit transaction changes
+    // Populate row state when modal opens or edit/draft target changes
     useEffect(() => {
         if (!isOpen) {
-            initializedSessionRef.current = { wasOpen: false, editId: null };
+            initializedSessionRef.current = { wasOpen: false, sessionKey: null };
             return;
         }
 
-        const currentEditId = transactionToEdit ? (transactionToEdit.id || '__edit__') : null;
+        const currentSessionKey = transactionToEdit?.id
+            ? `edit:${transactionToEdit.id}`
+            : initialDraft
+                ? '__draft__'
+                : transactionToEdit
+                    ? '__legacy_draft__'
+                    : '__create__';
 
-        if (!initializedSessionRef.current.wasOpen || initializedSessionRef.current.editId !== currentEditId) {
+        if (!initializedSessionRef.current.wasOpen || initializedSessionRef.current.sessionKey !== currentSessionKey) {
             setFormError(null);
-
-            if (transactionToEdit) {
-                const resolvedAccId = transactionToEdit.accountId || (transactionToEdit.account ? accountsList.find(a => a.name === transactionToEdit.account)?.id || '' : '');
-                const resolvedToAccId = transactionToEdit.toAccountId || (transactionToEdit.toAccount ? accountsList.find(a => a.name === transactionToEdit.toAccount)?.id || '' : '');
-                const resolvedCatId = transactionToEdit.categoryId || (transactionToEdit.category ? (
-                    categoriesList.find(c => c.name === transactionToEdit.category && (transactionToEdit.type === 'income' ? c.type === 'income' : c.type !== 'income'))?.id ||
-                    categoriesList.find(c => c.name === transactionToEdit.category)?.id || ''
-                ) : '');
-
-                const initialSplits: SplitRowState[] = (transactionToEdit.categorySplits || []).map(s => ({
-                    id: s.id || Math.random().toString(36).slice(2),
-                    category: s.category,
-                    categoryId: s.categoryId,
-                    amount: s.amount ? s.amount.toString() : '',
-                    isReceivable: Boolean(s.isReceivable),
-                    contactId: s.contactId,
-                    contactName: s.contactName
-                }));
-
-                const isRepaymentTx = isDebtRepaymentTransaction(transactionToEdit);
-                const isDebtTx = !isRepaymentTx && (transactionToEdit.category === 'Debt / Receivable' || Boolean(transactionToEdit.debtType));
-                const repaymentType: 'income' | 'expense' = transactionToEdit.debtType === 'receivable' ? 'income' : transactionToEdit.debtType === 'payable' ? 'expense' : ((transactionToEdit.type as 'income' | 'expense') || 'income');
-
-                setRows([{
-                    rowId: transactionToEdit.id || 'edit-row',
-                    type: isRepaymentTx ? repaymentType : (isDebtTx ? 'debt' : (transactionToEdit.type || 'expense')),
-                    debtType: transactionToEdit.debtType || (transactionToEdit.type === 'income' ? 'payable' : 'receivable'),
-                    contactId: transactionToEdit.contactId,
-                    contactName: transactionToEdit.contactName,
-                    amount: transactionToEdit.amount != null ? transactionToEdit.amount.toString() : '',
-                    category: isRepaymentTx ? 'Debt Repayment' : (transactionToEdit.category || ''),
-                    categoryId: resolvedCatId,
-                    account: transactionToEdit.account || '',
-                    accountId: resolvedAccId,
-                    toAccount: transactionToEdit.toAccount || '',
-                    toAccountId: resolvedToAccId,
-                    merchant: transactionToEdit.merchant || '',
-                    note: transactionToEdit.note || '',
-                    date: formatLocalDateToInput(transactionToEdit.date),
-                    errors: {},
-                    isSplitExpanded: initialSplits.length > 0,
-                    splits: initialSplits
-                }]);
-            } else {
-                setRows([
-                    createEmptyRow(formatLocalDateToInput(), defaultLeaf?.id || '', defaultLeaf?.name || ''),
-                    createEmptyRow(formatLocalDateToInput(), defaultLeaf?.id || '', defaultLeaf?.name || '')
-                ]);
-            }
-
-            initializedSessionRef.current = { wasOpen: true, editId: currentEditId };
-        } else if (transactionToEdit) {
+            setRows(
+                hydrateTransactionDraftRows({
+                    transactionToEdit,
+                    initialDraft,
+                    accounts: accountsList,
+                    categories: categoriesList,
+                    defaultLeaf
+                })
+            );
+            initializedSessionRef.current = { wasOpen: true, sessionKey: currentSessionKey };
+        } else if (transactionToEdit || initialDraft) {
             setRows(prev => prev.map(r => {
                 const resolvedAccId = r.accountId || (r.account ? accountsList.find(a => a.name === r.account)?.id || '' : '');
                 const resolvedToAccId = r.toAccountId || (r.toAccount ? accountsList.find(a => a.name === r.toAccount)?.id || '' : '');
@@ -236,7 +159,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                 };
             }));
         }
-    }, [transactionToEdit, isOpen, accountsList, categoriesList, defaultLeaf]);
+    }, [transactionToEdit, initialDraft, isOpen, accountsList, categoriesList, defaultLeaf]);
 
     // Handle Escape key to close modal safely when not submitting
     useEffect(() => {
@@ -250,7 +173,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
         return () => document.removeEventListener('keydown', handleKeyDown);
     }, [isOpen, isSubmitting, onClose]);
 
-    // Precompute expense and income category options for comboboxes
+    // Precompute expense, income, contact, and unsettled debt options for comboboxes
     const expenseCategoryOptions = useMemo<ComboboxOption[]>(() => {
         const flattened = flattenCategoryTree(
             buildCategoryTree(categoriesList, { filterType: 'expense' })
@@ -301,6 +224,22 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                 : undefined
         }));
     }, [contactsList]);
+
+    const unsettledDebtOptions = useMemo<ComboboxOption[]>(() => {
+        return (debtRecordsList || [])
+            .map(d => {
+                const remaining = d.remainingAmount !== undefined
+                    ? d.remainingAmount
+                    : Math.max(0, d.amount - (d.amountSettled || 0));
+                return { debt: d, remaining };
+            })
+            .filter(({ debt, remaining }) => debt.status !== 'settled' && remaining > 0.005 && Boolean(debt.id))
+            .map(({ debt, remaining }) => ({
+                id: debt.id!,
+                label: `${debt.contactName} · ${debt.type === 'receivable' ? 'Owes You' : 'You Owe'} ₱${remaining.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+                sublabel: debt.notes || (debt.accountName ? `Via ${debt.accountName}` : 'Unlinked IOU')
+            }));
+    }, [debtRecordsList]);
 
     // Inline category creation scoped to row
     const handleCreateCategory = useCallback(async (rowId: string, rowType: 'expense' | 'income', newCategoryName: string): Promise<string | void> => {
@@ -361,107 +300,170 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
         setRows(prev => prev.map(r => r.rowId === rowId ? { ...r, ...updates } : r));
     }, []);
 
-    const handleRowTypeChange = useCallback((rowId: string, newType: 'expense' | 'income' | 'transfer' | 'debt') => {
+    const handleRowTypeChange = useCallback((rowId: string, newType: TransactionDraftMode) => {
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
-            let newCategory = r.category;
-            let newCategoryId = r.categoryId;
-            let newToAccount = r.toAccount;
-            let newToAccountId = r.toAccountId;
-            let newMerchant = r.merchant;
-            let newAccountId = r.accountId;
-            let newAccount = r.account;
+            return transitionDraftRowType(r, newType, {
+                accounts: accountsList,
+                categories: categoriesList,
+                defaultLeaf
+            });
+        }));
+    }, [accountsList, categoriesList, defaultLeaf]);
 
-            if (newType === 'transfer') {
-                newCategory = '';
-                newCategoryId = '';
-                newMerchant = '';
-                if (
-                    (r.accountId && r.toAccountId && r.accountId === r.toAccountId) ||
-                    (r.account && r.toAccount && r.account.trim().toLowerCase() === r.toAccount.trim().toLowerCase())
-                ) {
-                    newToAccount = '';
-                    newToAccountId = '';
-                }
-            } else if (newType === 'debt') {
-                newCategory = 'Debt / Receivable';
-                newCategoryId = '';
-                newToAccount = '';
-                newToAccountId = '';
-                if (!newAccountId && defaultLeaf?.id) {
-                    newAccountId = defaultLeaf.id;
-                    newAccount = defaultLeaf.name;
-                }
-            } else {
-                newToAccount = '';
-                newToAccountId = '';
-                const targetOptions = newType === 'income' ? incomeCategoryOptions : expenseCategoryOptions;
-                const matchedOpt = targetOptions.find(opt =>
-                    (r.categoryId && opt.id === r.categoryId) ||
-                    opt.label.toLowerCase() === r.category.toLowerCase()
-                );
-                if (matchedOpt) {
-                    newCategory = matchedOpt.label;
-                    newCategoryId = matchedOpt.id;
-                } else {
-                    newCategory = '';
-                    newCategoryId = '';
-                }
-            }
+    const handleSelectDebtToSettle = useCallback((rowId: string, debtId: string) => {
+        const selectedDebt = debtRecordsList.find(d => d.id === debtId);
+        if (!selectedDebt) {
+            updateRow(rowId, {
+                debtRecordId: debtId,
+                errors: {}
+            });
+            return;
+        }
+
+        const remaining = selectedDebt.remainingAmount !== undefined
+            ? selectedDebt.remainingAmount
+            : Math.max(0, selectedDebt.amount - (selectedDebt.amountSettled || 0));
+
+        const debtLinkedAcc = selectedDebt.accountId
+            ? accountsList.find(a => a.id === selectedDebt.accountId)
+            : undefined;
+        const canUseDebtAcc = isTransactableLeafAccount(debtLinkedAcc, accountsList);
+
+        setRows(prev => prev.map(r => {
+            if (r.rowId !== rowId) return r;
+            const resolvedAccountId = canUseDebtAcc
+                ? debtLinkedAcc!.id!
+                : (r.accountId || defaultLeaf?.id || '');
+            const resolvedAccountName = canUseDebtAcc
+                ? debtLinkedAcc!.name
+                : (r.account || defaultLeaf?.name || '');
 
             const updatedErrors = { ...r.errors };
             delete updatedErrors.category;
-            delete updatedErrors.toAccount;
+            delete updatedErrors.amount;
+
             return {
                 ...r,
-                type: newType,
-                debtType: r.debtType || 'receivable',
-                account: newAccount,
-                accountId: newAccountId,
-                category: newCategory,
-                categoryId: newCategoryId,
-                toAccount: newToAccount,
-                toAccountId: newToAccountId,
-                merchant: newMerchant,
+                debtRecordId: selectedDebt.id,
+                contactId: selectedDebt.contactId,
+                contactName: selectedDebt.contactName,
+                debtType: selectedDebt.type,
+                category: 'Debt Repayment',
+                amount: !r.amount.trim() && remaining > 0 ? remaining.toFixed(2) : r.amount,
+                accountId: resolvedAccountId,
+                account: resolvedAccountName,
                 errors: updatedErrors
             };
         }));
-    }, [expenseCategoryOptions, incomeCategoryOptions, defaultLeaf]);
+    }, [debtRecordsList, accountsList, defaultLeaf, updateRow]);
 
-    // Split Row Handlers
+    // Split Row Handlers (supports expense, income, transfer 1-to-N, and debt 1-to-N)
     const handleToggleSplit = useCallback((rowId: string) => {
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
             const expanding = !r.isSplitExpanded;
             let initialSplits = r.splits || [];
+
             if (expanding && initialSplits.length === 0) {
                 const totalAmt = parseFloat(r.amount);
                 const split1Amt = !isNaN(totalAmt) && totalAmt > 0 ? (Math.round(totalAmt * 100) / 100).toString() : '';
-                initialSplits = [
-                    {
-                        id: Math.random().toString(36).slice(2),
-                        category: r.category || 'Food & Dining',
-                        categoryId: r.categoryId || '',
-                        amount: split1Amt,
-                        isReceivable: false,
-                        contactId: '',
-                        contactName: ''
-                    },
-                    {
-                        id: Math.random().toString(36).slice(2),
-                        category: '',
-                        categoryId: '',
-                        amount: '',
-                        isReceivable: false,
-                        contactId: '',
-                        contactName: ''
-                    }
-                ];
+
+                if (r.type === 'transfer') {
+                    initialSplits = [
+                        {
+                            id: generateClientId(),
+                            category: 'Transfer',
+                            amount: split1Amt,
+                            notes: '',
+                            isReceivable: false,
+                            toAccountId: r.toAccountId || '',
+                            toAccount: r.toAccount || ''
+                        },
+                        {
+                            id: generateClientId(),
+                            category: 'Transfer',
+                            amount: '',
+                            notes: '',
+                            isReceivable: false,
+                            toAccountId: '',
+                            toAccount: ''
+                        }
+                    ];
+                } else if (r.type === 'debt') {
+                    const effectiveDebtType = r.debtType || 'receivable';
+                    initialSplits = [
+                        {
+                            id: generateClientId(),
+                            category: 'Account Receivable',
+                            amount: split1Amt,
+                            notes: '',
+                            isReceivable: true,
+                            debtType: effectiveDebtType,
+                            contactId: r.contactId || '',
+                            contactName: r.contactName || ''
+                        },
+                        {
+                            id: generateClientId(),
+                            category: 'Account Receivable',
+                            amount: '',
+                            notes: '',
+                            isReceivable: true,
+                            debtType: effectiveDebtType,
+                            contactId: '',
+                            contactName: ''
+                        }
+                    ];
+                } else if (r.type === 'income') {
+                    initialSplits = [
+                        {
+                            id: generateClientId(),
+                            category: r.category || 'Salary / Income',
+                            categoryId: r.categoryId || '',
+                            amount: split1Amt,
+                            notes: '',
+                            isReceivable: false
+                        },
+                        {
+                            id: generateClientId(),
+                            category: '',
+                            categoryId: '',
+                            amount: '',
+                            notes: '',
+                            isReceivable: false
+                        }
+                    ];
+                } else {
+                    initialSplits = [
+                        {
+                            id: generateClientId(),
+                            category: r.category || 'Food & Dining',
+                            categoryId: r.categoryId || '',
+                            amount: split1Amt,
+                            isReceivable: false,
+                            contactId: '',
+                            contactName: ''
+                        },
+                        {
+                            id: generateClientId(),
+                            category: '',
+                            categoryId: '',
+                            amount: '',
+                            isReceivable: false,
+                            contactId: '',
+                            contactName: ''
+                        }
+                    ];
+                }
             }
+
+            const updatedErrors = { ...r.errors };
+            delete updatedErrors.splits;
             return {
                 ...r,
                 isSplitExpanded: expanding,
-                splits: initialSplits
+                splits: initialSplits,
+                errors: updatedErrors
             };
         }));
     }, []);
@@ -470,22 +472,49 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
             const updatedSplits = (r.splits || []).map(s => s.id === splitId ? { ...s, ...updates } : s);
-            return { ...r, splits: updatedSplits };
+            const updatedErrors = { ...r.errors };
+            delete updatedErrors.splits;
+            return { ...r, splits: updatedSplits, errors: updatedErrors };
         }));
     }, []);
 
     const handleAddSplitItem = useCallback((rowId: string) => {
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
-            const newSplit: SplitRowState = {
-                id: Math.random().toString(36).slice(2),
-                category: '',
-                categoryId: '',
-                amount: '',
-                isReceivable: false,
-                contactId: '',
-                contactName: ''
-            };
+            let newSplit: SplitRowState;
+            if (r.type === 'transfer') {
+                newSplit = {
+                    id: generateClientId(),
+                    category: 'Transfer',
+                    amount: '',
+                    notes: '',
+                    isReceivable: false,
+                    toAccountId: '',
+                    toAccount: ''
+                };
+            } else if (r.type === 'debt') {
+                newSplit = {
+                    id: generateClientId(),
+                    category: 'Account Receivable',
+                    amount: '',
+                    notes: '',
+                    isReceivable: true,
+                    debtType: r.debtType || 'receivable',
+                    contactId: '',
+                    contactName: ''
+                };
+            } else {
+                newSplit = {
+                    id: generateClientId(),
+                    category: '',
+                    categoryId: '',
+                    amount: '',
+                    notes: '',
+                    isReceivable: false,
+                    contactId: '',
+                    contactName: ''
+                };
+            }
             return { ...r, splits: [...(r.splits || []), newSplit] };
         }));
     }, []);
@@ -501,7 +530,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
     const handleAddRow = useCallback(() => {
         setRows(prev => {
             const lastDate = prev.length > 0 ? prev[prev.length - 1].date : formatLocalDateToInput();
-            return [...prev, createEmptyRow(lastDate, defaultLeaf?.id || '', defaultLeaf?.name || '')];
+            return [...prev, createEmptyDraftRow(lastDate, defaultLeaf?.id || '', defaultLeaf?.name || '')];
         });
     }, [defaultLeaf]);
 
@@ -509,25 +538,24 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
         setRows(prev => {
             if (prev.length <= 1) {
                 const target = prev.find(r => r.rowId === rowId);
-                return [createEmptyRow(target ? target.date : formatLocalDateToInput(), defaultLeaf?.id || '', defaultLeaf?.name || '')];
+                return [createEmptyDraftRow(target ? target.date : formatLocalDateToInput(), defaultLeaf?.id || '', defaultLeaf?.name || '')];
             }
             return prev.filter(r => r.rowId !== rowId);
         });
     }, [defaultLeaf]);
 
-    // Form submission with unified batch support
+    // Unified 5-mode & 4-split-type validation + atomic Firestore persistence
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!user) return;
 
         setFormError(null);
 
-        // Determine which rows to validate
         let targetRows: TransactionRow[];
         if (isEditMode) {
             targetRows = rows.slice(0, 1);
         } else {
-            const touched = rows.filter(r => !isRowUntouched(r));
+            const touched = rows.filter(r => !isDraftRowUntouched(r));
             targetRows = touched.length === 0 ? rows.slice(0, 1) : touched;
         }
 
@@ -537,155 +565,27 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
             isValid: boolean;
             errors: Record<string, string>;
         }> = [];
+        const payloads: Transaction[] = [];
 
-        const regularTxPayloads: Transaction[] = [];
-        const debtActions: Array<Parameters<typeof addDebtRecord>[0]> = [];
+        const validationContext = {
+            userId: user.uid,
+            accounts: accountsList,
+            categories: categoriesList,
+            contacts: contactsList,
+            debtRecords: debtRecordsList,
+            isEditMode,
+            isRepaymentEdit,
+            originalTransaction: transactionToEdit
+        };
 
         for (const row of targetRows) {
-            if (row.type === 'debt') {
-                const amountCheck = validatePositiveAmount(row.amount, 'Amount');
-                const rowErrors: Record<string, string> = {};
-                if (!amountCheck.isValid) {
-                    rowErrors.amount = amountCheck.error!;
-                }
-                if (!row.contactId) {
-                    rowErrors.category = 'Please select a contact for this debt / receivable.';
-                }
-                const selectedAcc = accountsList.find(a => (row.accountId && a.id === row.accountId) || a.name === row.account);
-                if (!selectedAcc && !row.account) {
-                    rowErrors.account = 'Please select a leaf account.';
-                }
-                const dateCheck = validateDateString(row.date, 'Date');
-                if (!dateCheck.isValid) {
-                    rowErrors.date = dateCheck.error!;
-                }
-
-                if (Object.keys(rowErrors).length > 0) {
-                    hasValidationErrors = true;
-                    validationResults.push({
-                        rowId: row.rowId,
-                        isValid: false,
-                        errors: rowErrors
-                    });
-                } else {
-                    validationResults.push({
-                        rowId: row.rowId,
-                        isValid: true,
-                        errors: {}
-                    });
-                    if (isEditMode) {
-                        const isReceivable = (row.debtType || 'receivable') === 'receivable';
-                        regularTxPayloads.push({
-                            userId: user.uid,
-                            type: isReceivable ? 'expense' : 'income',
-                            amount: amountCheck.parsedAmount!,
-                            category: 'Debt / Receivable',
-                            debtType: row.debtType || 'receivable',
-                            contactId: row.contactId,
-                            contactName: row.contactName || contactsList.find(c => c.id === row.contactId)?.name || 'Contact',
-                            account: selectedAcc?.name || row.account,
-                            accountId: selectedAcc?.id || row.accountId,
-                            merchant: row.merchant,
-                            note: row.note || (row.debtType === 'payable' ? `Borrowed from ${row.contactName}` : `Lent to ${row.contactName}`),
-                            date: dateCheck.parsedDate!,
-                            debtRecordId: transactionToEdit?.debtRecordId
-                        });
-                    } else {
-                        debtActions.push({
-                            userId: user.uid,
-                            contactId: row.contactId!,
-                            contactName: row.contactName || contactsList.find(c => c.id === row.contactId)?.name || 'Contact',
-                            accountId: selectedAcc?.id || row.accountId || undefined,
-                            accountName: selectedAcc?.name || row.account || undefined,
-                            type: row.debtType || 'receivable',
-                            amount: amountCheck.parsedAmount!,
-                            amountSettled: 0,
-                            remainingAmount: amountCheck.parsedAmount!,
-                            status: 'pending',
-                            notes: row.note || row.merchant || (row.debtType === 'payable' ? `Borrowed from ${row.contactName}` : `Lent to ${row.contactName}`),
-                            createdAt: dateCheck.parsedDate!
-                        });
-                    }
-                }
-                continue;
-            }
-
-            // Normal Expense / Income / Transfer row
-            const selectedAcc = accountsList.find(a => (row.accountId && a.id === row.accountId) || a.name === row.account);
-            const selectedToAcc = row.type === 'transfer'
-                ? accountsList.find(a => (row.toAccountId && a.id === row.toAccountId) || a.name === row.toAccount)
-                : undefined;
-            const selectedCat = row.type !== 'transfer'
-                ? (categoriesList.find(c => Boolean(row.categoryId) && c.id === row.categoryId)
-                   || categoriesList.find(c => c.name === row.category && (row.type === 'income' ? c.type === 'income' : c.type !== 'income'))
-                   || categoriesList.find(c => c.name === row.category))
-                : undefined;
-
-            const validation = validateTransactionForm({
-                type: row.type as 'expense' | 'income' | 'transfer',
-                amount: row.amount,
-                account: selectedAcc?.name || row.account,
-                accountId: selectedAcc?.id,
-                toAccount: selectedToAcc?.name || row.toAccount,
-                toAccountId: selectedToAcc?.id,
-                category: selectedCat?.name || row.category,
-                categoryId: selectedCat?.id || (row.categoryId || undefined),
-                merchant: row.merchant,
-                note: row.note,
-                date: row.date
-            });
-
-            const rowErrors: Record<string, string> = { ...validation.errors };
-
-            // Check splits if expanded
-            let convertedSplits: CategorySplit[] | undefined;
-            if (row.isSplitExpanded && row.splits && row.splits.length > 0) {
-                const totalAmt = parseFloat(row.amount);
-                let splitSum = 0;
-                let splitHasErrors = false;
-
-                convertedSplits = [];
-                for (const split of row.splits) {
-                    const sAmt = parseFloat(split.amount);
-                    if (isNaN(sAmt) || sAmt <= 0) {
-                        splitHasErrors = true;
-                    } else {
-                        splitSum += sAmt;
-                    }
-                    if (!split.category.trim() && !split.isReceivable) {
-                        splitHasErrors = true;
-                    }
-                    if (split.isReceivable && !split.contactId) {
-                        splitHasErrors = true;
-                        rowErrors.splits = 'Please select a contact for items marked as receivable.';
-                    }
-                    convertedSplits.push({
-                        id: split.id,
-                        category: split.isReceivable ? 'Account Receivable' : (split.category || 'General Expense'),
-                        categoryId: split.categoryId,
-                        amount: isNaN(sAmt) ? 0 : Math.round(sAmt * 100) / 100,
-                        isReceivable: split.isReceivable,
-                        contactId: split.contactId,
-                        contactName: split.contactName
-                    });
-                }
-
-                const diff = Math.abs(Math.round((splitSum - totalAmt) * 100) / 100);
-                if (diff >= 0.01) {
-                    splitHasErrors = true;
-                    rowErrors.splits = `Sum of splits (₱${splitSum.toFixed(2)}) must equal transaction total (₱${totalAmt.toFixed(2)}).`;
-                }
-                if (splitHasErrors && !rowErrors.splits) {
-                    rowErrors.splits = 'Please check split categories and amounts.';
-                }
-            }
-
-            if (!validation.isValid || !validation.sanitizedData || Object.keys(rowErrors).length > 0) {
+            const res = validateDraftRow(row, validationContext);
+            if (!res.isValid || !res.sanitizedData) {
                 hasValidationErrors = true;
                 validationResults.push({
                     rowId: row.rowId,
                     isValid: false,
-                    errors: rowErrors
+                    errors: res.errors
                 });
             } else {
                 validationResults.push({
@@ -693,43 +593,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                     isValid: true,
                     errors: {}
                 });
-                const clean = validation.sanitizedData;
-                if (isRepaymentEdit) {
-                    const canonicalRepaymentType: 'income' | 'expense' = transactionToEdit?.debtType === 'payable' ? 'expense' : 'income';
-                    regularTxPayloads.push({
-                        userId: user.uid,
-                        type: canonicalRepaymentType,
-                        amount: clean.amount,
-                        category: 'Debt Repayment',
-                        categoryId: clean.categoryId,
-                        account: clean.account,
-                        accountId: clean.accountId,
-                        merchant: clean.merchant,
-                        note: clean.note,
-                        date: clean.date,
-                        debtRecordId: transactionToEdit?.debtRecordId,
-                        debtPaymentId: transactionToEdit?.debtPaymentId,
-                        contactId: transactionToEdit?.contactId,
-                        contactName: transactionToEdit?.contactName,
-                        debtType: transactionToEdit?.debtType
-                    });
-                } else {
-                    regularTxPayloads.push({
-                        userId: user.uid,
-                        type: clean.type,
-                        amount: clean.amount,
-                        category: clean.category,
-                        categoryId: clean.categoryId,
-                        account: clean.account,
-                        accountId: clean.accountId,
-                        toAccount: clean.toAccount,
-                        toAccountId: clean.toAccountId,
-                        merchant: clean.merchant,
-                        note: clean.note,
-                        date: clean.date,
-                        categorySplits: convertedSplits && convertedSplits.length > 0 ? convertedSplits : undefined
-                    });
-                }
+                payloads.push(res.sanitizedData);
             }
         }
 
@@ -745,14 +609,10 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
         setIsSubmitting(true);
 
         try {
-            for (const debtAction of debtActions) {
-                await addDebtRecord(debtAction);
-            }
-
             if (isEditMode && transactionToEdit?.id) {
-                await updateTransaction(user.uid, transactionToEdit.id, regularTxPayloads[0]);
-            } else if (regularTxPayloads.length > 0) {
-                await addTransactionsBatch(regularTxPayloads);
+                await updateTransaction(user.uid, transactionToEdit.id, payloads[0]);
+            } else if (payloads.length > 0) {
+                await addTransactionsBatch(payloads);
             }
 
             onClose();
@@ -778,7 +638,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
             >
                 <div className="modal-header">
                     <h2 id={modalTitleId}>{isEditMode ? 'Edit Transaction' : 'Add Transactions'}</h2>
-                    <button className="close-btn" onClick={onClose} aria-label="Close modal">
+                    <button type="button" className="close-btn" onClick={onClose} aria-label="Close modal">
                         <X size={20} />
                     </button>
                 </div>
@@ -804,9 +664,18 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
 
                         <div className="batch-rows-container">
                             {rows.map((row, index) => {
-                                const isUntouched = index > 0 && isRowUntouched(row) && Object.keys(row.errors).length === 0;
+                                const isUntouched = index > 0 && isDraftRowUntouched(row) && Object.keys(row.errors).length === 0;
                                 const totalAmt = parseFloat(row.amount) || 0;
                                 const allocatedSum = (row.splits || []).reduce((sum, s) => sum + (parseFloat(s.amount) || 0), 0);
+                                const canSplit = !isRepaymentEdit && (
+                                    row.type === 'expense' ||
+                                    row.type === 'income' ||
+                                    row.type === 'transfer' ||
+                                    row.type === 'debt'
+                                );
+                                const selectedSettlementDebt = row.type === 'settlement' && row.debtRecordId
+                                    ? debtRecordsList.find(d => d.id === row.debtRecordId)
+                                    : undefined;
 
                                 return (
                                     <React.Fragment key={row.rowId}>
@@ -820,13 +689,14 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                     <select
                                                         value={row.type}
                                                         disabled={isRepaymentEdit}
-                                                        onChange={(e) => handleRowTypeChange(row.rowId, e.target.value as 'expense' | 'income' | 'transfer' | 'debt')}
+                                                        onChange={(e) => handleRowTypeChange(row.rowId, e.target.value as TransactionDraftMode)}
                                                         aria-label="Transaction Type"
                                                     >
                                                         <option value="expense">Expense</option>
                                                         <option value="income">Income</option>
                                                         <option value="transfer">Transfer</option>
                                                         <option value="debt">Debt / Receivable</option>
+                                                        <option value="settlement" disabled={isEditMode}>Settle Debt</option>
                                                     </select>
                                                     <ChevronDown size={14} className="type-select-chevron" aria-hidden="true" />
                                                 </div>
@@ -838,13 +708,26 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                         <select
                                                             className="debt-direction-select"
                                                             value={row.debtType || 'receivable'}
-                                                            onChange={(e) => updateRow(row.rowId, { debtType: e.target.value as 'receivable' | 'payable' })}
+                                                            onChange={(e) => {
+                                                                const nextDir = e.target.value as 'receivable' | 'payable';
+                                                                updateRow(row.rowId, {
+                                                                    debtType: nextDir,
+                                                                    splits: (row.splits || []).map(s => ({ ...s, debtType: nextDir }))
+                                                                });
+                                                            }}
                                                             aria-label="Debt Direction"
                                                         >
                                                             <option value="receivable">Lent (They owe me)</option>
                                                             <option value="payable">Borrowed (I owe them)</option>
                                                         </select>
                                                     </div>
+                                                )}
+                                                {!isRepaymentEdit && row.type === 'settlement' && selectedSettlementDebt && (
+                                                    <span className={`settlement-direction-badge ${selectedSettlementDebt.type === 'receivable' ? 'is-receivable' : 'is-payable'}`}>
+                                                        {selectedSettlementDebt.type === 'receivable'
+                                                            ? 'Collecting (A/R) → +Account'
+                                                            : 'Paying (A/P) → -Account'}
+                                                    </span>
                                                 )}
                                             </div>
 
@@ -870,7 +753,7 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                     />
                                                 </div>
                                                 {row.errors.amount && <span className="field-error-text">{row.errors.amount}</span>}
-                                                {row.type === 'expense' && !isRepaymentEdit && (
+                                                {canSplit && (
                                                     <button
                                                         type="button"
                                                         className={`btn-split-toggle ${row.isSplitExpanded ? 'active' : ''}`}
@@ -881,16 +764,35 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                 )}
                                             </div>
 
-                                            {/* Cell 3: Category or Contact or From Account */}
+                                            {/* Cell 3: Category / Contact / Debt to Settle / From Account */}
                                             <div className="batch-cell cell-category">
                                                 <span className="mobile-cell-label">
-                                                    {isRepaymentEdit ? 'Category / Contact' : row.type === 'transfer' ? 'From Account' : row.type === 'debt' ? 'Contact' : 'Category'}
+                                                    {isRepaymentEdit
+                                                        ? 'Category / Contact'
+                                                        : row.type === 'settlement'
+                                                            ? 'Debt to Settle'
+                                                            : row.type === 'transfer'
+                                                                ? 'From Account'
+                                                                : row.type === 'debt'
+                                                                    ? (row.isSplitExpanded ? 'Contacts' : 'Contact')
+                                                                    : 'Category'}
                                                 </span>
                                                 {isRepaymentEdit ? (
                                                     <div className="repayment-locked-field" title="Category and contact are locked for debt repayments">
                                                         <Lock size={12} className="mr-1 inline" />
                                                         <span className="truncate">Debt Repayment · {row.contactName || transactionToEdit?.contactName || 'Linked Contact'}</span>
                                                     </div>
+                                                ) : row.type === 'settlement' ? (
+                                                    <Combobox
+                                                        value={row.debtRecordId || ''}
+                                                        onChange={(val) => handleSelectDebtToSettle(row.rowId, val)}
+                                                        options={unsettledDebtOptions}
+                                                        placeholder="Select unsettled debt..."
+                                                        hasError={!!row.errors.category}
+                                                        hasCreateAction={false}
+                                                        emptyMessage="No unsettled debts found."
+                                                        ariaLabel="Debt to Settle"
+                                                    />
                                                 ) : row.type === 'transfer' ? (
                                                     <div className="transfer-endpoint-wrapper">
                                                         <span className="transfer-dir-pill from">From</span>
@@ -918,6 +820,10 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                             hasCreateAction={false}
                                                             ariaLabel="From Account"
                                                         />
+                                                    </div>
+                                                ) : row.type === 'debt' && row.isSplitExpanded ? (
+                                                    <div className="repayment-locked-field" title="Select contacts in the Split Debt panel below">
+                                                        <span className="truncate">Split across {(row.splits || []).length} contacts</span>
                                                     </div>
                                                 ) : row.type === 'debt' ? (
                                                     <Combobox
@@ -967,8 +873,16 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
 
                                             {/* Cell 4: Account / Wallet or To Account */}
                                             <div className="batch-cell cell-account">
-                                                <span className="mobile-cell-label">{row.type === 'transfer' ? 'To Account' : 'Account / Wallet'}</span>
-                                                {row.type === 'transfer' ? (
+                                                <span className="mobile-cell-label">
+                                                    {row.type === 'transfer'
+                                                        ? (row.isSplitExpanded ? 'To Accounts' : 'To Account')
+                                                        : 'Account / Wallet'}
+                                                </span>
+                                                {row.type === 'transfer' && row.isSplitExpanded ? (
+                                                    <div className="repayment-locked-field" title="Select destination leaf accounts in the Split Transfer panel below">
+                                                        <span className="truncate">Split across {(row.splits || []).length} destination accounts</span>
+                                                    </div>
+                                                ) : row.type === 'transfer' ? (
                                                     <div className="transfer-endpoint-wrapper">
                                                         <span className="transfer-dir-pill to">To</span>
                                                         <Combobox
@@ -1074,11 +988,19 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                             )}
                                         </div>
 
-                                        {/* Split Transaction Sub-Panel */}
-                                        {row.isSplitExpanded && (
+                                        {/* Adaptive Split Sub-Panel (#28: expense, income, transfer 1-to-N, debt 1-to-N) */}
+                                        {row.isSplitExpanded && canSplit && (
                                             <div className="split-panel">
                                                 <div className="split-panel-header">
-                                                    <span>Itemized Breakdown & Receivables</span>
+                                                    <span>
+                                                        {row.type === 'income'
+                                                            ? 'Split Income Allocations'
+                                                            : row.type === 'transfer'
+                                                                ? 'Split Transfer Destinations'
+                                                                : row.type === 'debt'
+                                                                    ? 'Split Debt / Receivable Allocations'
+                                                                    : 'Itemized Breakdown & Receivables'}
+                                                    </span>
                                                     <div className="split-summary-badge">
                                                         Allocated: ₱{allocatedSum.toFixed(2)} / ₱{totalAmt.toFixed(2)}
                                                         {Math.abs(allocatedSum - totalAmt) >= 0.01 && (
@@ -1094,88 +1016,261 @@ export default function AddTransactionModal({ isOpen, onClose, transactionToEdit
                                                 )}
 
                                                 <div className="split-items-list">
-                                                    {(row.splits || []).map((split, sIdx) => (
-                                                        <div key={split.id} className="split-item-row">
-                                                            <div className="split-col-cat">
-                                                                {split.isReceivable ? (
-                                                                    <span className="receivable-pill">Receivable</span>
-                                                                ) : (
-                                                                    <Combobox
-                                                                        value={split.categoryId || split.category}
-                                                                        onChange={(val, opt) => {
-                                                                            const matchedCat = categoriesList.find(c => c.id === (opt?.id || val));
-                                                                            handleUpdateSplit(row.rowId, split.id, {
-                                                                                categoryId: matchedCat?.id || opt?.id || '',
-                                                                                category: matchedCat?.name || opt?.label || val
-                                                                            });
-                                                                        }}
-                                                                        options={expenseCategoryOptions}
-                                                                        placeholder="Split category..."
-                                                                        hasCreateAction={true}
-                                                                        onCreate={(name) => handleCreateCategory(row.rowId, 'expense', name)}
-                                                                        createPromptPrefix="Create category"
-                                                                        ariaLabel={`Split ${sIdx + 1} Category`}
-                                                                    />
-                                                                )}
-                                                            </div>
-                                                            <div className="split-col-amount">
-                                                                <div className="amount-input-wrapper">
-                                                                    <span className="currency-symbol">₱</span>
-                                                                    <input
-                                                                        type="number"
-                                                                        step="0.01"
-                                                                        placeholder="0.00"
-                                                                        value={split.amount}
-                                                                        onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
-                                                                        aria-label={`Split ${sIdx + 1} Amount`}
-                                                                    />
+                                                    {(row.splits || []).map((split, sIdx) => {
+                                                        if (row.type === 'income') {
+                                                            return (
+                                                                <div key={split.id} className="split-item-row split-item-compact">
+                                                                    <div className="split-col-cat">
+                                                                        <Combobox
+                                                                            value={split.categoryId || split.category}
+                                                                            onChange={(val, opt) => {
+                                                                                const matchedCat = categoriesList.find(c => c.id === (opt?.id || val));
+                                                                                handleUpdateSplit(row.rowId, split.id, {
+                                                                                    categoryId: matchedCat?.id || opt?.id || '',
+                                                                                    category: matchedCat?.name || opt?.label || val
+                                                                                });
+                                                                            }}
+                                                                            options={incomeCategoryOptions}
+                                                                            placeholder="Income category..."
+                                                                            hasCreateAction={true}
+                                                                            onCreate={(name) => handleCreateCategory(row.rowId, 'income', name)}
+                                                                            createPromptPrefix="Create category"
+                                                                            ariaLabel={`Split ${sIdx + 1} Income Category`}
+                                                                        />
+                                                                    </div>
+                                                                    <div className="split-col-amount">
+                                                                        <div className="amount-input-wrapper">
+                                                                            <span className="currency-symbol">₱</span>
+                                                                            <input
+                                                                                type="number"
+                                                                                step="0.01"
+                                                                                placeholder="0.00"
+                                                                                value={split.amount}
+                                                                                onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
+                                                                                aria-label={`Split ${sIdx + 1} Amount`}
+                                                                            />
+                                                                        </div>
+                                                                    </div>
+                                                                    <div className="split-col-note">
+                                                                        <input
+                                                                            type="text"
+                                                                            className="batch-text-input"
+                                                                            value={split.notes || ''}
+                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, { notes: e.target.value })}
+                                                                            placeholder="Split note (optional)..."
+                                                                            aria-label={`Split ${sIdx + 1} Note`}
+                                                                        />
+                                                                    </div>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-remove-split"
+                                                                        onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
+                                                                        aria-label="Remove split line"
+                                                                    >
+                                                                        <Trash2 size={13} />
+                                                                    </button>
                                                                 </div>
+                                                            );
+                                                        }
+
+                                                        if (row.type === 'transfer') {
+                                                            return (
+                                                                <div key={split.id} className="split-item-row split-item-compact">
+                                                                    <div className="split-col-cat">
+                                                                        <Combobox
+                                                                            value={split.toAccountId || accountsList.find(a => a.name === split.toAccount)?.id || ''}
+                                                                            onChange={(val, opt) => {
+                                                                                const found = accountsList.find(a => a.id === val);
+                                                                                handleUpdateSplit(row.rowId, split.id, {
+                                                                                    toAccountId: val,
+                                                                                    toAccount: found ? found.name : (opt?.label || ''),
+                                                                                    category: 'Transfer'
+                                                                                });
+                                                                            }}
+                                                                            options={getToAccountOptions(row)}
+                                                                            placeholder="Destination leaf account..."
+                                                                            hasCreateAction={false}
+                                                                            ariaLabel={`Split ${sIdx + 1} Destination Account`}
+                                                                        />
+                                                                    </div>
+                                                                    <div className="split-col-amount">
+                                                                        <div className="amount-input-wrapper">
+                                                                            <span className="currency-symbol">₱</span>
+                                                                            <input
+                                                                                type="number"
+                                                                                step="0.01"
+                                                                                placeholder="0.00"
+                                                                                value={split.amount}
+                                                                                onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
+                                                                                aria-label={`Split ${sIdx + 1} Amount`}
+                                                                            />
+                                                                        </div>
+                                                                    </div>
+                                                                    <div className="split-col-note">
+                                                                        <input
+                                                                            type="text"
+                                                                            className="batch-text-input"
+                                                                            value={split.notes || ''}
+                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, { notes: e.target.value })}
+                                                                            placeholder="Transfer memo (optional)..."
+                                                                            aria-label={`Split ${sIdx + 1} Transfer Memo`}
+                                                                        />
+                                                                    </div>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-remove-split"
+                                                                        onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
+                                                                        aria-label="Remove split line"
+                                                                    >
+                                                                        <Trash2 size={13} />
+                                                                    </button>
+                                                                </div>
+                                                            );
+                                                        }
+
+                                                        if (row.type === 'debt') {
+                                                            return (
+                                                                <div key={split.id} className="split-item-row split-item-compact">
+                                                                    <div className="split-col-cat">
+                                                                        <Combobox
+                                                                            value={split.contactId || ''}
+                                                                            onChange={(val, opt) => {
+                                                                                const matched = contactsList.find(c => c.id === val);
+                                                                                handleUpdateSplit(row.rowId, split.id, {
+                                                                                    contactId: val,
+                                                                                    contactName: matched?.name || opt?.label || val,
+                                                                                    isReceivable: true,
+                                                                                    debtType: row.debtType || 'receivable',
+                                                                                    category: 'Account Receivable'
+                                                                                });
+                                                                            }}
+                                                                            options={contactOptions}
+                                                                            placeholder="Select contact..."
+                                                                            hasCreateAction={true}
+                                                                            onCreate={handleCreateContactInline}
+                                                                            createPromptPrefix="Add contact"
+                                                                            ariaLabel={`Split ${sIdx + 1} Contact`}
+                                                                        />
+                                                                    </div>
+                                                                    <div className="split-col-amount">
+                                                                        <div className="amount-input-wrapper">
+                                                                            <span className="currency-symbol">₱</span>
+                                                                            <input
+                                                                                type="number"
+                                                                                step="0.01"
+                                                                                placeholder="0.00"
+                                                                                value={split.amount}
+                                                                                onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
+                                                                                aria-label={`Split ${sIdx + 1} Amount`}
+                                                                            />
+                                                                        </div>
+                                                                    </div>
+                                                                    <div className="split-col-note">
+                                                                        <input
+                                                                            type="text"
+                                                                            className="batch-text-input"
+                                                                            value={split.notes || ''}
+                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, { notes: e.target.value })}
+                                                                            placeholder="Debt note (optional)..."
+                                                                            aria-label={`Split ${sIdx + 1} Debt Note`}
+                                                                        />
+                                                                    </div>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-remove-split"
+                                                                        onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
+                                                                        aria-label="Remove split line"
+                                                                    >
+                                                                        <Trash2 size={13} />
+                                                                    </button>
+                                                                </div>
+                                                            );
+                                                        }
+
+                                                        // Default: Expense Split (5-column layout with optional "Paid for someone" A/R toggle)
+                                                        return (
+                                                            <div key={split.id} className="split-item-row">
+                                                                <div className="split-col-cat">
+                                                                    {split.isReceivable ? (
+                                                                        <span className="receivable-pill">Receivable</span>
+                                                                    ) : (
+                                                                        <Combobox
+                                                                            value={split.categoryId || split.category}
+                                                                            onChange={(val, opt) => {
+                                                                                const matchedCat = categoriesList.find(c => c.id === (opt?.id || val));
+                                                                                handleUpdateSplit(row.rowId, split.id, {
+                                                                                    categoryId: matchedCat?.id || opt?.id || '',
+                                                                                    category: matchedCat?.name || opt?.label || val
+                                                                                });
+                                                                            }}
+                                                                            options={expenseCategoryOptions}
+                                                                            placeholder="Split category..."
+                                                                            hasCreateAction={true}
+                                                                            onCreate={(name) => handleCreateCategory(row.rowId, 'expense', name)}
+                                                                            createPromptPrefix="Create category"
+                                                                            ariaLabel={`Split ${sIdx + 1} Category`}
+                                                                        />
+                                                                    )}
+                                                                </div>
+                                                                <div className="split-col-amount">
+                                                                    <div className="amount-input-wrapper">
+                                                                        <span className="currency-symbol">₱</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            step="0.01"
+                                                                            placeholder="0.00"
+                                                                            value={split.amount}
+                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
+                                                                            aria-label={`Split ${sIdx + 1} Amount`}
+                                                                        />
+                                                                    </div>
+                                                                </div>
+                                                                <div className="split-col-receivable">
+                                                                    <label className="split-receivable-checkbox">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={split.isReceivable}
+                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, {
+                                                                                isReceivable: e.target.checked,
+                                                                                category: e.target.checked ? 'Account Receivable' : (row.category || 'Food & Dining')
+                                                                            })}
+                                                                        />
+                                                                        <span>Paid for someone</span>
+                                                                    </label>
+                                                                </div>
+                                                                <div className="split-col-contact">
+                                                                    {split.isReceivable ? (
+                                                                        <Combobox
+                                                                            value={split.contactId || ''}
+                                                                            onChange={(val, opt) => {
+                                                                                const matched = contactsList.find(c => c.id === val);
+                                                                                handleUpdateSplit(row.rowId, split.id, {
+                                                                                    contactId: val,
+                                                                                    contactName: matched?.name || opt?.label || val
+                                                                                });
+                                                                            }}
+                                                                            options={contactOptions}
+                                                                            placeholder="Select contact..."
+                                                                            hasCreateAction={true}
+                                                                            onCreate={handleCreateContactInline}
+                                                                            createPromptPrefix="Add contact"
+                                                                            ariaLabel={`Split ${sIdx + 1} Contact`}
+                                                                        />
+                                                                    ) : (
+                                                                        <div className="split-contact-placeholder">Personal expense</div>
+                                                                    )}
+                                                                </div>
+                                                                <button
+                                                                    type="button"
+                                                                    className="btn-remove-split"
+                                                                    onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
+                                                                    aria-label="Remove split line"
+                                                                >
+                                                                    <Trash2 size={13} />
+                                                                </button>
                                                             </div>
-                                                            <div className="split-col-receivable">
-                                                                <label className="split-receivable-checkbox">
-                                                                    <input
-                                                                        type="checkbox"
-                                                                        checked={split.isReceivable}
-                                                                        onChange={(e) => handleUpdateSplit(row.rowId, split.id, {
-                                                                            isReceivable: e.target.checked,
-                                                                            category: e.target.checked ? 'Account Receivable' : (row.category || 'Food & Dining')
-                                                                        })}
-                                                                    />
-                                                                    <span>Paid for someone</span>
-                                                                </label>
-                                                            </div>
-                                                            <div className="split-col-contact">
-                                                                {split.isReceivable ? (
-                                                                    <Combobox
-                                                                        value={split.contactId || ''}
-                                                                        onChange={(val, opt) => {
-                                                                            const matched = contactsList.find(c => c.id === val);
-                                                                            handleUpdateSplit(row.rowId, split.id, {
-                                                                                contactId: val,
-                                                                                contactName: matched?.name || opt?.label || val
-                                                                            });
-                                                                        }}
-                                                                        options={contactOptions}
-                                                                        placeholder="Select contact..."
-                                                                        hasCreateAction={true}
-                                                                        onCreate={handleCreateContactInline}
-                                                                        createPromptPrefix="Add contact"
-                                                                        ariaLabel={`Split ${sIdx + 1} Contact`}
-                                                                    />
-                                                                ) : (
-                                                                    <div className="split-contact-placeholder">Personal expense</div>
-                                                                )}
-                                                            </div>
-                                                            <button
-                                                                type="button"
-                                                                className="btn-remove-split"
-                                                                onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
-                                                                aria-label="Remove split line"
-                                                            >
-                                                                <Trash2 size={13} />
-                                                            </button>
-                                                        </div>
-                                                    ))}
+                                                        );
+                                                    })}
                                                 </div>
 
                                                 <button

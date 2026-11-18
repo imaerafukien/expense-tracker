@@ -20,17 +20,15 @@ import { formatCurrency } from '../utils/formatters';
 import { getInvestments, subscribeToSubscriptionPools } from '../firebase/db';
 import type { InvestmentHolding } from '../firebase/db';
 import type { SubscriptionPool } from '../types/accounting';
-import { getCategoryAmounts, getReceivableSplitAmount } from '../utils/categoryAggregation';
 import {
-    isEscrowFinancingTransaction,
-    getEscrowBillOffsetAmount,
-    aggregateUnearnedRevenueLiability
-} from '../utils/escrowAccounting';
+    classifyTransactionCashFlow,
+    summarizeOperatingCashFlow
+} from '../utils/categoryAggregation';
+import { aggregateUnearnedRevenueLiability } from '../utils/escrowAccounting';
 import { getLeafAccounts } from '../utils/accountHierarchy';
 import {
     buildHierarchicalCategoryBreakdown,
     buildHierarchicalMatrixRows,
-    type CategoryAmountEntry,
     type MatrixAmountEntry
 } from '../utils/categoryTree';
 import {
@@ -93,110 +91,34 @@ export default function InsightsPage() {
     // 1. INCOME STATEMENT CALCULATIONS
     // -------------------------------------------------------------------------
     const incomeStatement = useMemo(() => {
-        const revenueEntries: CategoryAmountEntry[] = [];
-        const expenseEntries: CategoryAmountEntry[] = [];
-        let totalRevenue = 0;
-        let totalExpense = 0;
-        let debtCollectionsInflows = 0;
-        let debtRepaymentsOutflows = 0;
-        let debtBorrowingsInflows = 0;
-        let debtAdvancesOutflows = 0;
-        let investmentWithdrawalsInflows = 0;
-        let investmentContributionsOutflows = 0;
+        const summary = summarizeOperatingCashFlow(periodTransactions);
 
-        periodTransactions.forEach(t => {
-            // GAAP Treatment: Debt principal settlements, Debt/Receivable advances/borrowings, and Investment Capital Transfers are Balance Sheet financing flows, not operating P&L
-            if (t.category === 'Debt Repayment') {
-                if (t.type === 'income') {
-                    debtCollectionsInflows += t.amount;
-                } else if (t.type === 'expense') {
-                    debtRepaymentsOutflows += t.amount;
-                }
-                return;
-            }
-            if (t.category === 'Debt / Receivable' || t.debtType) {
-                if (t.type === 'expense' || t.debtType === 'receivable') {
-                    debtAdvancesOutflows += t.amount;
-                } else if (t.type === 'income' || t.debtType === 'payable') {
-                    debtBorrowingsInflows += t.amount;
-                }
-                return;
-            }
-            if (t.category === 'Investments') {
-                if (t.type === 'income') {
-                    investmentWithdrawalsInflows += t.amount;
-                } else if (t.type === 'expense') {
-                    investmentContributionsOutflows += t.amount;
-                }
-                return;
-            }
-            if (isEscrowFinancingTransaction(t)) {
-                if (t.type === 'income') {
-                    debtBorrowingsInflows += t.amount;
-                } else if (t.type === 'expense') {
-                    debtRepaymentsOutflows += t.amount;
-                }
-                return;
-            }
-
-            if (t.type === 'income') {
-                totalRevenue += t.amount;
-                revenueEntries.push({
-                    categoryName: t.category,
-                    categoryId: t.categoryId,
-                    amount: t.amount
-                });
-            } else if (t.type === 'expense') {
-                const nonOpOffset = getReceivableSplitAmount(t) + getEscrowBillOffsetAmount(t);
-                const operatingAmount = Math.max(0, t.amount - nonOpOffset);
-                totalExpense += operatingAmount;
-                if (nonOpOffset > 0) {
-                    debtAdvancesOutflows += nonOpOffset;
-                }
-
-                const categoryBreakdown = getCategoryAmounts(t);
-                categoryBreakdown.forEach(({ category, categoryId, amount }) => {
-                    expenseEntries.push({
-                        categoryName: category,
-                        categoryId,
-                        amount
-                    });
-                });
-            }
-        });
-
-        const revenues = buildHierarchicalCategoryBreakdown(categories, revenueEntries, {
+        const revenues = buildHierarchicalCategoryBreakdown(categories, summary.revenueEntries, {
             filterType: 'income',
-            totalSum: totalRevenue
+            totalSum: summary.operatingIncome
         });
 
-        const expenses = buildHierarchicalCategoryBreakdown(categories, expenseEntries, {
+        const expenses = buildHierarchicalCategoryBreakdown(categories, summary.expenseEntries, {
             filterType: 'expense',
-            totalSum: totalExpense
+            totalSum: summary.operatingExpense
         });
-
-        const netIncome = totalRevenue - totalExpense;
-        const savingsRate = totalRevenue > 0 ? (netIncome / totalRevenue) * 100 : 0;
-        const financingInflows = debtCollectionsInflows + investmentWithdrawalsInflows + debtBorrowingsInflows;
-        const financingOutflows = debtRepaymentsOutflows + investmentContributionsOutflows + debtAdvancesOutflows;
-        const netCashFlow = netIncome + financingInflows - financingOutflows;
 
         return {
             revenues,
-            totalRevenue,
+            totalRevenue: summary.operatingIncome,
             expenses,
-            totalExpense,
-            netIncome,
-            savingsRate,
-            financingInflows,
-            financingOutflows,
-            debtCollectionsInflows,
-            debtRepaymentsOutflows,
-            debtBorrowingsInflows,
-            debtAdvancesOutflows,
-            investmentWithdrawalsInflows,
-            investmentContributionsOutflows,
-            netCashFlow
+            totalExpense: summary.operatingExpense,
+            netIncome: summary.netSavings,
+            savingsRate: summary.savingsRate,
+            financingInflows: summary.financingInflows,
+            financingOutflows: summary.financingOutflows,
+            debtCollectionsInflows: summary.debtCollectionsInflows,
+            debtRepaymentsOutflows: summary.debtRepaymentsOutflows,
+            debtBorrowingsInflows: summary.debtBorrowingsInflows,
+            debtAdvancesOutflows: summary.debtAdvancesOutflows,
+            investmentWithdrawalsInflows: summary.investmentWithdrawalsInflows,
+            investmentContributionsOutflows: summary.investmentContributionsOutflows,
+            netCashFlow: summary.netCashFlow
         };
     }, [periodTransactions, categories]);
 
@@ -306,23 +228,24 @@ export default function InsightsPage() {
             const d = tx.date instanceof Date ? tx.date : new Date(tx.date);
             const m = d.getMonth();
             if (m >= 0 && m < 12) {
-                // Debt repayments, Debt/Receivable advances/borrowings, Investment capital transfers, and Escrow financing are financing / balance sheet flows, not operating revenue or expense
-                if (tx.category === 'Debt Repayment' || tx.category === 'Debt / Receivable' || tx.debtType || tx.category === 'Investments' || isEscrowFinancingTransaction(tx)) return;
+                const classified = classifyTransactionCashFlow(tx);
+                if (!classified.isOperating) return;
 
-                if (tx.type === 'income') {
-                    monthlyStats[m].income += tx.amount;
-                    incomeEntries.push({
-                        categoryName: tx.category || 'Salary / Income',
-                        categoryId: tx.categoryId,
-                        month: m,
-                        amount: tx.amount
+                if (classified.operatingIncome > 0) {
+                    monthlyStats[m].income += classified.operatingIncome;
+                    classified.incomeBreakdown.forEach(({ category, categoryId, amount }) => {
+                        incomeEntries.push({
+                            categoryName: category || 'Salary / Income',
+                            categoryId,
+                            month: m,
+                            amount
+                        });
                     });
-                } else if (tx.type === 'expense') {
-                    const nonOpOffset = getReceivableSplitAmount(tx) + getEscrowBillOffsetAmount(tx);
-                    const operatingAmount = Math.max(0, tx.amount - nonOpOffset);
-                    monthlyStats[m].expense += operatingAmount;
-                    const categoryBreakdown = getCategoryAmounts(tx);
-                    categoryBreakdown.forEach(({ category, categoryId, amount }) => {
+                }
+
+                if (classified.operatingExpense > 0 || classified.expenseBreakdown.length > 0) {
+                    monthlyStats[m].expense += classified.operatingExpense;
+                    classified.expenseBreakdown.forEach(({ category, categoryId, amount }) => {
                         expenseEntries.push({
                             categoryName: category || 'General Expense',
                             categoryId,

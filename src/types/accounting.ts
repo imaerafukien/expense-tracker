@@ -116,11 +116,27 @@ export type DebtType = 'receivable' | 'payable';
  */
 export type DebtStatus = 'pending' | 'partial' | 'settled';
 
+/**
+ * @purpose Supported transaction entry modes in AddTransactionModal (including debt creation and inline debt settlement).
+ */
+export type TransactionDraftMode = 'expense' | 'income' | 'transfer' | 'debt' | 'settlement';
+
+/**
+ * @purpose Supported ledger sort keys for SOA transaction table (#15).
+ */
+export type LedgerSortBy = 'date' | 'createdAt';
+
+/**
+ * @purpose Sort direction for SOA transaction table (#15).
+ */
+export type LedgerSortOrder = 'desc' | 'asc';
+
 // -----------------------------------------------------------------------------
-// CategorySplit: Itemized breakdown line with Accounts Receivable attribution
+// CategorySplit: Itemized breakdown line with multi-type split & A/R attribution
 // -----------------------------------------------------------------------------
 /**
- * @purpose Itemized breakdown line within a transaction with optional Accounts Receivable attribution.
+ * @purpose Itemized breakdown line within a transaction supporting multi-category expense/income splits,
+ *          1-to-N transfer destination splits (#28), and 1-to-N counterparty debt/receivable splits (#28).
  */
 export interface CategorySplit {
     id?: string;
@@ -128,10 +144,13 @@ export interface CategorySplit {
     categoryId?: string;
     amount: number;
     notes?: string;
-    isReceivable?: boolean;        // True if this line item was paid for someone else
-    contactId?: string;           // Target contact who owes the user money
-    contactName?: string;         // Cached display name
-    debtRecordId?: string;        // Linked debt_records document ID
+    isReceivable?: boolean;        // True if this line item creates a linked debt_record
+    debtType?: DebtType;           // 'receivable' (default for expense splits) | 'payable' (for borrowed debt splits)
+    contactId?: string;            // Target contact who owes or is owed money
+    contactName?: string;          // Cached contact display name
+    debtRecordId?: string;         // Linked debt_records document ID
+    toAccountId?: string;          // Destination leaf account ID for transfer splits (#28)
+    toAccount?: string;            // Destination leaf account display name for transfer splits (#28)
 }
 
 /**

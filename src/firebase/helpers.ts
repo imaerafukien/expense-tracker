@@ -411,3 +411,127 @@ export function calculateContactBalanceAfterPaymentEdit(
     return Math.round((currentBalance + delta) * 100) / 100;
 }
 
+/**
+ * @purpose Parses a Firestore Timestamp, JS Date, ISO string, or numeric epoch into a JS Date, or returns undefined if empty/invalid.
+ *
+ * @primitive TimestampHydration (Domain: EXP)
+ * @sideEffects Pure conversion; zero mutations.
+ */
+function toOptionalDate(raw: unknown): Date | undefined {
+    if (raw === undefined || raw === null) {
+        return undefined;
+    }
+    if (raw instanceof Date) {
+        return isNaN(raw.getTime()) ? undefined : raw;
+    }
+    if (typeof raw === 'object' && typeof (raw as { toDate?: unknown }).toDate === 'function') {
+        const converted = (raw as { toDate: () => Date }).toDate();
+        return converted instanceof Date && !isNaN(converted.getTime()) ? converted : undefined;
+    }
+    if (typeof raw === 'string' || typeof raw === 'number') {
+        const parsed = new Date(raw);
+        return isNaN(parsed.getTime()) ? undefined : parsed;
+    }
+    return undefined;
+}
+
+/**
+ * @purpose Hydrates a raw Firestore transaction document payload into a typed Transaction object,
+ *          converting both `date` and `createdAt` Firestore Timestamps/strings into JavaScript Date instances.
+ *
+ * @primitive Transaction (Domain: EXP)
+ * @invariant Never drops `createdAt`; safely handles Firestore Timestamp (.toDate()), Date, ISO string, or undefined.
+ * @sideEffects Pure transformation; zero mutations.
+ *
+ * @param id Firestore document ID.
+ * @param data Raw document data payload.
+ * @returns Hydrated object with `id`, `date: Date`, and `createdAt?: Date`.
+ */
+export function hydrateTransactionData<T extends Record<string, unknown>>(
+    id: string,
+    data: T
+): T & { id: string; date: Date; createdAt?: Date } {
+    const hydratedDate = toOptionalDate(data.date) ?? new Date();
+    const hydratedCreatedAt = toOptionalDate(data.createdAt);
+
+    return {
+        ...data,
+        id,
+        date: hydratedDate,
+        createdAt: hydratedCreatedAt
+    };
+}
+
+/**
+ * @purpose Computes net double-entry balance deltas for all leaf accounts touched by a transaction,
+ *          supporting 1-to-1 transfers, 1-to-N split transfers (#28), debt creation, and standard income/expense flows.
+ *
+ * @primitive BalanceDelta (Domain: EXP)
+ * @invariant For 1-to-N transfer splits, source account is adjusted by total tx.amount (isDestination=false)
+ *            and each split destination account is adjusted by split.amount (isDestination=true).
+ * @sideEffects Pure calculation; zero mutations.
+ *
+ * @param tx Transaction entity (or partial transaction with type, amount, accountId, toAccountId, categorySplits).
+ * @param getAccountType Lookup callback returning the AccountType ('bank' | 'wallet' | 'cash' | 'credit') for an accountId.
+ * @param invert When true, negates all computed deltas to roll back a previous transaction state.
+ * @returns Map of accountId -> signed rounded balance delta (non-zero entries only).
+ */
+export function getTransactionAccountDeltas(
+    tx: {
+        type: 'income' | 'expense' | 'transfer';
+        amount: number;
+        accountId?: string;
+        toAccountId?: string;
+        categorySplits?: Array<{ toAccountId?: string; amount: number }>;
+    },
+    getAccountType: (accountId: string) => 'bank' | 'wallet' | 'cash' | 'credit' | undefined,
+    invert: boolean = false
+): Map<string, number> {
+    const rawDeltas = new Map<string, number>();
+
+    if (typeof tx.amount !== 'number' || !Number.isFinite(tx.amount)) {
+        return rawDeltas;
+    }
+
+    const accumulate = (accountId: string | undefined, delta: number) => {
+        if (!accountId || !Number.isFinite(delta)) return;
+        const signed = invert ? -delta : delta;
+        rawDeltas.set(accountId, (rawDeltas.get(accountId) || 0) + signed);
+    };
+
+    if (tx.accountId) {
+        const sourceType = getAccountType(tx.accountId);
+        const sourceDelta = calculateAccountBalanceDelta(sourceType, tx.type, tx.amount, false);
+        accumulate(tx.accountId, sourceDelta);
+    }
+
+    if (tx.type === 'transfer') {
+        const splitDestinations = (tx.categorySplits || []).filter(
+            (split) => Boolean(split.toAccountId) && typeof split.amount === 'number' && Number.isFinite(split.amount) && split.amount > 0
+        );
+
+        if (splitDestinations.length > 0) {
+            for (const split of splitDestinations) {
+                const destId = split.toAccountId!;
+                const destType = getAccountType(destId);
+                const destDelta = calculateAccountBalanceDelta(destType, 'transfer', split.amount, true);
+                accumulate(destId, destDelta);
+            }
+        } else if (tx.toAccountId) {
+            const destType = getAccountType(tx.toAccountId);
+            const destDelta = calculateAccountBalanceDelta(destType, 'transfer', tx.amount, true);
+            accumulate(tx.toAccountId, destDelta);
+        }
+    }
+
+    const result = new Map<string, number>();
+    for (const [accId, delta] of rawDeltas.entries()) {
+        const rounded = Math.round(delta * 100) / 100;
+        if (rounded !== 0) {
+            result.set(accId, rounded);
+        }
+    }
+
+    return result;
+}
+
