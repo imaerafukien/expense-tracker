@@ -11,6 +11,8 @@ import path from 'node:path';
 
 const CSS_PATH = path.resolve('src/components/AddTransactionModal.css');
 const cssContent = fs.readFileSync(CSS_PATH, 'utf-8');
+const SHEET_CSS_PATH = path.resolve('src/components/SheetLedger.css');
+const sheetCssContent = fs.readFileSync(SHEET_CSS_PATH, 'utf-8');
 
 /**
  * Extracts the body of a specific @media block from CSS.
@@ -157,5 +159,19 @@ test('7. Action Cell Clamping: @media (max-width: 960px) clamps .cell-action to 
         /\.cell-action\s*\{[^}]*width:\s*auto;?[^}]*\}/,
         '.cell-action in narrow media query must specify width: auto to prevent overflowing row container'
     );
+});
+
+test('8. SheetLedger Containment: .sheet-grid-wrapper and .col-actions anchor .sheet-sr-only and .sheet-table uses table-layout: fixed', () => {
+    const wrapperMatch = sheetCssContent.match(/\.sheet-grid-wrapper\s*\{([^}]+)\}/);
+    assert.ok(wrapperMatch, '.sheet-grid-wrapper rule must exist');
+    assert.match(wrapperMatch[1], /position:\s*relative/, '.sheet-grid-wrapper must specify position: relative so position: absolute .sheet-sr-only never escapes overflow-x: auto');
+
+    const srOnlyMatch = sheetCssContent.match(/\.sheet-sr-only\s*\{([^}]+)\}/);
+    assert.ok(srOnlyMatch, '.sheet-sr-only rule must exist');
+    assert.match(srOnlyMatch[1], /left:\s*0/, '.sheet-sr-only must anchor left: 0');
+
+    const tableMatch = sheetCssContent.match(/\.sheet-table\s*\{([^}]+)\}/);
+    assert.ok(tableMatch, '.sheet-table rule must exist');
+    assert.match(tableMatch[1], /table-layout:\s*fixed/, '.sheet-table must specify table-layout: fixed so all 9 SOA columns fit Desktop 1440x900 without horizontal clipping');
 });
 

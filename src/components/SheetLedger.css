@@ -5,6 +5,7 @@
  */
 
 .sheet-ledger-container {
+    position: relative;
     background: var(--canvas-subtle, #161b22);
     border: 1px solid var(--border-default, #30363d);
     border-radius: 8px;
@@ -12,11 +13,14 @@
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
     display: flex;
     flex-direction: column;
+    min-width: 0;
     max-width: 100%;
 }
 
 .sheet-sr-only {
     position: absolute;
+    left: 0;
+    top: 0;
     width: 1px;
     height: 1px;
     padding: 0;
@@ -127,8 +131,10 @@
    ========================================================================= */
 
 .sheet-grid-wrapper {
+    position: relative;
     overflow-x: auto;
     width: 100%;
+    min-width: 0;
     max-inline-size: 100%;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: thin;
@@ -140,8 +146,10 @@
 }
 
 .sheet-table {
+    position: relative;
+    table-layout: fixed;
     width: 100%;
-    min-inline-size: 1040px;
+    min-inline-size: 980px;
     border-collapse: collapse;
     font-size: 0.84rem;
     text-align: left;
@@ -152,7 +160,7 @@
    ========================================================================= */
 
 .sheet-header-row th {
-    padding: 0.45rem 0.6rem;
+    padding: 0.45rem 0.5rem;
     background: rgba(0, 0, 0, 0.35);
     border-bottom: 1px solid var(--border-default, #30363d);
     color: var(--fg-muted, #8b949e);
@@ -164,9 +172,9 @@
     user-select: none;
 }
 
-/* Column Width Specifications */
+/* Column Width Specifications (fits 100% inside 1124px Desktop grid without clipping) */
 .col-index {
-    width: 44px;
+    width: 38px;
     text-align: center;
     color: var(--fg-muted, #8b949e);
     font-size: 0.72rem;
@@ -175,9 +183,9 @@
 }
 
 .col-date {
-    width: 112px;
+    width: 98px;
     font-family: var(--font-mono, monospace);
-    font-size: 0.77rem;
+    font-size: 0.75rem;
     color: var(--fg-muted, #8b949e);
     white-space: nowrap;
 }
@@ -194,48 +202,46 @@
 }
 
 .col-name {
-    min-width: 145px;
-    max-width: 210px;
+    width: 13%;
 }
 
 .name-cell-content {
     display: flex;
     align-items: center;
-    gap: 0.4rem;
+    gap: 0.35rem;
     min-width: 0;
-    max-width: 190px;
+    max-width: 100%;
 }
 
 .col-desc {
-    min-width: 220px;
-    max-width: 340px;
+    width: 19%;
 }
 
 .col-category {
-    width: 165px;
+    width: 13%;
 }
 
 .col-account {
-    width: 170px;
+    width: 13%;
 }
 
 .col-debit,
 .col-credit {
-    width: 118px;
+    width: 96px;
     text-align: right;
     font-family: var(--font-mono, monospace);
     font-weight: 700;
-    padding-right: 0.85rem !important;
+    padding-right: 0.65rem !important;
     white-space: nowrap;
 }
 
 .col-notes {
-    min-width: 135px;
-    max-width: 210px;
+    width: 10%;
 }
 
 .col-actions {
-    width: 72px;
+    position: relative;
+    width: 60px;
     text-align: center;
 }
 
