@@ -369,6 +369,22 @@ The copilot agent must enforce these rules at all times:
 
 ---
 
+### F19: Accounting Period Selection & Current-Month Default
+
+**Status**: ✅ Completed
+
+**Description**: Defaults the application-wide accounting period (`PeriodContext` & `PeriodSelector`) to the current local calendar month and fiscal year on initial arrival, fresh login, and browser refresh, while keeping in-session SPA route transitions synchronized and dynamically expanding selectable fiscal years. Related to GitHub Issue [#34](https://github.com/imaerafukien/expense-tracker/issues/34) / Linear `AGE-34`.
+
+**Acceptance Criteria**:
+- [x] Current local calendar month (`1-12`) & fiscal year resolved via local `Date` getters (never UTC `.toISOString()`), preventing UTC+8 midnight rollover drift
+- [x] `PeriodContext` initializes to current month & fiscal year on mount/login/browser refresh without `localStorage` period persistence, clearing any legacy `expense_tracker_accounting_period` key once on mount
+- [x] In-session SPA navigation (`Home` ↔ `Insights`) preserves the active selected period until refresh or re-login
+- [x] `availableYears` dynamically combines `[currentYear - 2 .. currentYear + 1]` with distinct valid years present in user transactions (always including `currentYear` before Firestore hydration completes)
+- [x] `PeriodSelector` aligns `.period-months-track`, exposes `aria-pressed` state on `All Year` and month buttons, auto-scrolls the active tab into view on narrow viewports, and maintains zero horizontal page overflow across Desktop, Tablet, and Mobile
+
+
+---
+
 ## Evaluation & Testing Spec
 
 ### Copilot Evals
