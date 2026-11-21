@@ -210,7 +210,7 @@ export default function InvestmentsPage() {
             {
                 id: '',
                 label: '-- No Account Sync --',
-                sublabel: 'Update holding only (no bank balance or ledger entry)'
+                sublabel: 'Historical backfill or untracked account (no bank or fee sync)'
             }
         ];
         const hierarchy = buildAccountHierarchy(

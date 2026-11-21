@@ -985,22 +985,15 @@ export function formatInvestmentLogNetPreview(params: {
     const cleanFeeCategory = sanitizeText(params.feeCategory, 100) || DEFAULT_INVESTMENT_FEE_CATEGORY;
 
     if (!hasAccount) {
-        const detailText = principalAmount > 0
-            ? params.type === 'contribution'
-                ? `Adds ${formatCurrency(principalAmount)} to holding cost basis and current value.`
-                : params.type === 'dividend'
-                    ? `Records ${formatCurrency(principalAmount)} dividend payout on holding metrics only.`
-                    : `Deducts ${formatCurrency(principalAmount)} from holding current value.`
-            : 'Holding-only event; link a leaf account above to sync cash balances and record fees.';
-
         return {
             hasAccount: false,
             principalAmount,
             feeAmount: 0,
             netAccountAmount: 0,
             direction: 'none',
-            summaryText: 'Holding-only update (no account balance or ledger sync)',
-            detailText
+            summaryText: 'Holding-only update (no account or fee sync)',
+            detailText:
+                'Best for historical backfills or untracked accounts. No bank balance or ledger transaction is recorded (log standalone fees via Home → Add Transaction).'
         };
     }
 

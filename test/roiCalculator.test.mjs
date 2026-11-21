@@ -647,6 +647,11 @@ test('18. Unified calculatePortfolioMetrics matches single-holding XIRR/yield, i
     assert.strictEqual(unlinkedPreview.direction, 'none');
     assert.strictEqual(unlinkedPreview.feeAmount, 0);
     assert.strictEqual(unlinkedPreview.netAccountAmount, 0);
+    assert.strictEqual(unlinkedPreview.summaryText, 'Holding-only update (no account or fee sync)');
+    assert.strictEqual(
+        unlinkedPreview.detailText,
+        'Best for historical backfills or untracked accounts. No bank balance or ledger transaction is recorded (log standalone fees via Home → Add Transaction).'
+    );
 });
 
 test('19. Modal CSS Containment Regression: .inv-modal-overlay owns overflow-y: auto and .inv-modal-content uses overflow: visible', () => {
