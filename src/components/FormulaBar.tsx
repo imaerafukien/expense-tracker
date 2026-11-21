@@ -220,7 +220,7 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
                             ref={inputRef}
                             type="text"
                             className="formula-input"
-                            placeholder="Filter sheet by merchant, account, category, notes, or amount..."
+                            placeholder="Filter sheet by merchant, details, account, category, notes, or amount..."
                             value={filterQuery}
                             onChange={(e) => onFilterChange(e.target.value)}
                         />

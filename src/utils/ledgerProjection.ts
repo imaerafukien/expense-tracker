@@ -1,7 +1,7 @@
 /**
  * @purpose Pure Statement of Accounts (SOA) Ledger Projection and Deterministic Sorting Engine (#15).
  *          Transforms raw Transaction entities into the 9-column Statement of Accounts layout
- *          (No. | Date | Name | Transaction Details | Analysis | Accounts | Debit | Credit | Notes)
+ *          (No. | Date | Name | Transaction Details | Category | Accounts | Debit | Credit | Notes)
  *          and sorts deterministically by Transaction Date or Created Date without mutating input arrays.
  *
  * @primitive LedgerProjection (Domain: EXP)
@@ -28,7 +28,7 @@ export type ProjectionCategoryRef = Pick<Category, 'id' | 'name' | 'color'> | Pi
 
 /**
  * @purpose Projected Statement of Accounts (SOA) row conforming to the original 9-column ledger layout (#15):
- *          No. | Date | Name | Transaction Details | Analysis | Accounts | Debit | Credit | Notes
+ *          No. | Date | Name | Transaction Details | Category | Accounts | Debit | Credit | Notes
  */
 export interface SoaLedgerRowProjection {
     id: string;
@@ -37,8 +37,9 @@ export interface SoaLedgerRowProjection {
     dateFormatted: string;         // e.g. "Nov 18, 2026"
     createdAtFormatted?: string;   // e.g. "Nov 18, 2026 20:14"
     name: string;                  // Counterparty / Merchant / Contact / Pool name
-    transactionDetails: string;    // Itemized / transfer / debt detail description
-    analysis: string;              // Accounting analysis / category label
+    transactionDetails: string;    // User-typed tx.transactionDetails?.trim() || "—"
+    category: string;              // Accounting category label (Column 5: Category)
+    analysis: string;              // Backward-compatible alias equal to `category`
     categoryColor?: string;        // Calibrated Primer swatch hex color
     accountsLabel: string;         // e.g. "GCash", "BPI → GCash", "BPI → 3 accounts"
     debitAmount: number | null;    // Populated for income (+account) and transfer (+destination)
@@ -70,13 +71,6 @@ function toTimestampMs(value: unknown): number | null {
         return isNaN(parsed.getTime()) ? null : parsed.getTime();
     }
     return null;
-}
-
-/**
- * @purpose Formats a numeric currency value for inline split detail summaries without symbol ambiguity.
- */
-function formatInlineAmount(amount: number): string {
-    return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 /**
@@ -123,67 +117,21 @@ function resolveCounterpartyName(tx: Transaction): string {
 }
 
 /**
- * @purpose Resolves descriptive transaction details for the SOA Transaction Details column.
+ * @purpose Resolves the user-typed transaction details for the SOA Transaction Details column (#39 / AGE-40).
+ *
+ * @primitive LedgerProjection (Domain: EXP)
+ * @invariant Strictly returns `tx.transactionDetails?.trim() || '—'`. Never falls back to `tx.note`,
+ *            `tx.category`, `'Standard Entry'`, or auto-generated summaries when blank or erased.
+ * @sideEffects Pure projection; zero mutations.
  */
-function resolveTransactionDetails(tx: Transaction, accountsLabel: string): string {
-    if (tx.type === 'transfer') {
-        const splitDestinations = (tx.categorySplits || []).filter(
-            (split) => Boolean(split.toAccountId || split.toAccount)
-        );
-        if (splitDestinations.length > 0) {
-            return splitDestinations
-                .map((split) => `${split.toAccount || 'Account'} (${formatInlineAmount(split.amount)})`)
-                .join(' · ');
-        }
-        return accountsLabel;
-    }
-
-    if (tx.categorySplits && tx.categorySplits.length > 0) {
-        return tx.categorySplits
-            .map((split) => {
-                const label = split.isReceivable
-                    ? `${split.contactName || 'Contact'} (${split.debtType === 'payable' ? 'Payable' : 'A/R'})`
-                    : (split.category || 'Split');
-                return `${label} ${formatInlineAmount(split.amount)}`;
-            })
-            .join(' · ');
-    }
-
-    if (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) {
-        const preview = tx.itemizedBreakdown
-            .slice(0, 3)
-            .map((item) => item.name)
-            .filter(Boolean)
-            .join(', ');
-        const suffix = tx.itemizedBreakdown.length > 3 ? ` +${tx.itemizedBreakdown.length - 3} more` : '';
-        return preview ? `${tx.itemizedBreakdown.length} items: ${preview}${suffix}` : `${tx.itemizedBreakdown.length} itemized items`;
-    }
-
-    if (tx.category === 'Debt Repayment' || tx.debtPaymentId) {
-        const actionVerb = tx.debtType === 'payable' ? 'Repaid to' : 'Collected from';
-        return `${actionVerb} ${tx.contactName || 'contact'}`;
-    }
-
-    if (tx.category === 'Debt / Receivable' || tx.debtType) {
-        const actionVerb = tx.debtType === 'payable' ? 'Borrowed from' : 'Lent to';
-        return `${actionVerb} ${tx.contactName || 'contact'}`;
-    }
-
-    if (tx.escrowEntryType) {
-        const poolPrefix = tx.escrowPoolName ? `${tx.escrowPoolName}: ` : '';
-        const modeLabel = tx.escrowEntryType === 'deposit'
-            ? 'Advance Escrow Deposit'
-            : tx.escrowEntryType === 'bill_drawdown'
-                ? 'Master Bill Drawdown'
-                : 'Escrow Refund';
-        return `${poolPrefix}${modeLabel}`;
-    }
-
-    return tx.note?.trim() || tx.category?.trim() || 'Standard Entry';
+export function resolveTransactionDetails(
+    tx: Pick<Transaction, 'transactionDetails'>
+): string {
+    return tx.transactionDetails?.trim() || '—';
 }
 
 /**
- * @purpose Resolves the accounting analysis / category label for the SOA Analysis column.
+ * @purpose Resolves the accounting category label for the SOA Category column.
  */
 function resolveAnalysisLabel(tx: Transaction): string {
     if (tx.type === 'transfer') {
@@ -246,7 +194,7 @@ export function sortLedgerTransactions(
 
 /**
  * @purpose Projects a Transaction entity into the 9-column Statement of Accounts (SOA) row structure (#15):
- *          No. | Date | Name | Transaction Details | Analysis | Accounts | Debit | Credit | Notes
+ *          No. | Date | Name | Transaction Details | Category | Accounts | Debit | Credit | Notes
  *
  * @primitive LedgerProjection (Domain: EXP)
  * @invariant 1. Income rows populate Debit (account inflow) and leave Credit null.
@@ -280,14 +228,15 @@ export function projectSoaLedgerRow(
 
     const accountsLabel = resolveAccountsLabel(tx);
     const name = resolveCounterpartyName(tx);
-    const transactionDetails = resolveTransactionDetails(tx, accountsLabel);
-    const analysis = resolveAnalysisLabel(tx);
+    const transactionDetails = resolveTransactionDetails(tx);
+    const category = resolveAnalysisLabel(tx);
+    const analysis = category;
 
     let categoryColor: string | undefined;
     if (categories && categories.length > 0 && tx.type !== 'transfer') {
         const matchedCat = tx.categoryId
             ? categories.find((c) => c.id === tx.categoryId)
-            : categories.find((c) => c.name.toLowerCase() === analysis.toLowerCase());
+            : categories.find((c) => c.name.toLowerCase() === category.toLowerCase());
         categoryColor = matchedCat?.color;
     }
 
@@ -322,6 +271,7 @@ export function projectSoaLedgerRow(
         createdAtFormatted,
         name,
         transactionDetails,
+        category,
         analysis,
         categoryColor,
         accountsLabel,

@@ -90,6 +90,7 @@ export interface RecordDebtPaymentParams {
     paymentAccountName?: string;
     note?: string;
     merchant?: string;
+    transactionDetails?: string;
     date?: Date;
 }
 
@@ -115,6 +116,7 @@ export interface PreparedDebtPaymentRecord {
     paymentDate: Date;
     note?: string;
     merchant?: string;
+    transactionDetails?: string;
 }
 
 /**
@@ -215,7 +217,8 @@ export async function prepareDebtPaymentRecordInTx(
         txDocRef,
         paymentDate,
         note: params.note,
-        merchant: params.merchant
+        merchant: params.merchant,
+        transactionDetails: params.transactionDetails
     };
 }
 
@@ -258,9 +261,6 @@ export function applyDebtPaymentRecordInTx(
 
         const txType: 'income' | 'expense' = prepared.debtData.type === 'receivable' ? 'income' : 'expense';
         const txDateTs = Timestamp.fromDate(prepared.paymentDate);
-        const defaultNote = prepared.debtData.type === 'receivable'
-            ? `Debt repayment received from ${prepared.debtData.contactName}: ${prepared.note?.trim() || prepared.debtData.notes || 'Settled shared bill'}`
-            : `Debt repayment paid to ${prepared.debtData.contactName}: ${prepared.note?.trim() || prepared.debtData.notes || 'Settled loan'}`;
 
         const payload = cleanFirestoreData({
             userId: prepared.userId,
@@ -275,8 +275,9 @@ export function applyDebtPaymentRecordInTx(
             account: prepared.accountName || 'Account',
             accountId: prepared.accountId,
             merchant: prepared.merchant?.trim() || undefined,
+            transactionDetails: prepared.transactionDetails?.trim() || undefined,
             date: txDateTs,
-            note: defaultNote,
+            note: prepared.note?.trim() || undefined,
             createdAt: Timestamp.now()
         });
         txn.set(prepared.txDocRef, payload);
@@ -294,7 +295,7 @@ export function applyDebtPaymentRecordInTx(
         paymentAccountName: prepared.accountName || undefined,
         transactionId: prepared.txDocRef ? prepared.txDocRef.id : undefined,
         date: paymentDateTs,
-        note: prepared.note?.trim() || undefined,
+        note: prepared.note?.trim() || prepared.transactionDetails?.trim() || undefined,
         createdAt: Timestamp.now()
     });
     txn.set(prepared.paymentDocRef, paymentPayload);
