@@ -301,9 +301,65 @@ test('7. Custom Label Formatting: trims, collapses whitespace, capitalizes lower
         formatCustomComboboxLabel('  ibkr  gotrade   petty   cash '),
         'Ibkr Gotrade Petty Cash'
     );
-    assert.strictEqual(
-        formatCustomComboboxLabel('  IBKR   GoTrade   petty   cash '),
-        'IBKR GoTrade Petty Cash'
-    );
+    assert.strictEqual(formatCustomComboboxLabel('  IBKR   GoTrade   petty   cash '), 'IBKR GoTrade Petty Cash');
     assert.strictEqual(formatCustomComboboxLabel('   '), '');
 });
+
+test('8. Ancestor Path Preservation & Search Matching (AGE-41)', () => {
+    const categoryOptions = [
+        { id: 'cat_food', label: 'Food & Dining', depth: 0, color: '#ff7b72' },
+        {
+            id: 'cat_rest',
+            label: 'Restaurants',
+            ancestorPath: 'Food & Dining',
+            depth: 1,
+            color: '#ffa657'
+        },
+        {
+            id: 'cat_coffee',
+            label: 'Coffee',
+            ancestorPath: 'Food & Dining > Restaurants',
+            depth: 2,
+            color: '#d29922'
+        },
+        { id: 'cat_trans', label: 'Transportation', depth: 0, color: '#58a6ff' }
+    ];
+
+    const browseVm = computeComboboxViewModel({
+        options: categoryOptions,
+        value: 'cat_coffee',
+        inputValue: 'Coffee',
+        isFiltering: false,
+        hasCreateAction: true
+    });
+    assert.strictEqual(browseVm.selectedOption?.id, 'cat_coffee');
+    assert.strictEqual(browseVm.selectedOption?.ancestorPath, 'Food & Dining > Restaurants');
+    assert.strictEqual(browseVm.displayValue, 'Coffee');
+    assert.strictEqual(browseVm.visibleOptions.length, 4);
+
+    // Search mode matches ancestorPath even when sublabel is omitted
+    const searchVm = computeComboboxViewModel({
+        options: categoryOptions,
+        value: 'cat_coffee',
+        inputValue: 'restaurants',
+        isFiltering: true,
+        hasCreateAction: true
+    });
+    assert.deepStrictEqual(
+        searchVm.visibleOptions.map(o => o.id),
+        ['cat_rest', 'cat_coffee']
+    );
+
+    const searchByAncestorArrow = computeComboboxViewModel({
+        options: categoryOptions,
+        value: '',
+        inputValue: 'food & dining > restaurants',
+        isFiltering: true,
+        hasCreateAction: false
+    });
+    assert.deepStrictEqual(
+        searchByAncestorArrow.visibleOptions.map(o => o.id),
+        ['cat_coffee']
+    );
+});
+

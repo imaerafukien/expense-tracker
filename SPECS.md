@@ -78,6 +78,7 @@ The copilot agent must enforce these rules at all times:
 - [x] Parent categories show rolled-up totals from all descendants
 - [x] Direct transactions on parent categories shown as "(Direct)" sub-rows
 - [x] Categories have a `sortOrder` field for future ordering support
+- [x] Full `Parent > ... > Leaf` category hierarchy resolution (`resolveCategoryHierarchyPath()`) with cycle detection, unambiguous type-scoped legacy fallback, and synthetic label isolation across Home `SheetLedger` (2-line `.category-badge.is-nested` click-to-expand pills) and `AddTransactionModal` Category `Combobox` eyebrows (`.combobox-selected-ancestors`) (`AGE-41`)
 
 #### Phase 2 — Drag-and-Drop Reordering (🔲 Planned)
 
@@ -356,6 +357,7 @@ The copilot agent must enforce these rules at all times:
   - **Transfer (1-to-N)**: Distribute 1 source leaf account across `N` destination leaf accounts (banks, wallets, or credit card payoffs) with atomic multi-leg double-entry deltas (`getTransactionAccountDeltas()`).
   - **Debt / Receivable (1-to-N)**: Allocate 1 leaf account advancement or borrowing across `N` contacts with linked `debt_records` creation and settlement-lock edit protection.
 - [x] **Consolidated GAAP Cash-Flow Seam**: `Dashboard`, `SheetLedger`, and `InsightsPage` (Income Statement & 12-Month Matrix) share `summarizeOperatingCashFlow()` and `classifyTransactionCashFlow()` with zero inline exclusion loop duplication.
+- [x] **Hierarchical Category Display & FormulaBar Branch Filtering (`AGE-41`)**: `projectSoaLedgerRow()` resolves `categoryLeaf`, `categoryAncestors`, `categoryAncestorPath`, and `categoryFullPath` so `SheetLedger` renders nested categories as interactive 2-line click-to-expand `.category-badge.is-nested` pills; Home `FormulaBar` (`mode === 'filter'`) matches full `Parent > ... > Leaf` paths via `matchesCategorySearchQuery()` (including operating splits), surfaces a keyboard-navigable Category Branch `listbox` via `matchCategorySearchBranches()`, and filters transactions recursively across descendants via `matchesCategoryBranchFilter()` (`?catBranch=<id>`).
 
 
 ---

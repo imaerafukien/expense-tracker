@@ -107,7 +107,9 @@
 }
 
 .formula-bar .formula-input {
+    flex: 1 1 140px;
     width: 100%;
+    min-width: 0;
     background: transparent;
     border: none;
     padding: 0;
@@ -117,6 +119,183 @@
     font-size: 0.88rem;
     font-family: inherit;
     text-overflow: ellipsis;
+}
+
+/* Active Category Branch Chip */
+.formula-category-branch-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.14rem 0.45rem;
+    border-radius: 999px;
+    background: rgba(88, 166, 255, 0.14);
+    border: 1px solid rgba(88, 166, 255, 0.35);
+    color: var(--fg-default, #f0f6fc);
+    font-size: 0.72rem;
+    font-weight: 500;
+    max-width: min(280px, 100%);
+    min-width: 0;
+    flex-shrink: 1;
+}
+
+.formula-branch-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.formula-branch-chip-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.formula-branch-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+    color: #58a6ff;
+    padding: 1px;
+    border-radius: 999px;
+    cursor: pointer;
+    flex-shrink: 0;
+    opacity: 0.85;
+    transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.formula-branch-chip-remove:hover {
+    opacity: 1;
+    background: rgba(88, 166, 255, 0.2);
+}
+
+.formula-branch-chip-remove:focus-visible {
+    outline: 2px solid var(--accent-fg, #58a6ff);
+    outline-offset: 1px;
+}
+
+/* Category Branch Suggestion Dropdown */
+.formula-category-dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    z-index: 60;
+    background: var(--canvas-overlay, #1f242c);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 8px;
+    box-shadow: 0 12px 28px -4px rgba(0, 0, 0, 0.65), 0 4px 10px -2px rgba(0, 0, 0, 0.45);
+    max-height: 240px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px;
+    box-sizing: border-box;
+    max-width: 100%;
+    animation: fadeInSlideDown 0.12s ease-out;
+}
+
+.formula-category-dropdown-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 4px 8px 6px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted, #8b949e);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    margin-bottom: 3px;
+}
+
+.formula-category-dropdown-hint {
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: normal;
+    color: var(--fg-subtle, #6e7681);
+}
+
+.formula-category-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fg-default, #f0f6fc);
+    font-size: 0.8rem;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition: background 0.1s ease;
+}
+
+.formula-category-option:hover,
+.formula-category-option.is-highlighted {
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.formula-category-option.is-selected {
+    background: rgba(88, 166, 255, 0.14);
+    color: var(--accent-fg, #58a6ff);
+}
+
+.formula-category-option-main {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex: 1;
+    min-width: 0;
+}
+
+.formula-category-option-path {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.formula-category-option-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+}
+
+.formula-category-type-tag {
+    font-size: 0.65rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--fg-muted, #8b949e);
+}
+
+.formula-category-type-tag.is-expense {
+    color: #ff7b72;
+    border-color: rgba(255, 123, 114, 0.25);
+    background: rgba(255, 123, 114, 0.08);
+}
+
+.formula-category-type-tag.is-income {
+    color: #3fb950;
+    border-color: rgba(63, 185, 80, 0.25);
+    background: rgba(63, 185, 80, 0.08);
+}
+
+.formula-category-option-count {
+    font-size: 0.7rem;
+    font-family: var(--font-mono, monospace);
+    color: var(--fg-muted, #8b949e);
 }
 
 .formula-input::placeholder {
@@ -509,8 +688,15 @@
         order: 3;
         flex: 1 1 100%;
         width: 100%;
+        flex-wrap: wrap;
+        gap: 0.35rem 0.45rem;
         border-top: 1px solid var(--border-muted, #21262d);
         padding-top: 0.45rem;
+    }
+
+    .formula-category-branch-chip {
+        max-width: 100%;
+        min-width: 0;
     }
 
     .formula-input {

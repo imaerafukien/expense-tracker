@@ -25,7 +25,11 @@ import {
 import type { TransactionDraftMode } from '../types/accounting';
 
 import { buildAccountSelectOptions } from '../utils/accountHierarchy';
-import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
+import {
+    buildCategoryTree,
+    flattenCategoryTree,
+    resolveCategoryHierarchyPath
+} from '../utils/categoryTree';
 import {
     resolvePreferredLeafAccount,
     writeCachedDefaultAccountId
@@ -33,6 +37,7 @@ import {
 import { formatLocalDateToInput } from '../utils/formatters';
 import {
     createEmptyDraftRow,
+    findMatchingCategory,
     isDraftRowUntouched,
     isTransactableLeafAccount,
     hydrateTransactionDraftRows,
@@ -170,10 +175,11 @@ export default function AddTransactionModal({
             setRows(prev => prev.map(r => {
                 const resolvedAccId = r.accountId || (r.account ? accountsList.find(a => a.name === r.account)?.id || '' : '');
                 const resolvedToAccId = r.toAccountId || (r.toAccount ? accountsList.find(a => a.name === r.toAccount)?.id || '' : '');
-                const resolvedCatId = r.categoryId || (r.category ? (
-                    categoriesList.find(c => c.name === r.category && (r.type === 'income' ? c.type === 'income' : c.type !== 'income'))?.id ||
-                    categoriesList.find(c => c.name === r.category)?.id || ''
-                ) : '');
+                const preferredCatType: 'expense' | 'income' = r.type === 'income' ? 'income' : 'expense';
+                const matchedMainCat = (r.type === 'expense' || r.type === 'income') && (r.categoryId || r.category)
+                    ? findMatchingCategory(categoriesList, r.categoryId, r.category, preferredCatType)
+                    : undefined;
+                const resolvedCatId = r.categoryId || matchedMainCat?.id || '';
 
                 if (resolvedAccId === r.accountId && resolvedToAccId === r.toAccountId && resolvedCatId === r.categoryId) {
                     return r;
@@ -233,13 +239,23 @@ export default function AddTransactionModal({
                 { id: 'Utilities & Bills', label: 'Utilities & Bills' },
             ];
         }
-        return flattened.map(catItem => ({
-            id: catItem.id,
-            label: catItem.name,
-            sublabel: catItem.depth > 0 ? catItem.fullPath : undefined,
-            depth: catItem.depth,
-            color: catItem.category.color
-        }));
+        return flattened.map(catItem => {
+            const hierarchy = catItem.depth > 0
+                ? resolveCategoryHierarchyPath({
+                    categoryId: catItem.id,
+                    categoryName: catItem.name,
+                    categories: categoriesList
+                })
+                : null;
+            return {
+                id: catItem.id,
+                label: catItem.name,
+                sublabel: catItem.depth > 0 ? catItem.fullPath : undefined,
+                ancestorPath: hierarchy?.ancestorPath || undefined,
+                depth: catItem.depth,
+                color: catItem.category.color
+            };
+        });
     }, [categoriesList]);
 
     const incomeCategoryOptions = useMemo<ComboboxOption[]>(() => {
@@ -253,13 +269,23 @@ export default function AddTransactionModal({
                 { id: 'Investment Returns', label: 'Investment Returns' }
             ];
         }
-        return flattened.map(catItem => ({
-            id: catItem.id,
-            label: catItem.name,
-            sublabel: catItem.depth > 0 ? catItem.fullPath : undefined,
-            depth: catItem.depth,
-            color: catItem.category.color
-        }));
+        return flattened.map(catItem => {
+            const hierarchy = catItem.depth > 0
+                ? resolveCategoryHierarchyPath({
+                    categoryId: catItem.id,
+                    categoryName: catItem.name,
+                    categories: categoriesList
+                })
+                : null;
+            return {
+                id: catItem.id,
+                label: catItem.name,
+                sublabel: catItem.depth > 0 ? catItem.fullPath : undefined,
+                ancestorPath: hierarchy?.ancestorPath || undefined,
+                depth: catItem.depth,
+                color: catItem.category.color
+            };
+        });
     }, [categoriesList]);
 
     const contactOptions = useMemo<ComboboxOption[]>(() => {

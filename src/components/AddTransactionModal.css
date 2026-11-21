@@ -313,8 +313,8 @@
 /* Combobox in row context */
 .batch-cell .combobox-control,
 .split-item-row .combobox-control {
-    height: 38px;
     min-height: 38px;
+    height: auto;
     background: var(--canvas-inset, #010409);
     border: 1px solid var(--border-muted, #21262d);
     border-radius: 0.5rem;

@@ -368,6 +368,8 @@ export const Combobox: React.FC<ComboboxProps> = ({
         }
     };
 
+    const showAncestorEyebrow = Boolean(!isFiltering && selectedOption?.ancestorPath);
+
     return (
         <div
             ref={containerRef}
@@ -375,7 +377,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
             style={{ position: 'relative' }}
         >
             <div
-                className={`combobox-control ${isOpen ? 'is-open' : ''} ${hasError ? 'has-error' : ''} ${isDisabled ? 'is-disabled' : ''}`}
+                className={`combobox-control ${isOpen ? 'is-open' : ''} ${hasError ? 'has-error' : ''} ${isDisabled ? 'is-disabled' : ''} ${showAncestorEyebrow ? 'has-ancestors' : ''}`}
                 onClick={() => {
                     if (isDisabled) return;
                     if (!isOpen) {
@@ -400,30 +402,40 @@ export const Combobox: React.FC<ComboboxProps> = ({
                     )}
                 </div>
 
-                {/* Search / Text Input */}
-                <input
-                    ref={inputRef}
-                    id={id}
-                    name={name}
-                    type="text"
-                    value={inputValue}
-                    onChange={handleInputChange}
-                    onFocus={handleInputFocus}
-                    onKeyDown={handleKeyDown}
-                    placeholder={placeholder}
-                    disabled={isDisabled}
-                    autoFocus={autoFocus}
-                    className="combobox-input"
-                    role="combobox"
-                    aria-label={ariaLabel || placeholder}
-                    aria-expanded={isOpen}
-                    aria-autocomplete="list"
-                    aria-haspopup="listbox"
-                    aria-controls={listboxId}
-                    aria-activedescendant={isOpen && highlightedIndex >= 0 ? getItemDomId(highlightedIndex) : undefined}
-                    aria-invalid={hasError || undefined}
-                    autoComplete="off"
-                />
+                {/* Selected Ancestor Eyebrow + Search / Text Input */}
+                <div className="combobox-value-stack">
+                    {showAncestorEyebrow && selectedOption?.ancestorPath && (
+                        <span
+                            className="combobox-selected-ancestors"
+                            title={`${selectedOption.ancestorPath} > ${selectedOption.label}`}
+                        >
+                            {selectedOption.ancestorPath}
+                        </span>
+                    )}
+                    <input
+                        ref={inputRef}
+                        id={id}
+                        name={name}
+                        type="text"
+                        value={inputValue}
+                        onChange={handleInputChange}
+                        onFocus={handleInputFocus}
+                        onKeyDown={handleKeyDown}
+                        placeholder={placeholder}
+                        disabled={isDisabled}
+                        autoFocus={autoFocus}
+                        className="combobox-input"
+                        role="combobox"
+                        aria-label={ariaLabel || placeholder}
+                        aria-expanded={isOpen}
+                        aria-autocomplete="list"
+                        aria-haspopup="listbox"
+                        aria-controls={listboxId}
+                        aria-activedescendant={isOpen && highlightedIndex >= 0 ? getItemDomId(highlightedIndex) : undefined}
+                        aria-invalid={hasError || undefined}
+                        autoComplete="off"
+                    />
+                </div>
 
                 {/* Actions: Clear button and Chevron toggle */}
                 <div className="combobox-actions">

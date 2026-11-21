@@ -22,6 +22,12 @@ import { deleteTransaction, type Transaction } from '../firebase/db';
 
 import { resolveLeafAccountName, resolveCategoryName } from '../utils/quickAddParser';
 import { summarizeOperatingCashFlow } from '../utils/categoryAggregation';
+import {
+    getCategoryFullPath,
+    matchCategorySearchBranches,
+    matchesCategoryBranchFilter,
+    matchesCategorySearchQuery
+} from '../utils/categoryTree';
 import { sanitizeDuplicateTransactionDraft } from '../utils/validators';
 
 import AddTransactionModal from '../components/AddTransactionModal';
@@ -61,6 +67,7 @@ export default function Dashboard() {
     // URL Search Params (source of truth for ledger filter)
     const [searchParams, setSearchParams] = useSearchParams();
     const filterQuery = searchParams.get('q') ?? '';
+    const selectedCategoryBranchId = searchParams.get('catBranch') ?? '';
 
     // Formula Bar & Filter State
     const [formulaMode, setFormulaMode] = useState<FormulaMode>('filter');
@@ -99,14 +106,47 @@ export default function Dashboard() {
         };
     }, [periodTransactions]);
 
-    // Live search and type filter applied on top of period transactions
+    const selectedCategoryBranch = useMemo(() => {
+        if (!selectedCategoryBranchId) return null;
+        const matched = categories.find(c => c.id === selectedCategoryBranchId);
+        if (!matched) return null;
+        const fullPath = getCategoryFullPath(matched.id, categories) || matched.name;
+        return {
+            id: matched.id || selectedCategoryBranchId,
+            fullPath,
+            color: matched.color
+        };
+    }, [selectedCategoryBranchId, categories]);
+
+    // Matching category branch suggestions for FormulaBar listbox
+    const categoryBranchSuggestions = useMemo(() => {
+        if (formulaMode !== 'filter' || !filterQuery.trim()) return [];
+        return matchCategorySearchBranches(filterQuery, categories).map(item => ({
+            id: item.id,
+            name: item.name,
+            fullPath: item.fullPath,
+            color: item.category.color,
+            type: item.category.type,
+            depth: item.depth,
+            txCount: periodTransactions.filter(tx => matchesCategoryBranchFilter(tx, item.id, categories)).length
+        }));
+    }, [formulaMode, filterQuery, categories, periodTransactions]);
+
+    // Live search, category branch, and type filter applied on top of period transactions
     const filteredTransactions = useMemo(() => {
+        const activeBranchId = selectedCategoryBranch ? selectedCategoryBranch.id : '';
+        const trimmedQuery = filterQuery.trim();
+        const q = trimmedQuery.toLowerCase();
+
         return periodTransactions.filter(tx => {
             const matchesType = selectedType === 'all' || tx.type === selectedType;
             if (!matchesType) return false;
 
-            if (!filterQuery.trim()) return true;
-            const q = filterQuery.toLowerCase();
+            if (activeBranchId && !matchesCategoryBranchFilter(tx, activeBranchId, categories)) {
+                return false;
+            }
+
+            if (!trimmedQuery) return true;
             return (
                 (tx.merchant && tx.merchant.toLowerCase().includes(q)) ||
                 (tx.transactionDetails && tx.transactionDetails.toLowerCase().includes(q)) ||
@@ -115,10 +155,11 @@ export default function Dashboard() {
                 (tx.toAccount && tx.toAccount.toLowerCase().includes(q)) ||
                 (tx.contactName && tx.contactName.toLowerCase().includes(q)) ||
                 (tx.category && tx.category.toLowerCase().includes(q)) ||
-                tx.amount.toString().includes(q)
+                tx.amount.toString().includes(q) ||
+                matchesCategorySearchQuery(tx, filterQuery, categories)
             );
         });
-    }, [periodTransactions, selectedType, filterQuery]);
+    }, [periodTransactions, selectedType, selectedCategoryBranch, filterQuery, categories]);
 
     // Period KPI metrics (consolidated GAAP cash-flow classifier)
     const { periodIncome, periodExpenses, periodNetSavings } = useMemo(() => {
@@ -198,8 +239,32 @@ export default function Dashboard() {
         }, { replace: true });
     };
 
+    /**
+     * @purpose Activates or clears the URL-synced category branch filter (`catBranch`), clearing `q` on selection.
+     */
+    const handleSelectCategoryBranch = (branchId: string | null) => {
+        setSearchParams(prev => {
+            const next = new URLSearchParams(prev);
+            if (branchId && branchId.trim()) {
+                next.set('catBranch', branchId.trim());
+                next.delete('q');
+            } else {
+                next.delete('catBranch');
+            }
+            return next;
+        }, { replace: true });
+    };
+
+    /**
+     * @purpose Clears both free-text query (`q`) and active category branch (`catBranch`) URL parameters.
+     */
     const handleClearFilter = () => {
-        handleFilterChange('');
+        setSearchParams(prev => {
+            const next = new URLSearchParams(prev);
+            next.delete('q');
+            next.delete('catBranch');
+            return next;
+        }, { replace: true });
     };
 
     return (
@@ -276,6 +341,10 @@ export default function Dashboard() {
                         onModeChange={setFormulaMode}
                         filterQuery={filterQuery}
                         onFilterChange={handleFilterChange}
+                        categorySuggestions={categoryBranchSuggestions}
+                        selectedCategoryBranch={selectedCategoryBranch}
+                        onSelectCategoryBranch={handleSelectCategoryBranch}
+                        onClearFilter={handleClearFilter}
                         onCopilotSubmit={handleCopilotSubmit}
                         onDirectTransactionCreate={handleDirectActionCreate}
                         onReceiptCapture={(file) => {
@@ -356,6 +425,7 @@ export default function Dashboard() {
                         onDeleteTransaction={handleDeleteTransaction}
                         periodLabel={periodLabel}
                         filterQuery={filterQuery}
+                        activeBranchLabel={selectedCategoryBranch?.fullPath}
                         onClearFilter={handleClearFilter}
                     />
                 </main>

@@ -21,6 +21,7 @@ export interface ComboboxOptionLike {
     id: string;
     label: string;
     sublabel?: string;
+    ancestorPath?: string;
     depth?: number;
     color?: string;
     isDisabled?: boolean;
@@ -110,6 +111,7 @@ export function computeComboboxViewModel<T extends ComboboxOptionLike>(
 
     const trimmedInput = inputValue.trim();
     const query = trimmedInput.toLowerCase();
+    const normQuery = query.replace(/\s*>\s*/g, ' > ');
 
     let filteredOptions: T[];
     let visibleOptions: T[];
@@ -121,8 +123,13 @@ export function computeComboboxViewModel<T extends ComboboxOptionLike>(
         filteredOptions = options.filter((opt) => {
             if (opt.isHeader) return true;
             const labelMatches = opt.label.toLowerCase().includes(query);
-            const sublabelMatches = opt.sublabel?.toLowerCase().includes(query) ?? false;
-            return labelMatches || sublabelMatches;
+            const sublabelMatches =
+                (opt.sublabel?.toLowerCase().includes(query) ?? false) ||
+                (opt.sublabel?.toLowerCase().includes(normQuery) ?? false);
+            const ancestorMatches =
+                (opt.ancestorPath?.toLowerCase().includes(query) ?? false) ||
+                (opt.ancestorPath?.toLowerCase().includes(normQuery) ?? false);
+            return labelMatches || sublabelMatches || ancestorMatches;
         });
 
         const pruned: T[] = [];
