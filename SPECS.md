@@ -217,15 +217,19 @@ The copilot agent must enforce these rules at all times:
 
 ### F9: Enhanced Investment Analytics
 
-**Status**: 🔲 Planned
+**Status**: 🔄 In Progress
 
-**Description**: Investment portfolio tracking with dividend yield calculation and annualized ROI charts.
+**Description**: Multi-asset investment portfolio sub-ledger (`InvestmentsPage`, `src/utils/roiCalculator.ts`, `src/firebase/investments.ts`) supporting custom asset categories, multi-broker share allocations, XIRR / trailing 12M dividend yield analytics, and double-entry capital event logging with optional transaction fees. Related to GitHub Issue [#27](https://github.com/imaerafukien/expense-tracker/issues/27) / Linear `AGE-38`.
 
 **Acceptance Criteria**:
-- [ ] Track investment accounts (Pag-IBIG MP2, COL Financial, One Metro Sec, Crypto)
-- [ ] Record buy/sell transactions with cost basis
-- [ ] Calculate unrealized gains/losses
-- [ ] Dividend yield calculation
+- [x] Track investment holdings and multi-broker allocations (Pag-IBIG MP2, COL Financial, One Metro Sec, Crypto) with custom asset categories
+- [x] Record contributions, dividends, withdrawals, and market valuation updates with cost basis tracking
+- [x] Calculate unrealized gains/losses, money-weighted XIRR (≥30 days), and trailing 12-month dividend yield via unified `calculatePortfolioMetrics()` and `calculateHoldingMetrics()` (ignoring orphan logs from deleted holdings)
+- [x] **Optional Transaction Fee & Dual Ledger Accounting (`#27` / `AGE-38`)**:
+  - Optional `Transaction Fee (PHP)` field (default `0`, blank treated as `0`) across `contribution`, `dividend`, and `withdrawal` events with a live Net Impact Summary banner (`formatInvestmentLogNetPreview()`)
+  - **Option 1A Dual Ledger Output**: Holding `totalInvested` and `currentValue` reflect principal `amount` only; linked non-credit leaf account receives a single aggregated `increment(netBalanceDelta)` (`-(amount + fee)` on contribution, `+(amount - fee)` on dividend/withdrawal); atomic Firestore `runTransaction()` writes the non-operating `'Investments'` financing transaction (`amount`) plus a separate operating `'expense'` transaction (`fee`) when `fee > 0`
+  - **Fee Category `Combobox`**: Conditional operating expense category picker revealed when a leaf account is linked and `fee > 0`, defaulting to `'Transaction Fees'` (case-insensitive match to user expense categories or inline creation via `addCategory`), while rejecting reserved non-operating categories (`'Investments'`, `'Transfer'`, `'Debt Repayment'`, `'Debt / Receivable'`, `'Account Receivable'`, `'Subscription Escrow'`)
+  - **Strict `-- No Account Sync --` Double-Entry Guard & Leaf Account Picker**: Account `Combobox` opens in Browse Mode with non-credit leaf accounts pre-selected via `resolvePreferredLeafAccount()` and `-- No Account Sync --` selectable at top; selecting `-- No Account Sync --` disables and resets `Transaction Fee (PHP)` to `0`; `validateInvestmentLogInput()` and `recordInvestmentLog()` reject `fee > 0` when unlinked, reject `fee > amount` on inflows (`dividend`, `withdrawal`), and block parent group headers and credit cards
 - [ ] Annualized ROI charts
 - [ ] 12-month consolidated overview
 
