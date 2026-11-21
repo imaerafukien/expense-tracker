@@ -68,13 +68,40 @@
     flex-shrink: 0;
 }
 
+.combobox-value-stack {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.combobox-selected-ancestors {
+    display: block;
+    font-size: 0.65rem;
+    line-height: 1.15;
+    color: var(--fg-muted, #8b949e);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+}
+
+.combobox-control.has-ancestors {
+    min-height: 38px;
+    height: auto;
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+
 /* Inner Text Input: Stripped of all native and inherited borders/backgrounds */
 .combobox-control .combobox-input,
 .combobox-control input.combobox-input,
 .combobox-control input.combobox-input:focus,
 .combobox-control input.combobox-input:hover,
 .combobox-control input.combobox-input:active {
-    flex: 1 !important;
+    flex: 0 0 auto !important;
     width: 100% !important;
     min-width: 0 !important;
     background: transparent !important;
@@ -88,6 +115,15 @@
     font-size: 0.875rem !important;
     font-family: inherit !important;
     line-height: 1.4 !important;
+}
+
+.combobox-control.has-ancestors .combobox-input,
+.combobox-control.has-ancestors input.combobox-input,
+.combobox-control.has-ancestors input.combobox-input:focus,
+.combobox-control.has-ancestors input.combobox-input:hover,
+.combobox-control.has-ancestors input.combobox-input:active {
+    padding: 0 !important;
+    line-height: 1.25 !important;
 }
 
 .combobox-control input.combobox-input::placeholder {
@@ -138,7 +174,9 @@
     position: absolute;
     top: calc(100% + 4px);
     left: 0;
-    right: 0;
+    min-width: 100%;
+    width: max(100%, 240px);
+    max-width: min(320px, calc(100vw - 2rem));
     z-index: 1050;
     background: var(--canvas-overlay, #1f242c);
     border: 1px solid var(--border-default, #30363d);
@@ -331,4 +369,12 @@
     text-align: center;
     font-size: 0.8rem;
     color: var(--fg-muted, #8b949e);
+}
+
+@media (max-width: 540px) {
+    .combobox-dropdown {
+        width: 100%;
+        min-width: 100%;
+        max-width: 100%;
+    }
 }

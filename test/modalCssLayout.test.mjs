@@ -13,6 +13,8 @@ const CSS_PATH = path.resolve('src/components/AddTransactionModal.css');
 const cssContent = fs.readFileSync(CSS_PATH, 'utf-8');
 const SHEET_CSS_PATH = path.resolve('src/components/SheetLedger.css');
 const sheetCssContent = fs.readFileSync(SHEET_CSS_PATH, 'utf-8');
+const COMBOBOX_CSS_PATH = path.resolve('src/components/Combobox.css');
+const comboboxCssContent = fs.readFileSync(COMBOBOX_CSS_PATH, 'utf-8');
 
 /**
  * Extracts the body of a specific @media block from CSS.
@@ -211,6 +213,25 @@ test('8. SheetLedger Containment: .sheet-grid-wrapper and .col-actions anchor .s
     const detailsEmptyMatch = sheetCssContent.match(/\.details-text\.details-empty\s*\{([^}]+)\}/);
     assert.ok(detailsEmptyMatch, '.details-text.details-empty rule must exist');
     assert.match(detailsEmptyMatch[1], /color:/, '.details-text.details-empty must style muted placeholder dash');
+
+    // AGE-41: Nested category 2-line badge & click-to-expand wrapping containment
+    const nestedBadgeMatch = sheetCssContent.match(/\.category-badge\.is-nested\s*\{([^}]+)\}/);
+    assert.ok(nestedBadgeMatch, '.category-badge.is-nested rule must exist');
+    assert.match(nestedBadgeMatch[1], /max-width:\s*100%/, '.category-badge.is-nested must clamp max-width: 100%');
+
+    const ancestorsMatch = sheetCssContent.match(/\.category-ancestors\s*\{([^}]+)\}/);
+    assert.ok(ancestorsMatch, '.category-ancestors rule must exist');
+    assert.match(ancestorsMatch[1], /max-width:\s*100%/, '.category-ancestors must clamp max-width: 100%');
+    assert.match(ancestorsMatch[1], /text-overflow:\s*ellipsis/, '.category-ancestors must truncate with ellipsis when collapsed');
+
+    const expandedBadgeMatch = sheetCssContent.match(/\.category-badge\.is-nested\.is-expanded\s*\{([^}]+)\}/);
+    assert.ok(expandedBadgeMatch, '.category-badge.is-nested.is-expanded rule must exist');
+    assert.match(expandedBadgeMatch[1], /max-width:\s*100%/, '.category-badge.is-nested.is-expanded must keep max-width: 100%');
+    assert.match(expandedBadgeMatch[1], /white-space:\s*normal/, '.category-badge.is-nested.is-expanded must allow wrapping');
+
+    const expandedAncestorsMatch = sheetCssContent.match(/\.category-badge\.is-nested\.is-expanded\s+\.category-ancestors[\s\S]*?\{([^}]+)\}/);
+    assert.ok(expandedAncestorsMatch, '.category-badge.is-nested.is-expanded .category-ancestors rule must exist');
+    assert.match(expandedAncestorsMatch[1], /white-space:\s*normal/, 'Expanded .category-ancestors must wrap with white-space: normal');
 });
 
 test('9. Desktop Create & Edit Mode Grid Budgets: @media (min-width: 1200px) 9 Create tracks & 8 Edit tracks fit within 1094px inside 1320px modal', () => {
@@ -285,5 +306,25 @@ test('9. Desktop Create & Edit Mode Grid Budgets: @media (min-width: 1200px) 9 C
         editTotalMinWidth <= 1094,
         `Desktop Edit Mode .batch-tx-row minimum width (${editMinSum}px tracks + ${editGapsPx.toFixed(1)}px gaps = ${editTotalMinWidth.toFixed(1)}px) exceeds 1094px modal inner width at 1200px viewport`
     );
+
+    // AGE-41: Modal combobox controls allow 2-line ancestor eyebrow while clamping dropdowns on mobile
+    const modalComboboxMatch = cssContent.match(/\.batch-cell\s+\.combobox-control,\s*\.split-item-row\s+\.combobox-control\s*\{([^}]+)\}/);
+    assert.ok(modalComboboxMatch, 'Expected .batch-cell .combobox-control, .split-item-row .combobox-control rule');
+    assert.match(modalComboboxMatch[1], /min-height:\s*38px/, 'Modal combobox control must keep min-height: 38px');
+    assert.match(modalComboboxMatch[1], /height:\s*auto/, 'Modal combobox control must use height: auto for ancestor eyebrow');
+
+    const selectedAncestorsMatch = comboboxCssContent.match(/\.combobox-selected-ancestors\s*\{([^}]+)\}/);
+    assert.ok(selectedAncestorsMatch, '.combobox-selected-ancestors rule must exist in Combobox.css');
+    assert.match(selectedAncestorsMatch[1], /text-overflow:\s*ellipsis/, '.combobox-selected-ancestors must truncate with ellipsis');
+
+    const desktopDropdownMatch = comboboxCssContent.match(/\.combobox-dropdown\s*\{([^}]+)\}/);
+    assert.ok(desktopDropdownMatch, '.combobox-dropdown rule must exist in Combobox.css');
+    assert.match(desktopDropdownMatch[1], /width:\s*max\(100%,\s*240px\)/, '.combobox-dropdown must widen cleanly on desktop');
+    assert.match(desktopDropdownMatch[1], /max-width:\s*min\(320px,\s*calc\(100vw - 2rem\)\)/, '.combobox-dropdown must cap desktop max-width');
+
+    const mobileComboboxBlock = extractMediaQueryBlock(comboboxCssContent, '@media (max-width: 540px)');
+    assert.ok(mobileComboboxBlock, 'Expected @media (max-width: 540px) block in Combobox.css');
+    assert.match(mobileComboboxBlock, /\.combobox-dropdown\s*\{[^}]*width:\s*100%/, 'Mobile .combobox-dropdown must clamp width: 100%');
+    assert.match(mobileComboboxBlock, /\.combobox-dropdown\s*\{[^}]*max-width:\s*100%/, 'Mobile .combobox-dropdown must clamp max-width: 100%');
 });
 

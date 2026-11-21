@@ -39,6 +39,7 @@ export interface SheetLedgerProps {
     onDeleteTransaction?: (txId: string) => Promise<void>;
     periodLabel?: string;
     filterQuery?: string;
+    activeBranchLabel?: string;
     onClearFilter?: () => void;
     sortBy?: LedgerSortBy;
     onSortByChange?: (sortBy: LedgerSortBy) => void;
@@ -46,7 +47,7 @@ export interface SheetLedgerProps {
 
 /**
  * @purpose Render high-density 9-column Statement of Accounts spreadsheet grid with sort mode toggle,
- *          1-click duplication, category Primer dots, Debit/Credit alignment, and GAAP status bar.
+ *          1-click duplication, category Primer dots with click-to-expand nested hierarchy, Debit/Credit alignment, and GAAP status bar.
  */
 export const SheetLedger: React.FC<SheetLedgerProps> = ({
     transactions,
@@ -55,6 +56,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
     onDeleteTransaction,
     periodLabel,
     filterQuery,
+    activeBranchLabel,
     onClearFilter,
     sortBy,
     onSortByChange
@@ -65,6 +67,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
     const [deleteError, setDeleteError] = useState<string | null>(null);
     const [internalSortBy, setInternalSortBy] = useState<LedgerSortBy>('date');
     const [sortAnnouncement, setSortAnnouncement] = useState('');
+    const [expandedCategoryRowIds, setExpandedCategoryRowIds] = useState<Set<string>>(() => new Set());
     const menuRef = useRef<HTMLDivElement | null>(null);
     const tableCaptionId = useId();
 
@@ -108,6 +111,27 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
             setDeletingId(null);
         }
     };
+
+    /**
+     * @purpose Toggles in-place ancestor path wrapping for a nested Category pill in the SOA grid.
+     */
+    const toggleCategoryExpansion = (rowKey: string) => {
+        setExpandedCategoryRowIds(prev => {
+            const next = new Set(prev);
+            if (next.has(rowKey)) {
+                next.delete(rowKey);
+            } else {
+                next.add(rowKey);
+            }
+            return next;
+        });
+    };
+
+    const hasActiveFilter = Boolean(filterQuery?.trim() || activeBranchLabel);
+    const activeFilterSummary = [
+        activeBranchLabel ? `Category: ${activeBranchLabel}` : '',
+        filterQuery?.trim() ? `"${filterQuery.trim()}"` : ''
+    ].filter(Boolean).join(' + ');
 
     // Deterministic sorting and 9-column SOA projection
     const projectedRows = useMemo(() => {
@@ -206,13 +230,13 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                 <td colSpan={10} className="sheet-empty-cell">
                                     <div className="empty-message">
                                         <span>No transactions found in this sheet view.</span>
-                                        {filterQuery && (
+                                        {hasActiveFilter && (
                                             <button
                                                 type="button"
                                                 className="empty-clear-btn"
                                                 onClick={onClearFilter}
                                             >
-                                                Clear filter "{filterQuery}"
+                                                Clear filter {activeFilterSummary}
                                             </button>
                                         )}
                                     </div>
@@ -310,16 +334,46 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
 
                                         {/* 5. Category */}
                                         <td className="col-category">
-                                            <span className="category-badge" title={row.category}>
-                                                {row.categoryColor && (
-                                                    <span
-                                                        className="category-swatch-dot"
-                                                        style={{ backgroundColor: row.categoryColor }}
-                                                        aria-hidden="true"
-                                                    />
-                                                )}
-                                                <span className="category-label">{row.category}</span>
-                                            </span>
+                                            {row.categoryAncestors.length > 0 ? (
+                                                (() => {
+                                                    const rowKey = tx.id || row.id;
+                                                    const isExpanded = expandedCategoryRowIds.has(rowKey);
+                                                    return (
+                                                        <button
+                                                            type="button"
+                                                            className={`category-badge is-nested ${isExpanded ? 'is-expanded' : ''}`}
+                                                            aria-expanded={isExpanded}
+                                                            title={row.categoryFullPath}
+                                                            onClick={() => toggleCategoryExpansion(rowKey)}
+                                                        >
+                                                            <span className="category-ancestors">
+                                                                {row.categoryAncestorPath}
+                                                            </span>
+                                                            <span className="category-leaf-row">
+                                                                {row.categoryColor && (
+                                                                    <span
+                                                                        className="category-swatch-dot"
+                                                                        style={{ backgroundColor: row.categoryColor }}
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                )}
+                                                                <span className="category-label">{row.categoryLeaf}</span>
+                                                            </span>
+                                                        </button>
+                                                    );
+                                                })()
+                                            ) : (
+                                                <span className="category-badge" title={row.categoryFullPath}>
+                                                    {row.categoryColor && (
+                                                        <span
+                                                            className="category-swatch-dot"
+                                                            style={{ backgroundColor: row.categoryColor }}
+                                                            aria-hidden="true"
+                                                        />
+                                                    )}
+                                                    <span className="category-label">{row.category}</span>
+                                                </span>
+                                            )}
                                         </td>
 
                                         {/* 6. Accounts */}

@@ -47,7 +47,8 @@ import {
     hydrateTransactionDraftRows,
     transitionDraftRowType,
     buildDefaultTransactionDetails,
-    syncUntouchedTransactionDetails
+    syncUntouchedTransactionDetails,
+    findMatchingCategory
 } from '../src/utils/validators.ts';
 
 test('1. Balance Delta: Lending money (Receivable) decrements bank asset balance', () => {
@@ -1675,4 +1676,109 @@ test('55. Firestore deleteField() Preservation & UI/Persistence Source Contracts
     const formulaBarSrc = fs.readFileSync(path.resolve('src/components/FormulaBar.tsx'), 'utf-8');
     assert.match(formulaBarSrc, /placeholder="Filter sheet by.*details/i);
 });
+
+test('56. Hierarchical Category Projection & Safe Hydration (AGE-41)', () => {
+    const categories = [
+        { id: 'cat_food', userId: 'u1', name: 'Food & Dining', type: 'expense', color: '#ff7b72', parentCategoryId: null },
+        { id: 'cat_rest', userId: 'u1', name: 'Restaurants', type: 'expense', color: '#ffa657', parentCategoryId: 'cat_food' },
+        { id: 'cat_coffee', userId: 'u1', name: 'Coffee', type: 'expense', color: '#d29922', parentCategoryId: 'cat_rest' },
+        { id: 'cat_personal', userId: 'u1', name: 'Personal', type: 'expense', color: '#a5b4fc', parentCategoryId: null },
+        { id: 'cat_personal_other', userId: 'u1', name: 'Other', type: 'expense', color: '#8b949e', parentCategoryId: 'cat_personal' },
+        { id: 'cat_work', userId: 'u1', name: 'Work', type: 'expense', color: '#79c0ff', parentCategoryId: null },
+        { id: 'cat_work_other', userId: 'u1', name: 'Other', type: 'expense', color: '#6e7681', parentCategoryId: 'cat_work' },
+        { id: 'cat_side_hustle', userId: 'u1', name: 'Side Hustle', type: 'income', color: '#3fb950', parentCategoryId: null },
+        { id: 'cat_income_coffee', userId: 'u1', name: 'Coffee', type: 'income', color: '#56d364', parentCategoryId: 'cat_side_hustle' }
+    ];
+    const accounts = [
+        { id: 'acc_gcash', userId: 'u1', name: 'GCash', type: 'wallet' }
+    ];
+
+    // 1. projectSoaLedgerRow populates nested category hierarchy fields and swatch color
+    const nestedRow = projectSoaLedgerRow({
+        id: 'tx_nested_1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 185,
+        category: 'Coffee',
+        categoryId: 'cat_coffee',
+        account: 'GCash',
+        accountId: 'acc_gcash',
+        merchant: 'Yardstick',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 0, categories);
+
+    assert.strictEqual(nestedRow.category, 'Coffee');
+    assert.strictEqual(nestedRow.analysis, 'Coffee');
+    assert.strictEqual(nestedRow.categoryLeaf, 'Coffee');
+    assert.deepStrictEqual(nestedRow.categoryAncestors, ['Food & Dining', 'Restaurants']);
+    assert.strictEqual(nestedRow.categoryAncestorPath, 'Food & Dining > Restaurants');
+    assert.strictEqual(nestedRow.categoryFullPath, 'Food & Dining > Restaurants > Coffee');
+    assert.strictEqual(nestedRow.categoryColor, '#d29922');
+
+    // 2. projectSoaLedgerRow on legacy ambiguous leaf without categoryId does not guess a parent
+    const ambiguousRow = projectSoaLedgerRow({
+        id: 'tx_ambig_1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 99,
+        category: 'Other',
+        account: 'GCash',
+        accountId: 'acc_gcash',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 1, categories);
+
+    assert.strictEqual(ambiguousRow.category, 'Other');
+    assert.strictEqual(ambiguousRow.categoryLeaf, 'Other');
+    assert.deepStrictEqual(ambiguousRow.categoryAncestors, []);
+    assert.strictEqual(ambiguousRow.categoryAncestorPath, '');
+    assert.strictEqual(ambiguousRow.categoryFullPath, 'Other');
+
+    // 3. findMatchingCategory & hydrateTransactionDraftRows resolve unambiguous legacy/fullPath on main & split rows
+    assert.strictEqual(findMatchingCategory(categories, undefined, '  coffee ', 'expense')?.id, 'cat_coffee');
+    assert.strictEqual(findMatchingCategory(categories, undefined, 'Food & Dining > Restaurants > Coffee', 'expense')?.id, 'cat_coffee');
+    assert.strictEqual(findMatchingCategory(categories, undefined, 'Other', 'expense'), undefined);
+
+    const hydratedMainAndSplit = hydrateTransactionDraftRows({
+        transactionToEdit: {
+            id: 'tx_edit_hier',
+            userId: 'u1',
+            type: 'expense',
+            amount: 500,
+            category: 'Food & Dining > Restaurants > Coffee',
+            account: 'GCash',
+            accountId: 'acc_gcash',
+            date: new Date('2026-11-18T12:00:00Z'),
+            categorySplits: [
+                { id: 's1', category: '  coffee  ', amount: 250, isReceivable: false },
+                { id: 's2', category: 'Other', amount: 250, isReceivable: false }
+            ]
+        },
+        accounts,
+        categories
+    });
+    assert.strictEqual(hydratedMainAndSplit[0].categoryId, 'cat_coffee');
+    assert.strictEqual(hydratedMainAndSplit[0].category, 'Coffee');
+    assert.strictEqual(hydratedMainAndSplit[0].splits[0].categoryId, 'cat_coffee');
+    assert.strictEqual(hydratedMainAndSplit[0].splits[0].category, 'Coffee');
+    assert.strictEqual(hydratedMainAndSplit[0].splits[1].categoryId ?? '', '');
+    assert.strictEqual(hydratedMainAndSplit[0].splits[1].category, 'Other');
+
+    const hydratedAmbiguousMain = hydrateTransactionDraftRows({
+        transactionToEdit: {
+            id: 'tx_edit_ambig',
+            userId: 'u1',
+            type: 'expense',
+            amount: 120,
+            category: 'Other',
+            account: 'GCash',
+            accountId: 'acc_gcash',
+            date: new Date('2026-11-18T12:00:00Z')
+        },
+        accounts,
+        categories
+    });
+    assert.strictEqual(hydratedAmbiguousMain[0].categoryId, '');
+    assert.strictEqual(hydratedAmbiguousMain[0].category, 'Other');
+});
+
 

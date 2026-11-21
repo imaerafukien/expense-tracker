@@ -18,13 +18,16 @@
 
 import { format } from 'date-fns';
 import type { Transaction } from '../firebase/transactions';
-import type { Category } from '../firebase/categories';
-import type { CategoryEntity, LedgerSortBy, LedgerSortOrder } from '../types/accounting';
+import type { LedgerSortBy, LedgerSortOrder } from '../types/accounting';
+import {
+    resolveCategoryHierarchyPath,
+    type CategoryHierarchyRef
+} from './categoryTree.ts';
 
 /**
- * @purpose Minimal category lookup shape compatible with both Firestore Category and CategoryEntity models.
+ * @purpose Minimal category lookup shape compatible with Firestore Category, CategoryEntity, and hierarchy resolution.
  */
-export type ProjectionCategoryRef = Pick<Category, 'id' | 'name' | 'color'> | Pick<CategoryEntity, 'id' | 'name' | 'color'>;
+export type ProjectionCategoryRef = CategoryHierarchyRef;
 
 /**
  * @purpose Projected Statement of Accounts (SOA) row conforming to the original 9-column ledger layout (#15):
@@ -38,8 +41,12 @@ export interface SoaLedgerRowProjection {
     createdAtFormatted?: string;   // e.g. "Nov 18, 2026 20:14"
     name: string;                  // Counterparty / Merchant / Contact / Pool name
     transactionDetails: string;    // User-typed tx.transactionDetails?.trim() || "—"
-    category: string;              // Accounting category label (Column 5: Category)
+    category: string;              // Canonical leaf/system category label (Column 5: Category)
     analysis: string;              // Backward-compatible alias equal to `category`
+    categoryLeaf: string;          // Leaf category label (e.g. "Coffee", "Transportation", "Transfer")
+    categoryAncestors: string[];   // Ordered ancestors from root to immediate parent (e.g. ["Food & Dining", "Restaurants"])
+    categoryAncestorPath: string;  // Joined ancestor path (e.g. "Food & Dining > Restaurants" or "")
+    categoryFullPath: string;      // Complete path (e.g. "Food & Dining > Restaurants > Coffee" or "Transportation")
     categoryColor?: string;        // Calibrated Primer swatch hex color
     accountsLabel: string;         // e.g. "GCash", "BPI → GCash", "BPI → 3 accounts"
     debitAmount: number | null;    // Populated for income (+account) and transfer (+destination)
@@ -229,16 +236,32 @@ export function projectSoaLedgerRow(
     const accountsLabel = resolveAccountsLabel(tx);
     const name = resolveCounterpartyName(tx);
     const transactionDetails = resolveTransactionDetails(tx);
-    const category = resolveAnalysisLabel(tx);
-    const analysis = category;
-
+    const rawCategoryLabel = resolveAnalysisLabel(tx);
+    let category = rawCategoryLabel;
+    let categoryLeaf = rawCategoryLabel;
+    let categoryAncestors: string[] = [];
+    let categoryAncestorPath = '';
+    let categoryFullPath = rawCategoryLabel;
     let categoryColor: string | undefined;
+
     if (categories && categories.length > 0 && tx.type !== 'transfer') {
-        const matchedCat = tx.categoryId
-            ? categories.find((c) => c.id === tx.categoryId)
-            : categories.find((c) => c.name.toLowerCase() === category.toLowerCase());
-        categoryColor = matchedCat?.color;
+        const preferredType: 'expense' | 'income' = tx.type === 'income' ? 'income' : 'expense';
+        const resolvedHierarchy = resolveCategoryHierarchyPath({
+            categoryId: tx.categoryId,
+            categoryName: rawCategoryLabel,
+            preferredType,
+            categories
+        });
+        if (resolvedHierarchy.matchedCategory) {
+            categoryLeaf = resolvedHierarchy.leaf;
+            category = resolvedHierarchy.leaf;
+            categoryAncestors = resolvedHierarchy.ancestors;
+            categoryAncestorPath = resolvedHierarchy.ancestorPath;
+            categoryFullPath = resolvedHierarchy.fullPath;
+            categoryColor = resolvedHierarchy.matchedCategory.color;
+        }
     }
+    const analysis = category;
 
     const debitAmount = tx.type === 'income' || tx.type === 'transfer' ? tx.amount : null;
     const creditAmount = tx.type === 'expense' || tx.type === 'transfer' ? tx.amount : null;
@@ -273,6 +296,10 @@ export function projectSoaLedgerRow(
         transactionDetails,
         category,
         analysis,
+        categoryLeaf,
+        categoryAncestors,
+        categoryAncestorPath,
+        categoryFullPath,
         categoryColor,
         accountsLabel,
         debitAmount,

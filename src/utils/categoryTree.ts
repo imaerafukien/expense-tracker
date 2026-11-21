@@ -17,6 +17,74 @@
 import type { Category, AccountingElement } from '../firebase/categories';
 
 /**
+ * @purpose Minimal structural category reference supporting hierarchy resolution, cycle-safe path building,
+ *          and branch filtering without requiring full Firestore document metadata.
+ */
+export interface CategoryHierarchyRef {
+    id?: string;
+    name: string;
+    type?: 'expense' | 'income';
+    color?: string;
+    parentCategoryId?: string | null;
+}
+
+/**
+ * @purpose Structured result of resolving a category's ancestor chain and canonical leaf name.
+ */
+export interface CategoryHierarchyResolution<T extends CategoryHierarchyRef = CategoryHierarchyRef> {
+    matchedCategory?: T;
+    ancestors: string[];
+    ancestorPath: string;
+    leaf: string;
+    fullPath: string;
+}
+
+/**
+ * @purpose Input parameters for resolving a category hierarchy path by ID or safe unambiguous name/path fallback.
+ */
+export interface ResolveCategoryHierarchyParams<T extends CategoryHierarchyRef = CategoryHierarchyRef> {
+    categoryId?: string | null;
+    categoryName?: string | null;
+    preferredType?: 'expense' | 'income';
+    categories?: readonly T[];
+}
+
+/**
+ * @purpose Structural transaction shape accepted by category branch and hierarchy search filters.
+ */
+export interface CategoryFilterableTransactionLike {
+    type?: 'expense' | 'income' | 'transfer';
+    category?: string;
+    categoryId?: string;
+    categorySplits?: ReadonlyArray<{
+        category?: string;
+        categoryId?: string;
+        isReceivable?: boolean;
+    }>;
+}
+
+const SYNTHETIC_CATEGORY_LABELS = new Set<string>([
+    'transfer',
+    'debt / receivable',
+    'debt repayment',
+    'account receivable',
+    'investments',
+    'subscription escrow',
+    'split expense',
+    'split income'
+]);
+
+/**
+ * @purpose Checks whether a category label is a system-generated non-tree synthetic label.
+ * @primitive CategoryTree (Domain: EXP)
+ * @sideEffects Pure evaluation; zero mutations.
+ */
+export function isSyntheticCategoryLabel(categoryName: string | null | undefined): boolean {
+    if (!categoryName) return false;
+    return SYNTHETIC_CATEGORY_LABELS.has(categoryName.trim().toLowerCase());
+}
+
+/**
  * @purpose Recursive tree node representing a category, its hierarchy depth, breadcrumb path, and child nodes.
  */
 export interface CategoryNode {
@@ -218,9 +286,10 @@ export function detectCycle(
 
 /**
  * @purpose Returns all descendant IDs (children, grandchildren, etc.) for a given category.
- * Used for referential integrity checks (e.g. preventing deletion if descendants have transactions).
+ * Used for referential integrity checks (e.g. preventing deletion if descendants have transactions)
+ * and recursive category branch filtering.
  */
-export function getDescendantCategoryIds(categoryId: string, categories: Category[]): string[] {
+export function getDescendantCategoryIds(categoryId: string, categories: readonly CategoryHierarchyRef[]): string[] {
     const descendants: string[] = [];
     const queue = [categoryId];
     const visited = new Set<string>();
@@ -245,9 +314,9 @@ export function getDescendantCategoryIds(categoryId: string, categories: Categor
 /**
  * @purpose Resolves the full breadcrumb path string for a category ID (e.g. "Food & Dining > Restaurants > Coffee").
  */
-export function getCategoryFullPath(categoryId: string | undefined, categories: Category[]): string {
+export function getCategoryFullPath(categoryId: string | undefined, categories: readonly CategoryHierarchyRef[]): string {
     if (!categoryId) return '';
-    const catMap = new Map<string, Category>();
+    const catMap = new Map<string, CategoryHierarchyRef>();
     for (const c of categories) {
         if (c.id) catMap.set(c.id, c);
     }
@@ -258,12 +327,269 @@ export function getCategoryFullPath(categoryId: string | undefined, categories: 
 
     while (currentId && catMap.has(currentId) && !visited.has(currentId)) {
         visited.add(currentId);
-        const cat: Category = catMap.get(currentId)!;
-        segments.unshift(cat.name);
+        const cat: CategoryHierarchyRef = catMap.get(currentId)!;
+        segments.unshift(cat.name.trim() || cat.name);
         currentId = cat.parentCategoryId;
     }
 
     return segments.join(' > ');
+}
+
+/**
+ * @purpose Resolves a category's complete Parent > ... > Leaf hierarchy chain with cycle protection,
+ *          ID-first lookup, unambiguous preferredType-scoped name fallback, and exact fullPath matching.
+ *
+ * @primitive CategoryTree (Domain: EXP)
+ * @invariant 1. Never enters an infinite loop on cyclical parentCategoryId data (guarded by visited Set).
+ * @invariant 2. When categoryId is missing or stale, name fallback resolves a category ONLY when the trimmed
+ *               case-insensitive match is unique within the candidate pool (never guesses between duplicate sibling leaf names).
+ * @invariant 3. Synthetic non-tree labels (Transfer, Debt Repayment, Debt / Receivable, etc.) without a valid categoryId
+ *               always return ancestors: [] and ancestorPath: ''.
+ * @sideEffects Pure computation; zero mutations.
+ */
+export function resolveCategoryHierarchyPath<T extends CategoryHierarchyRef = CategoryHierarchyRef>(
+    params: ResolveCategoryHierarchyParams<T>
+): CategoryHierarchyResolution<T> {
+    const allCats = params.categories ?? [];
+    const catById = new Map<string, T>();
+    for (const cat of allCats) {
+        if (cat.id) {
+            catById.set(cat.id, cat);
+        }
+    }
+
+    const buildChain = (target: T): string[] => {
+        const segments: string[] = [target.name.trim() || target.name];
+        const visited = new Set<string>();
+        if (target.id) {
+            visited.add(target.id);
+        }
+
+        let currentParentId = target.parentCategoryId;
+        while (currentParentId && catById.has(currentParentId) && !visited.has(currentParentId)) {
+            visited.add(currentParentId);
+            const parentCat: T = catById.get(currentParentId)!;
+            segments.unshift(parentCat.name.trim() || parentCat.name);
+            currentParentId = parentCat.parentCategoryId;
+        }
+        return segments;
+    };
+
+    const cleanId = params.categoryId?.trim() || '';
+    const rawName = params.categoryName?.trim() || '';
+
+    let matchedCategory: T | undefined;
+    if (cleanId && catById.has(cleanId)) {
+        matchedCategory = catById.get(cleanId);
+    }
+
+    if (!matchedCategory && rawName && !isSyntheticCategoryLabel(rawName)) {
+        const resolveUnambiguousInPool = (
+            pool: readonly T[]
+        ): { status: 'matched'; category: T } | { status: 'ambiguous' } | { status: 'none' } => {
+            const normName = rawName.toLowerCase();
+            if (rawName.includes('>')) {
+                const normPath = rawName
+                    .split('>')
+                    .map(s => s.trim())
+                    .filter(Boolean)
+                    .join(' > ')
+                    .toLowerCase();
+                if (normPath) {
+                    const pathMatches = pool.filter(c => buildChain(c).join(' > ').toLowerCase() === normPath);
+                    if (pathMatches.length === 1) {
+                        return { status: 'matched', category: pathMatches[0] };
+                    }
+                    if (pathMatches.length > 1) {
+                        return { status: 'ambiguous' };
+                    }
+                }
+            }
+
+            const nameMatches = pool.filter(c => c.name.trim().toLowerCase() === normName);
+            if (nameMatches.length === 1) {
+                return { status: 'matched', category: nameMatches[0] };
+            }
+            if (nameMatches.length > 1) {
+                return { status: 'ambiguous' };
+            }
+            return { status: 'none' };
+        };
+
+        if (params.preferredType) {
+            const typedPool = allCats.filter(c => !c.type || c.type === params.preferredType);
+            const typedResult = resolveUnambiguousInPool(typedPool);
+            if (typedResult.status === 'matched') {
+                matchedCategory = typedResult.category;
+            } else if (typedResult.status === 'none') {
+                const fallbackResult = resolveUnambiguousInPool(allCats);
+                if (fallbackResult.status === 'matched') {
+                    matchedCategory = fallbackResult.category;
+                }
+            }
+        } else {
+            const result = resolveUnambiguousInPool(allCats);
+            if (result.status === 'matched') {
+                matchedCategory = result.category;
+            }
+        }
+    }
+
+    if (matchedCategory) {
+        const chain = buildChain(matchedCategory);
+        const leaf = chain[chain.length - 1] || matchedCategory.name.trim();
+        const ancestors = chain.slice(0, -1);
+        return {
+            matchedCategory,
+            ancestors,
+            ancestorPath: ancestors.join(' > '),
+            leaf,
+            fullPath: chain.join(' > ')
+        };
+    }
+
+    return {
+        matchedCategory: undefined,
+        ancestors: [],
+        ancestorPath: '',
+        leaf: rawName,
+        fullPath: rawName
+    };
+}
+
+/**
+ * @purpose Returns flattened hierarchical category nodes matching a search query against either
+ *          the leaf name or the full Parent > ... > Leaf path, ordered in pre-order tree traversal.
+ *
+ * @primitive CategoryTree (Domain: EXP)
+ * @sideEffects Pure computation; zero mutations.
+ */
+export function matchCategorySearchBranches(
+    query: string,
+    categories: Category[]
+): FlattenedCategoryItem[] {
+    const trimmed = query.trim().toLowerCase();
+    if (!trimmed || categories.length === 0) return [];
+    const normQuery = trimmed.replace(/\s*>\s*/g, ' > ');
+    const flattened = flattenCategoryTree(buildCategoryTree(categories));
+    return flattened.filter((item) => {
+        const nameLower = item.name.toLowerCase();
+        const pathLower = item.fullPath.toLowerCase();
+        return (
+            nameLower.includes(trimmed) ||
+            pathLower.includes(trimmed) ||
+            pathLower.includes(normQuery)
+        );
+    });
+}
+
+/**
+ * @purpose Determines whether a transaction (or any of its non-receivable operating splits) belongs
+ *          to the selected category branch or any of its descendants.
+ *
+ * @primitive CategoryTree (Domain: EXP)
+ * @invariant Uses resolveCategoryHierarchyPath so ambiguous legacy leaf names never match a guessed branch.
+ * @sideEffects Pure evaluation; zero mutations.
+ */
+export function matchesCategoryBranchFilter(
+    tx: CategoryFilterableTransactionLike,
+    branchCategoryId: string | null | undefined,
+    categories: readonly CategoryHierarchyRef[]
+): boolean {
+    const cleanBranchId = branchCategoryId?.trim();
+    if (!cleanBranchId) return true;
+    if (tx.type === 'transfer') return false;
+
+    const allowedIds = new Set<string>([
+        cleanBranchId,
+        ...getDescendantCategoryIds(cleanBranchId, categories)
+    ]);
+    const preferredType = tx.type === 'income' ? 'income' : tx.type === 'expense' ? 'expense' : undefined;
+
+    const primaryResolved = resolveCategoryHierarchyPath({
+        categoryId: tx.categoryId,
+        categoryName: tx.category,
+        preferredType,
+        categories
+    });
+    if (primaryResolved.matchedCategory?.id && allowedIds.has(primaryResolved.matchedCategory.id)) {
+        return true;
+    }
+
+    if (tx.categorySplits && tx.categorySplits.length > 0) {
+        for (const split of tx.categorySplits) {
+            if (split.isReceivable) continue;
+            const splitResolved = resolveCategoryHierarchyPath({
+                categoryId: split.categoryId,
+                categoryName: split.category,
+                preferredType,
+                categories
+            });
+            if (splitResolved.matchedCategory?.id && allowedIds.has(splitResolved.matchedCategory.id)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/**
+ * @purpose Checks whether a free-text search query matches a transaction's resolved full category path
+ *          (Parent > ... > Leaf) or any of its non-receivable split category paths.
+ *
+ * @primitive CategoryTree (Domain: EXP)
+ * @sideEffects Pure evaluation; zero mutations.
+ */
+export function matchesCategorySearchQuery(
+    tx: CategoryFilterableTransactionLike,
+    query: string,
+    categories: readonly CategoryHierarchyRef[]
+): boolean {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    const normQ = q.replace(/\s*>\s*/g, ' > ');
+
+    if (tx.category && tx.category.toLowerCase().includes(q)) {
+        return true;
+    }
+    if (tx.type === 'transfer') {
+        return 'transfer'.includes(q);
+    }
+
+    const preferredType = tx.type === 'income' ? 'income' : tx.type === 'expense' ? 'expense' : undefined;
+    const primaryResolved = resolveCategoryHierarchyPath({
+        categoryId: tx.categoryId,
+        categoryName: tx.category,
+        preferredType,
+        categories
+    });
+    if (
+        primaryResolved.fullPath.toLowerCase().includes(q) ||
+        primaryResolved.fullPath.toLowerCase().includes(normQ)
+    ) {
+        return true;
+    }
+
+    if (tx.categorySplits && tx.categorySplits.length > 0) {
+        for (const split of tx.categorySplits) {
+            if (split.isReceivable) continue;
+            const splitResolved = resolveCategoryHierarchyPath({
+                categoryId: split.categoryId,
+                categoryName: split.category,
+                preferredType,
+                categories
+            });
+            if (
+                splitResolved.fullPath.toLowerCase().includes(q) ||
+                splitResolved.fullPath.toLowerCase().includes(normQ)
+            ) {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 /**

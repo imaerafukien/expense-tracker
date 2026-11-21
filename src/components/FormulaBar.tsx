@@ -2,7 +2,7 @@
  * @purpose Unified spreadsheet formula and command bar providing dual-mode real-time filtering and AI copilot actions.
  */
 
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, useId } from 'react';
 
 import { Search, Sparkles, X, CornerDownLeft, Check, AlertCircle } from 'lucide-react';
 
@@ -22,11 +22,37 @@ import './FormulaBar.css';
 export type FormulaMode = 'filter' | 'copilot';
 export type { ParsedActionPreview };
 
+/**
+ * @purpose Category branch suggestion item displayed in the FormulaBar filter dropdown.
+ */
+export interface FormulaCategoryBranchSuggestion {
+    id: string;
+    name: string;
+    fullPath: string;
+    color?: string;
+    type?: 'expense' | 'income';
+    depth?: number;
+    txCount?: number;
+}
+
+/**
+ * @purpose Active category branch filter pill metadata rendered inside the FormulaBar.
+ */
+export interface FormulaActiveCategoryBranch {
+    id: string;
+    fullPath: string;
+    color?: string;
+}
+
 interface FormulaBarProps {
     mode: FormulaMode;
     onModeChange: (mode: FormulaMode) => void;
     filterQuery: string;
     onFilterChange: (query: string) => void;
+    categorySuggestions?: FormulaCategoryBranchSuggestion[];
+    selectedCategoryBranch?: FormulaActiveCategoryBranch | null;
+    onSelectCategoryBranch?: (branchId: string | null) => void;
+    onClearFilter?: () => void;
     onCopilotSubmit: (prompt: string) => void;
     onDirectTransactionCreate?: (parsed: { merchant: string; amount: number; accountName?: string; categoryName?: string }) => void;
     onReceiptCapture?: (file: File) => void;
@@ -49,6 +75,10 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
     onModeChange,
     filterQuery,
     onFilterChange,
+    categorySuggestions = [],
+    selectedCategoryBranch = null,
+    onSelectCategoryBranch,
+    onClearFilter,
     onCopilotSubmit,
     onDirectTransactionCreate,
     onReceiptCapture,
@@ -59,8 +89,17 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
     const [copilotInput, setCopilotInput] = useState('');
     const [actionPreview, setActionPreview] = useState<ParsedActionPreview | null>(null);
     const [pendingReceipt, setPendingReceipt] = useState<{ file: File; previewUrl: string } | null>(null);
+    const [isFilterFocused, setIsFilterFocused] = useState(false);
+    const [isBranchDropdownDismissed, setIsBranchDropdownDismissed] = useState(false);
+    const [highlightedBranchIdx, setHighlightedBranchIdx] = useState(-1);
     const pendingPreviewUrlRef = useRef<string | null>(null);
+    const containerRef = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement | null>(null);
+    const dropdownId = useId();
+    const getBranchOptionId = useCallback((index: number) => `${dropdownId}-branch-${index}`, [dropdownId]);
+
+    const hasBranchMatches = mode === 'filter' && Boolean(filterQuery.trim()) && categorySuggestions.length > 0;
+    const showCategoryDropdown = isFilterFocused && hasBranchMatches && !isBranchDropdownDismissed;
 
     const revokePendingPreview = useCallback(() => {
         if (pendingPreviewUrlRef.current) {
@@ -112,6 +151,45 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
         setPendingReceipt(null);
     };
 
+    /**
+     * @purpose Clears both the free-text filter query and active category branch chip, restoring focus.
+     */
+    const handleClearFilter = useCallback(() => {
+        if (onClearFilter) {
+            onClearFilter();
+        } else {
+            onFilterChange('');
+            onSelectCategoryBranch?.(null);
+        }
+        setIsBranchDropdownDismissed(true);
+        setHighlightedBranchIdx(-1);
+        inputRef.current?.focus();
+    }, [onClearFilter, onFilterChange, onSelectCategoryBranch]);
+
+    /**
+     * @purpose Applies a suggested category branch filter and closes the suggestion listbox.
+     */
+    const handlePickCategoryBranch = useCallback((branch: FormulaCategoryBranchSuggestion) => {
+        onSelectCategoryBranch?.(branch.id);
+        setIsBranchDropdownDismissed(true);
+        setHighlightedBranchIdx(-1);
+        inputRef.current?.focus();
+    }, [onSelectCategoryBranch]);
+
+    // Dismiss category suggestion dropdown when clicking outside FormulaBar
+    useEffect(() => {
+        if (!showCategoryDropdown) return;
+        const handleClickOutside = (event: MouseEvent) => {
+            if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+                setIsFilterFocused(false);
+                setIsBranchDropdownDismissed(true);
+                setHighlightedBranchIdx(-1);
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        return () => document.removeEventListener('mousedown', handleClickOutside);
+    }, [showCategoryDropdown]);
+
     // Global keyboard shortcut: Ctrl+K or Cmd+K focuses the formula bar
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -120,24 +198,64 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
                 inputRef.current?.focus();
             }
             if (e.key === 'Escape') {
+                if (e.defaultPrevented || showCategoryDropdown) {
+                    return;
+                }
                 if (pendingReceipt) {
                     revokePendingPreview();
                     setPendingReceipt(null);
                 } else if (actionPreview) {
                     setActionPreview(null);
-                } else if (filterQuery) {
-                    onFilterChange('');
+                } else if (filterQuery || selectedCategoryBranch) {
+                    handleClearFilter();
                 }
             }
         };
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [pendingReceipt, revokePendingPreview, actionPreview, filterQuery, onFilterChange]);
+    }, [
+        pendingReceipt,
+        revokePendingPreview,
+        actionPreview,
+        filterQuery,
+        selectedCategoryBranch,
+        showCategoryDropdown,
+        handleClearFilter
+    ]);
 
-    const handleClearFilter = () => {
-        onFilterChange('');
-        inputRef.current?.focus();
+    /**
+     * @purpose Handles ArrowUp/ArrowDown, Enter selection, and two-stage Escape dismissal in the filter listbox.
+     */
+    const handleFilterKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === 'ArrowDown') {
+            if (showCategoryDropdown) {
+                e.preventDefault();
+                setHighlightedBranchIdx(prev => (prev + 1) % categorySuggestions.length);
+            } else if (hasBranchMatches) {
+                e.preventDefault();
+                setIsBranchDropdownDismissed(false);
+                setHighlightedBranchIdx(0);
+            }
+        } else if (e.key === 'ArrowUp') {
+            if (showCategoryDropdown) {
+                e.preventDefault();
+                setHighlightedBranchIdx(prev => (prev <= 0 ? categorySuggestions.length - 1 : prev - 1));
+            }
+        } else if (e.key === 'Enter') {
+            if (e.nativeEvent.isComposing) return;
+            if (showCategoryDropdown && highlightedBranchIdx >= 0 && highlightedBranchIdx < categorySuggestions.length) {
+                e.preventDefault();
+                handlePickCategoryBranch(categorySuggestions[highlightedBranchIdx]);
+            }
+        } else if (e.key === 'Escape') {
+            if (showCategoryDropdown) {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsBranchDropdownDismissed(true);
+                setHighlightedBranchIdx(-1);
+            }
+        }
     };
 
     const handleCopilotKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -173,10 +291,10 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
         setCopilotInput('');
     };
 
-    const isFiltered = Boolean(filterQuery && filterQuery.trim().length > 0);
+    const isFiltered = Boolean((filterQuery && filterQuery.trim().length > 0) || selectedCategoryBranch);
 
     return (
-        <div className="formula-bar-container">
+        <div ref={containerRef} className="formula-bar-container">
             <div className={`formula-bar ${mode === 'copilot' ? 'mode-copilot' : 'mode-filter'}`}>
                 {/* Segmented Mode Selector */}
                 <div className="formula-mode-switch" role="tablist" aria-label="Formula Bar Mode">
@@ -201,6 +319,7 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
                         className={`mode-btn ${mode === 'copilot' ? 'active' : ''}`}
                         onClick={() => {
                             onModeChange('copilot');
+                            setIsFilterFocused(false);
                             inputRef.current?.focus();
                         }}
                         title="Ask AI Copilot or run natural language transaction commands"
@@ -215,6 +334,33 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
                 {/* Primary Input */}
                 <div className="formula-input-wrapper">
                     <span className="formula-prefix-label tabular-nums">fx</span>
+                    {mode === 'filter' && selectedCategoryBranch && (
+                        <span
+                            className="formula-category-branch-chip"
+                            title={`Filtered by category branch: ${selectedCategoryBranch.fullPath}`}
+                        >
+                            {selectedCategoryBranch.color && (
+                                <span
+                                    className="formula-branch-dot"
+                                    style={{ backgroundColor: selectedCategoryBranch.color }}
+                                    aria-hidden="true"
+                                />
+                            )}
+                            <span className="formula-branch-chip-label">{selectedCategoryBranch.fullPath}</span>
+                            <button
+                                type="button"
+                                className="formula-branch-chip-remove"
+                                onClick={() => {
+                                    onSelectCategoryBranch?.(null);
+                                    inputRef.current?.focus();
+                                }}
+                                aria-label={`Remove category filter ${selectedCategoryBranch.fullPath}`}
+                                title="Clear category branch filter"
+                            >
+                                <X size={11} aria-hidden="true" />
+                            </button>
+                        </span>
+                    )}
                     {mode === 'filter' ? (
                         <input
                             ref={inputRef}
@@ -222,7 +368,28 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
                             className="formula-input"
                             placeholder="Filter sheet by merchant, details, account, category, notes, or amount..."
                             value={filterQuery}
-                            onChange={(e) => onFilterChange(e.target.value)}
+                            onChange={(e) => {
+                                onFilterChange(e.target.value);
+                                setIsBranchDropdownDismissed(false);
+                                setHighlightedBranchIdx(-1);
+                            }}
+                            onFocus={() => {
+                                setIsFilterFocused(true);
+                                setIsBranchDropdownDismissed(false);
+                            }}
+                            onBlur={() => {
+                                setIsFilterFocused(false);
+                                setHighlightedBranchIdx(-1);
+                            }}
+                            onKeyDown={handleFilterKeyDown}
+                            aria-expanded={showCategoryDropdown}
+                            aria-autocomplete="list"
+                            aria-controls={showCategoryDropdown ? dropdownId : undefined}
+                            aria-activedescendant={
+                                showCategoryDropdown && highlightedBranchIdx >= 0
+                                    ? getBranchOptionId(highlightedBranchIdx)
+                                    : undefined
+                            }
                         />
                     ) : (
                         <input
@@ -290,6 +457,61 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
                     </div>
                 </div>
             </div>
+
+            {/* Category Branch Suggestion Dropdown (Filter Mode) */}
+            {showCategoryDropdown && (
+                <div
+                    id={dropdownId}
+                    className="formula-category-dropdown"
+                    role="listbox"
+                    aria-label="Category branch filters"
+                    onMouseDown={(e) => e.preventDefault()}
+                >
+                    <div className="formula-category-dropdown-header">
+                        <span>Filter by category branch</span>
+                        <span className="formula-category-dropdown-hint">Includes all subcategories</span>
+                    </div>
+                    {categorySuggestions.map((branch, idx) => {
+                        const isHighlighted = idx === highlightedBranchIdx;
+                        const isSelected = selectedCategoryBranch?.id === branch.id;
+                        return (
+                            <button
+                                key={branch.id}
+                                id={getBranchOptionId(idx)}
+                                type="button"
+                                role="option"
+                                aria-selected={isSelected}
+                                className={`formula-category-option ${isHighlighted ? 'is-highlighted' : ''} ${isSelected ? 'is-selected' : ''}`}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => handlePickCategoryBranch(branch)}
+                            >
+                                <span className="formula-category-option-main">
+                                    <span
+                                        className="formula-branch-dot"
+                                        style={{ backgroundColor: branch.color || '#58a6ff' }}
+                                        aria-hidden="true"
+                                    />
+                                    <span className="formula-category-option-path" title={branch.fullPath}>
+                                        {branch.fullPath}
+                                    </span>
+                                </span>
+                                <span className="formula-category-option-meta">
+                                    {branch.type && (
+                                        <span className={`formula-category-type-tag is-${branch.type}`}>
+                                            {branch.type}
+                                        </span>
+                                    )}
+                                    {typeof branch.txCount === 'number' && (
+                                        <span className="formula-category-option-count tabular-nums">
+                                            {branch.txCount} {branch.txCount === 1 ? 'row' : 'rows'}
+                                        </span>
+                                    )}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
 
             {/* Inline Receipt Preview Strip */}
             {pendingReceipt && (

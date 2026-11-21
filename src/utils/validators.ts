@@ -26,6 +26,7 @@ import type {
 import type { Transaction } from '../firebase/transactions';
 import { isDebtRepaymentTransaction, calculateDebtSettlementEdit } from '../firebase/helpers.ts';
 import { formatLocalDateToInput } from './formatters.ts';
+import { resolveCategoryHierarchyPath } from './categoryTree.ts';
 
 /**
  * @purpose Generic result container holding validation boolean state, field-level error messages, and sanitized payload.
@@ -955,27 +956,23 @@ function findMatchingAccount(
 }
 
 /**
- * @purpose Resolves a category entity from a list by ID first, then type-matched exact name.
+ * @purpose Resolves a category entity from a list by ID first, then unambiguous type-matched leaf name or fullPath.
+ *
+ * @primitive ValidationResult (Domain: EXP)
+ * @sideEffects Pure lookup; zero mutations.
  */
-function findMatchingCategory(
+export function findMatchingCategory(
     categories: CategoryRefLike[],
     categoryId?: string,
     categoryName?: string,
     preferredType?: 'expense' | 'income'
 ): CategoryRefLike | undefined {
-    if (categoryId) {
-        const byId = categories.find((c) => c.id === categoryId);
-        if (byId) return byId;
-    }
-    if (categoryName?.trim()) {
-        const norm = categoryName.trim().toLowerCase();
-        if (preferredType) {
-            const typeMatch = categories.find((c) => c.type === preferredType && c.name.trim().toLowerCase() === norm);
-            if (typeMatch) return typeMatch;
-        }
-        return categories.find((c) => c.name.trim().toLowerCase() === norm);
-    }
-    return undefined;
+    return resolveCategoryHierarchyPath({
+        categoryId,
+        categoryName,
+        preferredType,
+        categories
+    }).matchedCategory;
 }
 
 /**
@@ -1013,24 +1010,30 @@ export function hydrateTransactionDraftRows(params: {
     const resolvedToAccName = resolvedToAcc?.name || sourceTx.toAccount || '';
 
     const preferredCatType: 'expense' | 'income' | undefined = sourceTx.type === 'income' ? 'income' : 'expense';
-    const resolvedCat = sourceTx.category
+    const resolvedCat = (sourceTx.categoryId || sourceTx.category)
         ? findMatchingCategory(categories, sourceTx.categoryId, sourceTx.category, preferredCatType)
         : undefined;
     const resolvedCatId = resolvedCat?.id || sourceTx.categoryId || '';
+    const resolvedCatName = resolvedCat?.name || sourceTx.category || '';
 
-    const initialSplits: SplitRowState[] = (sourceTx.categorySplits || []).map((s) => ({
-        id: s.id || generateDraftId(),
-        category: s.category || '',
-        categoryId: s.categoryId,
-        amount: s.amount ? s.amount.toString() : '',
-        notes: s.notes,
-        isReceivable: Boolean(s.isReceivable),
-        debtType: s.debtType,
-        contactId: s.contactId,
-        contactName: s.contactName,
-        toAccountId: s.toAccountId,
-        toAccount: s.toAccount
-    }));
+    const initialSplits: SplitRowState[] = (sourceTx.categorySplits || []).map((s) => {
+        const matchedSplitCat = !s.isReceivable && (s.categoryId || s.category)
+            ? findMatchingCategory(categories, s.categoryId, s.category, preferredCatType)
+            : undefined;
+        return {
+            id: s.id || generateDraftId(),
+            category: matchedSplitCat?.name || s.category || '',
+            categoryId: matchedSplitCat?.id || s.categoryId,
+            amount: s.amount ? s.amount.toString() : '',
+            notes: s.notes,
+            isReceivable: Boolean(s.isReceivable),
+            debtType: s.debtType,
+            contactId: s.contactId,
+            contactName: s.contactName,
+            toAccountId: s.toAccountId,
+            toAccount: s.toAccount
+        };
+    });
 
     const isEditingExistingRepayment = Boolean(transactionToEdit && transactionToEdit.id && isDebtRepaymentTransaction(sourceTx));
     const isInlineSettlementDraft = !isEditingExistingRepayment && Boolean(sourceTx.debtRecordId && isDebtRepaymentTransaction(sourceTx));
@@ -1062,7 +1065,7 @@ export function hydrateTransactionDraftRows(params: {
         contactId: sourceTx.contactId,
         contactName: sourceTx.contactName,
         amount: sourceTx.amount != null ? sourceTx.amount.toString() : '',
-        category: isEditingExistingRepayment ? 'Debt Repayment' : (sourceTx.category || ''),
+        category: isEditingExistingRepayment ? 'Debt Repayment' : resolvedCatName,
         categoryId: resolvedCatId,
         account: resolvedAccName,
         accountId: resolvedAccId,
