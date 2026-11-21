@@ -28,10 +28,12 @@ import {
     increment,
     runTransaction,
     writeBatch,
-    deleteField
+    deleteField,
+    type FieldValue
 } from 'firebase/firestore';
 import { db } from './config';
-import { cleanFirestoreData, calculateAccountBalanceDelta } from './helpers';
+import { cleanFirestoreData } from './helpers';
+import { computeInvestmentLogPlan, validateInvestmentLogInput } from '../utils/roiCalculator';
 import type { Account } from './accounts';
 import type { InvestmentCategory, InvestmentHolding, InvestmentLog } from '../types/accounting';
 
@@ -336,13 +338,18 @@ export const getInvestmentLogs = async (userId: string, holdingId?: string): Pro
 };
 
 /**
- * @purpose Atomically records an investment capital event (contribution, dividend, withdrawal, valuation) and synchronizes holding and account balances.
+ * @purpose Atomically records an investment capital event (contribution, dividend, withdrawal, valuation)
+ *          with optional transaction fee accounting (Option 1A: financing principal + separate operating fee expense),
+ *          strictly validating leaf-account constraints and applying a single aggregated balance increment.
  *
  * @primitive InvestmentLog (Domain: EXP)
  *
- * @invariant Cannot link capital logs to parent group header accounts; leaf accounts strictly required.
+ * @invariant 1. Cannot link capital logs to parent group header accounts or credit card liability accounts.
+ * @invariant 2. Rejects fee > 0 when no leaf account is linked; rejects fee > amount on dividends and withdrawals.
+ * @invariant 3. Executes all Firestore transaction reads strictly before all writes.
  *
- * @sideEffects Commits atomic Firestore runTransaction updating holding value, source account balance, and transactions ledger.
+ * @sideEffects Queries `accounts` for child-account check and commits atomic Firestore runTransaction
+ *              across `investment_logs`, `investments`, `accounts`, and `transactions`.
  *
  * @param userId Target user UID.
  * @param log Investment capital log data.
@@ -352,123 +359,126 @@ export const recordInvestmentLog = async (
     userId: string,
     log: Omit<InvestmentLog, 'id' | 'createdAt'>
 ): Promise<string> => {
-    if (!log.amount || log.amount <= 0 || !Number.isFinite(log.amount)) {
-        throw new Error('Investment amount must be a positive number.');
+    const validation = validateInvestmentLogInput({
+        ...log,
+        userId
+    });
+    if (!validation.isValid || !validation.sanitizedData) {
+        const firstError = Object.values(validation.errors)[0] || 'Invalid investment log input.';
+        throw new Error(firstError);
     }
 
+    const sanitized = validation.sanitizedData;
+
     try {
+        // Pre-flight adjacency-list child check when a sourceAccountId is linked
+        if (sanitized.sourceAccountId) {
+            const childCheckQuery = query(
+                collection(db, 'users', userId, 'accounts'),
+                where('parentAccountId', '==', sanitized.sourceAccountId)
+            );
+            const childCheckSnap = await getDocs(childCheckQuery);
+            if (!childCheckSnap.empty) {
+                throw new Error(
+                    'Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.'
+                );
+            }
+        }
+
         return await runTransaction(db, async (txn) => {
-            const holdingRef = doc(db, 'users', userId, 'investments', log.holdingId);
+            // 1. ALL READS STRICTLY FIRST
+            const holdingRef = doc(db, 'users', userId, 'investments', sanitized.holdingId);
             const holdingSnap = await txn.get(holdingRef);
             if (!holdingSnap.exists()) {
                 throw new Error('Investment holding not found.');
             }
             const holdingData = holdingSnap.data() as InvestmentHolding;
-            const holdingName = holdingData.name || log.holdingName || 'Holding';
+            const holdingName = holdingData.name || sanitized.holdingName || 'Holding';
 
             let accRef;
             let accountType: Account['type'] | undefined;
-            let accountName = log.sourceAccountName;
-            if (log.sourceAccountId) {
-                accRef = doc(db, 'users', userId, 'accounts', log.sourceAccountId);
+            let accountName = sanitized.sourceAccountName;
+
+            if (sanitized.sourceAccountId) {
+                accRef = doc(db, 'users', userId, 'accounts', sanitized.sourceAccountId);
                 const accSnap = await txn.get(accRef);
-                if (accSnap.exists()) {
-                    const accData = accSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
-                    // Invariant check: Reject group headers
-                    if (accData.isGroupHeader || (accData.children && accData.children.length > 0)) {
-                        throw new Error('Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.');
-                    }
-                    accountType = accData.type;
-                    accountName = accData.name || accountName;
+                if (!accSnap.exists()) {
+                    throw new Error('Linked leaf account not found.');
                 }
+                const accData = accSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
+                if (accData.isGroupHeader || (accData.children && accData.children.length > 0)) {
+                    throw new Error(
+                        'Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.'
+                    );
+                }
+                if (accData.type === 'credit') {
+                    throw new Error(
+                        'Credit card liability accounts cannot be linked to investment capital events. Select a bank, wallet, or cash leaf account.'
+                    );
+                }
+                accountType = accData.type;
+                accountName = accData.name || accountName;
             }
 
-            // 1. Create log record
+            // 2. COMPUTE DETERMINISTIC ACCOUNTING PLAN
+            const plan = computeInvestmentLogPlan({
+                ...sanitized,
+                holdingName,
+                sourceAccountName: accountName,
+                accountType
+            });
+
+            // 3. ALL WRITES AFTER READS
             const logColRef = collection(db, 'users', userId, 'investment_logs');
             const newLogDocRef = doc(logColRef);
-            const payload = cleanFirestoreData({
-                ...log,
-                holdingName,
-                date: Timestamp.fromDate(log.date),
-                createdAt: Timestamp.now(),
-            });
-            txn.set(newLogDocRef, payload);
+            txn.set(
+                newLogDocRef,
+                cleanFirestoreData({
+                    ...plan.logPayload,
+                    date: Timestamp.fromDate(plan.logPayload.date),
+                    createdAt: Timestamp.now()
+                })
+            );
 
-            // 2. Update holding
-            if (log.type === 'contribution') {
-                txn.update(holdingRef, {
-                    totalInvested: increment(log.amount),
-                    currentValue: increment(log.amount),
+            if (plan.holdingDelta.mode === 'increment') {
+                const holdingUpdates: {
+                    updatedAt: Timestamp;
+                    totalInvested?: FieldValue;
+                    currentValue?: FieldValue;
+                } = {
                     updatedAt: Timestamp.now()
-                });
-            } else if (log.type === 'valuation_update') {
+                };
+                if (plan.holdingDelta.totalInvestedDelta !== 0) {
+                    holdingUpdates.totalInvested = increment(plan.holdingDelta.totalInvestedDelta);
+                }
+                if (plan.holdingDelta.currentValueDelta !== 0) {
+                    holdingUpdates.currentValue = increment(plan.holdingDelta.currentValueDelta);
+                }
+                txn.update(holdingRef, holdingUpdates);
+            } else if (plan.holdingDelta.mode === 'set') {
                 txn.update(holdingRef, {
-                    currentValue: log.amount,
-                    updatedAt: Timestamp.now()
-                });
-            } else if (log.type === 'withdrawal') {
-                txn.update(holdingRef, {
-                    currentValue: increment(-log.amount),
+                    currentValue: plan.holdingDelta.newCurrentValue ?? 0,
                     updatedAt: Timestamp.now()
                 });
             }
 
-            // 3. Bank balance & Transaction ledger synchronization
             if (accRef) {
-                if (log.type === 'contribution') {
-                    // Money leaves bank/wallet to fund investment
-                    const delta = calculateAccountBalanceDelta(accountType, 'expense', log.amount, false);
-                    txn.update(accRef, { balance: increment(delta) });
-
-                    const txDocRef = doc(collection(db, 'users', userId, 'transactions'));
-                    const txPayload = cleanFirestoreData({
-                        userId,
-                        type: 'expense',
-                        amount: log.amount,
-                        category: 'Investments',
-                        account: accountName || 'Account',
-                        accountId: log.sourceAccountId,
-                        date: Timestamp.fromDate(log.date),
-                        note: `Investment contribution to ${holdingName}${log.note ? ` (${log.note})` : ''}`,
-                        createdAt: Timestamp.now()
+                if (plan.accountDelta.netBalanceDelta !== 0) {
+                    txn.update(accRef, {
+                        balance: increment(plan.accountDelta.netBalanceDelta)
                     });
-                    txn.set(txDocRef, txPayload);
-                } else if (log.type === 'dividend') {
-                    // Dividend cash arrives in bank/wallet
-                    const delta = calculateAccountBalanceDelta(accountType, 'income', log.amount, false);
-                    txn.update(accRef, { balance: increment(delta) });
+                }
 
+                for (const plannedTx of plan.ledgerTransactions) {
                     const txDocRef = doc(collection(db, 'users', userId, 'transactions'));
-                    const txPayload = cleanFirestoreData({
-                        userId,
-                        type: 'income',
-                        amount: log.amount,
-                        category: 'Investments',
-                        account: accountName || 'Account',
-                        accountId: log.sourceAccountId,
-                        date: Timestamp.fromDate(log.date),
-                        note: `Dividend received from ${holdingName}${log.note ? ` (${log.note})` : ''}`,
-                        createdAt: Timestamp.now()
-                    });
-                    txn.set(txDocRef, txPayload);
-                } else if (log.type === 'withdrawal') {
-                    // Capital withdrawal deposited into bank/wallet
-                    const delta = calculateAccountBalanceDelta(accountType, 'income', log.amount, false);
-                    txn.update(accRef, { balance: increment(delta) });
-
-                    const txDocRef = doc(collection(db, 'users', userId, 'transactions'));
-                    const txPayload = cleanFirestoreData({
-                        userId,
-                        type: 'income',
-                        amount: log.amount,
-                        category: 'Investments',
-                        account: accountName || 'Account',
-                        accountId: log.sourceAccountId,
-                        date: Timestamp.fromDate(log.date),
-                        note: `Investment withdrawal from ${holdingName}${log.note ? ` (${log.note})` : ''}`,
-                        createdAt: Timestamp.now()
-                    });
-                    txn.set(txDocRef, txPayload);
+                    txn.set(
+                        txDocRef,
+                        cleanFirestoreData({
+                            ...plannedTx,
+                            date: Timestamp.fromDate(plannedTx.date),
+                            createdAt: Timestamp.now()
+                        })
+                    );
                 }
             }
 

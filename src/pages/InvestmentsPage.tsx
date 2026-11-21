@@ -9,9 +9,6 @@
  */
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useAuth } from '../context/AuthContext';
-import Sidebar from '../components/Sidebar';
-import Topbar from '../components/Topbar';
 import {
     TrendingUp,
     TrendingDown,
@@ -27,6 +24,8 @@ import {
     Percent,
     Layers
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useFinancialData } from '../context/FinancialDataContext';
 import {
     getInvestments,
     addInvestmentHolding,
@@ -37,19 +36,28 @@ import {
     deleteInvestmentCategory,
     updateInvestmentCategoryWithCascade,
     getInvestmentLogs,
-    recordInvestmentLog
+    recordInvestmentLog,
+    addCategory
 } from '../firebase/db';
-import { useFinancialData } from '../context/FinancialDataContext';
-import type { BrokerAllocation, InvestmentCategory, InvestmentHolding, InvestmentLog, CashFlow } from '../types/accounting';
+import type { BrokerAllocation, InvestmentCategory, InvestmentHolding, InvestmentLog } from '../types/accounting';
 import {
+    DEFAULT_INVESTMENT_FEE_CATEGORY,
+    RESERVED_NON_OPERATING_CATEGORIES,
     calculateHoldingMetrics,
+    calculatePortfolioMetrics,
     autoDistributeBrokerShares,
-    calculateXIRR,
-    calculateTrailingDividendYield
+    formatInvestmentLogNetPreview,
+    resolveInvestmentFeeCategory,
+    validateInvestmentLogInput
 } from '../utils/roiCalculator';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
-import { buildAccountHierarchy, getLeafAccounts } from '../utils/accountHierarchy';
+import { buildAccountHierarchy } from '../utils/accountHierarchy';
+import { resolvePreferredLeafAccount, writeCachedDefaultAccountId } from '../utils/defaultAccountPreference';
+import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
+import { isTransactableLeafAccount } from '../utils/validators';
 import { PRIMER_CATEGORY_SWATCHES } from '../utils/categoryColors';
+import Sidebar from '../components/Sidebar';
+import Topbar from '../components/Topbar';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import './InvestmentsPage.css';
 
@@ -78,7 +86,7 @@ export default function InvestmentsPage() {
     const { user } = useAuth();
 
     // Data State
-    const { accounts } = useFinancialData();
+    const { accounts, categories: ledgerCategories, refreshCategories } = useFinancialData();
     const [holdings, setHoldings] = useState<InvestmentHolding[]>([]);
     const [categories, setCategories] = useState<InvestmentCategory[]>([]);
     const [logs, setLogs] = useState<InvestmentLog[]>([]);
@@ -113,9 +121,14 @@ export default function InvestmentsPage() {
     // Form States - Event Log
     const [logType, setLogType] = useState<'contribution' | 'withdrawal' | 'dividend'>('contribution');
     const [logAmount, setLogAmount] = useState('');
+    const [logFee, setLogFee] = useState('0');
+    const [logFeeCategory, setLogFeeCategory] = useState(DEFAULT_INVESTMENT_FEE_CATEGORY);
+    const [logFeeCategoryId, setLogFeeCategoryId] = useState('');
     const [logDate, setLogDate] = useState(formatLocalDateToInput());
     const [logAccountId, setLogAccountId] = useState('');
     const [logNote, setLogNote] = useState('');
+    const [logError, setLogError] = useState<string | null>(null);
+    const [isSavingLog, setIsSavingLog] = useState(false);
 
     // Form States - Valuation
     const [newValuationAmount, setNewValuationAmount] = useState('');
@@ -186,82 +199,121 @@ export default function InvestmentsPage() {
         loadAllData();
     }, [loadAllData]);
 
-    // Summary Metrics
-    const metrics = useMemo(() => {
-        const totalValue = holdings.reduce((sum, h) => sum + (h.currentValue || 0), 0);
-        const totalInvested = holdings.reduce((sum, h) => sum + (h.totalInvested || 0), 0);
-        const unrealizedPL = totalValue - totalInvested;
-        const unrealizedPLPct = totalInvested > 0 ? (unrealizedPL / totalInvested) * 100 : 0;
+    // Non-credit leaf accounts & Combobox option projections for Log Event Modal
+    const nonCreditLeafAccounts = useMemo(
+        () => accounts.filter(a => a.type !== 'credit' && isTransactableLeafAccount(a, accounts)),
+        [accounts]
+    );
 
-        return {
-            totalValue,
-            totalInvested,
-            unrealizedPL,
-            unrealizedPLPct,
-            count: holdings.length,
-        };
-    }, [holdings]);
-
-    // Portfolio Extended ROI & Dividend Yield
-    const portfolioRoi = useMemo(() => {
-        const totalValue = holdings.reduce((sum, h) => sum + (h.currentValue || 0), 0);
-        const now = new Date();
-
-        const cashFlows: CashFlow[] = [];
-
-        // 1. Initial capital for each holding (totalInvested minus subsequent contribution logs)
-        for (const h of holdings) {
-            const hLogs = logs.filter(l => !h.id || l.holdingId === h.id);
-            const loggedContribs = hLogs
-                .filter(l => l.type === 'contribution')
-                .reduce((sum, l) => sum + (l.amount || 0), 0);
-            const initInvested = Math.max(0, (h.totalInvested || 0) - loggedContribs);
-            if (initInvested > 0) {
-                const hDate = h.createdAt
-                    ? (h.createdAt instanceof Date ? h.createdAt : new Date(h.createdAt))
-                    : new Date(now.getTime() - 30 * 24 * 3600 * 1000);
-                cashFlows.push({ amount: -initInvested, date: hDate });
+    const logAccountOptions = useMemo<ComboboxOption[]>(() => {
+        const options: ComboboxOption[] = [
+            {
+                id: '',
+                label: '-- No Account Sync --',
+                sublabel: 'Update holding only (no bank balance or ledger entry)'
+            }
+        ];
+        const hierarchy = buildAccountHierarchy(
+            accounts.filter(a => a.type !== 'credit'),
+            accounts
+        );
+        for (const group of hierarchy.parentGroups) {
+            const leafChildren = group.children.filter(child => isTransactableLeafAccount(child, accounts));
+            if (leafChildren.length === 0) continue;
+            options.push({
+                id: `account-group-asset-${group.account.id || group.account.name}`,
+                label: `── ${group.account.name} ──`,
+                isHeader: true,
+                depth: 1
+            });
+            for (const child of leafChildren) {
+                options.push({
+                    id: child.id || child.name,
+                    label: child.name,
+                    sublabel: `${(child.type || 'BANK').toUpperCase()} • ${formatCurrency(child.balance || 0)}`,
+                    depth: 1
+                });
             }
         }
-
-        // 2. All event logs
-        if (logs.length > 0) {
-            for (const log of logs) {
-                const logDate = log.date instanceof Date ? log.date : new Date(log.date);
-                if (log.type === 'contribution') {
-                    cashFlows.push({ amount: -Math.abs(log.amount), date: logDate });
-                } else if (log.type === 'withdrawal') {
-                    cashFlows.push({ amount: Math.abs(log.amount), date: logDate });
-                } else if (log.type === 'dividend') {
-                    cashFlows.push({ amount: Math.abs(log.amount), date: logDate });
-                }
-            }
+        for (const acc of hierarchy.standaloneAccounts) {
+            if (!isTransactableLeafAccount(acc, accounts)) continue;
+            options.push({
+                id: acc.id || acc.name,
+                label: acc.name,
+                sublabel: `${(acc.type || 'BANK').toUpperCase()} • ${formatCurrency(acc.balance || 0)}`,
+                depth: 0
+            });
         }
+        return options;
+    }, [accounts]);
 
-        if (totalValue > 0) {
-            cashFlows.push({ amount: totalValue, date: now });
+    const feeCategoryOptions = useMemo<ComboboxOption[]>(() => {
+        const flattened = flattenCategoryTree(
+            buildCategoryTree(ledgerCategories, { filterType: 'expense' })
+        ).filter(
+            item => !RESERVED_NON_OPERATING_CATEGORIES.some(
+                reserved => reserved.toLowerCase() === item.name.trim().toLowerCase()
+            )
+        );
+
+        const options: ComboboxOption[] = flattened.map(item => ({
+            id: item.id,
+            label: item.name,
+            sublabel: item.depth > 0 ? item.fullPath : undefined,
+            depth: item.depth,
+            color: item.category.color
+        }));
+
+        const hasDefaultFeeCategory = options.some(
+            opt => opt.label.trim().toLowerCase() === DEFAULT_INVESTMENT_FEE_CATEGORY.toLowerCase()
+        );
+        if (!hasDefaultFeeCategory) {
+            options.unshift({
+                id: DEFAULT_INVESTMENT_FEE_CATEGORY,
+                label: DEFAULT_INVESTMENT_FEE_CATEGORY,
+                sublabel: 'Default investment fee expense category'
+            });
         }
+        return options;
+    }, [ledgerCategories]);
 
-        const earliestDate = cashFlows.length > 0
-            ? new Date(Math.min(...cashFlows.map(f => f.date.getTime())))
-            : (holdings[0]?.createdAt ? (holdings[0].createdAt instanceof Date ? holdings[0].createdAt : new Date(holdings[0].createdAt)) : now);
-        const portfolioAgeDays = Math.max(0, Math.floor((now.getTime() - earliestDate.getTime()) / (1000 * 60 * 60 * 24)));
-        const isXirrUnlocked = holdings.length > 0 && portfolioAgeDays >= 30;
+    const selectedLogAccount = useMemo(
+        () => nonCreditLeafAccounts.find(a => a.id === logAccountId),
+        [nonCreditLeafAccounts, logAccountId]
+    );
+    const hasLinkedLogAccount = Boolean(logAccountId.trim());
+    const parsedLogFee = useMemo(() => {
+        const trimmed = logFee.trim();
+        if (!trimmed) return 0;
+        const num = Number(trimmed);
+        return Number.isFinite(num) && num > 0 ? num : 0;
+    }, [logFee]);
+    const showFeeCategoryPicker = hasLinkedLogAccount && parsedLogFee > 0;
 
-        const rawXirr = isXirrUnlocked ? calculateXIRR(cashFlows) : null;
-        const annualizedXirrPct = rawXirr !== null ? rawXirr * 100 : null;
+    const logNetPreview = useMemo(
+        () => formatInvestmentLogNetPreview({
+            type: logType,
+            amount: logAmount,
+            fee: hasLinkedLogAccount ? logFee : 0,
+            accountName: selectedLogAccount?.name,
+            feeCategory: logFeeCategory
+        }),
+        [logType, logAmount, hasLinkedLogAccount, logFee, selectedLogAccount, logFeeCategory]
+    );
 
-        const trailing12mDividendYield = calculateTrailingDividendYield(logs, totalValue, now);
-        const totalDividends = logs.filter(l => l.type === 'dividend').reduce((sum, l) => sum + (l.amount || 0), 0);
+    // Unified Portfolio Metrics, XIRR, and Dividend Yield
+    const portfolioRoi = useMemo(
+        () => calculatePortfolioMetrics(holdings, logs),
+        [holdings, logs]
+    );
 
-        return {
-            portfolioAgeDays,
-            isXirrUnlocked,
-            annualizedXirrPct,
-            trailing12mDividendYield,
-            totalDividends
-        };
-    }, [holdings, logs]);
+    const metrics = useMemo(() => ({
+        totalValue: portfolioRoi.totalValue,
+        totalInvested: portfolioRoi.totalInvested,
+        unrealizedPL: portfolioRoi.unrealizedPL,
+        unrealizedPLPct: portfolioRoi.unrealizedPLPct,
+        count: holdings.length
+    }), [portfolioRoi, holdings.length]);
 
     // Filtered Holdings
     const filteredHoldings = useMemo(() => {
@@ -390,41 +442,112 @@ export default function InvestmentsPage() {
         }
     };
 
-    // Handlers - Log Event (Contribution / Dividend)
+    // Handlers - Log Event (Contribution / Dividend / Withdrawal)
     const handleOpenLogModal = (h: InvestmentHolding) => {
+        const preferredAccount = resolvePreferredLeafAccount(nonCreditLeafAccounts, {
+            userId: user?.uid
+        });
+        const resolvedDefaultFeeCat = resolveInvestmentFeeCategory(
+            DEFAULT_INVESTMENT_FEE_CATEGORY,
+            undefined,
+            ledgerCategories
+        );
         setActiveHoldingForLog(h);
         setLogType('contribution');
         setLogAmount('');
+        setLogFee('0');
+        setLogFeeCategory(resolvedDefaultFeeCat.feeCategory);
+        setLogFeeCategoryId(resolvedDefaultFeeCat.feeCategoryId || '');
         setLogDate(formatLocalDateToInput());
-        setLogAccountId(getLeafAccounts(accounts)[0]?.id || accounts[0]?.id || '');
+        setLogAccountId(preferredAccount?.id || '');
         setLogNote('');
+        setLogError(null);
         setIsLogModalOpen(true);
     };
 
+    const handleCreateFeeCategory = useCallback(async (newLabel: string): Promise<string | void> => {
+        if (!user) throw new Error('You must be signed in to create a category.');
+        const trimmed = newLabel.trim();
+        if (
+            RESERVED_NON_OPERATING_CATEGORIES.some(
+                reserved => reserved.toLowerCase() === trimmed.toLowerCase()
+            )
+        ) {
+            throw new Error(`"${trimmed}" is a reserved non-operating category.`);
+        }
+        const createdId = await addCategory({
+            userId: user.uid,
+            name: trimmed,
+            type: 'expense'
+        });
+        await refreshCategories();
+        setLogFeeCategory(trimmed);
+        setLogFeeCategoryId(createdId);
+        setLogError(null);
+        return createdId;
+    }, [user, refreshCategories]);
+
     const handleSaveLog = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!user || !activeHoldingForLog?.id || !logAmount) return;
+        if (!user || !activeHoldingForLog?.id || isSavingLog) return;
 
-        const amountNum = parseFloat(logAmount);
-        if (isNaN(amountNum) || amountNum <= 0) return;
-
-        try {
-            const acc = accounts.find(a => a.id === logAccountId);
-            await recordInvestmentLog(user.uid, {
+        const validation = validateInvestmentLogInput(
+            {
                 userId: user.uid,
                 holdingId: activeHoldingForLog.id,
                 holdingName: activeHoldingForLog.name,
                 type: logType,
-                amount: amountNum,
+                amount: logAmount,
+                fee: logFee,
+                feeCategory: showFeeCategoryPicker ? logFeeCategory : undefined,
+                feeCategoryId: showFeeCategoryPicker ? (logFeeCategoryId || undefined) : undefined,
                 sourceAccountId: logAccountId || undefined,
-                sourceAccountName: acc?.name,
-                date: new Date(`${logDate}T12:00:00`),
-                note: logNote.trim() || undefined,
+                sourceAccountName: selectedLogAccount?.name,
+                accountType: selectedLogAccount?.type,
+                date: logDate,
+                note: logNote
+            },
+            {
+                accounts,
+                categories: ledgerCategories
+            }
+        );
+
+        if (!validation.isValid || !validation.sanitizedData) {
+            const firstError = Object.values(validation.errors)[0] || 'Please check the event details and try again.';
+            setLogError(firstError);
+            return;
+        }
+
+        const sanitized = validation.sanitizedData;
+        setLogError(null);
+        setIsSavingLog(true);
+
+        try {
+            await recordInvestmentLog(user.uid, {
+                userId: user.uid,
+                holdingId: sanitized.holdingId,
+                holdingName: sanitized.holdingName,
+                type: sanitized.type,
+                amount: sanitized.amount,
+                fee: sanitized.fee,
+                feeCategory: sanitized.feeCategory,
+                feeCategoryId: sanitized.feeCategoryId,
+                sourceAccountId: sanitized.sourceAccountId,
+                sourceAccountName: sanitized.sourceAccountName,
+                date: sanitized.date,
+                note: sanitized.note
             });
+            if (sanitized.sourceAccountId) {
+                writeCachedDefaultAccountId(user.uid, sanitized.sourceAccountId);
+            }
             setIsLogModalOpen(false);
             await loadAllData();
         } catch (err) {
             console.error('Error recording investment log:', err);
+            setLogError(err instanceof Error ? err.message : 'Failed to record investment event.');
+        } finally {
+            setIsSavingLog(false);
         }
     };
 
@@ -1056,16 +1179,31 @@ export default function InvestmentsPage() {
                     <div className="inv-modal-content" onClick={e => e.stopPropagation()}>
                         <div className="inv-modal-header">
                             <h2>Log Event for {activeHoldingForLog.name}</h2>
-                            <button className="inv-modal-close" onClick={() => setIsLogModalOpen(false)}>
+                            <button
+                                type="button"
+                                className="inv-modal-close"
+                                onClick={() => setIsLogModalOpen(false)}
+                                aria-label="Close modal"
+                            >
                                 <X size={20} />
                             </button>
                         </div>
-                        <form onSubmit={handleSaveLog} className="inv-form">
+                        <form onSubmit={handleSaveLog} className="inv-form" noValidate>
+                            {logError && (
+                                <div className="inv-form-error" role="alert">
+                                    {logError}
+                                </div>
+                            )}
+
                             <div className="form-group-inv">
-                                <label>Event Type</label>
+                                <label htmlFor="inv-log-type">Event Type</label>
                                 <select
+                                    id="inv-log-type"
                                     value={logType}
-                                    onChange={e => setLogType(e.target.value as 'contribution' | 'withdrawal' | 'dividend')}
+                                    onChange={e => {
+                                        setLogType(e.target.value as 'contribution' | 'withdrawal' | 'dividend');
+                                        setLogError(null);
+                                    }}
                                 >
                                     <option value="contribution">Deposit / Capital Contribution (+Invested, +Value)</option>
                                     <option value="dividend">Dividend / Yield Payout (+Cash)</option>
@@ -1073,74 +1211,144 @@ export default function InvestmentsPage() {
                                 </select>
                             </div>
 
-                            <div className="form-group-inv">
-                                <label>Amount (PHP)</label>
-                                <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0.01"
-                                    value={logAmount}
-                                    onChange={e => setLogAmount(e.target.value)}
-                                    placeholder="0.00"
-                                    required
-                                    autoFocus
-                                />
+                            <div className="inv-form-row">
+                                <div className="form-group-inv">
+                                    <label htmlFor="inv-log-amount">Amount (PHP)</label>
+                                    <input
+                                        id="inv-log-amount"
+                                        type="number"
+                                        step="0.01"
+                                        min="0.01"
+                                        value={logAmount}
+                                        onChange={e => {
+                                            setLogAmount(e.target.value);
+                                            setLogError(null);
+                                        }}
+                                        placeholder="0.00"
+                                        required
+                                        autoFocus
+                                    />
+                                </div>
+                                <div className="form-group-inv">
+                                    <label htmlFor="inv-log-fee">Transaction Fee (PHP)</label>
+                                    <input
+                                        id="inv-log-fee"
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={hasLinkedLogAccount ? logFee : '0'}
+                                        onChange={e => {
+                                            setLogFee(e.target.value);
+                                            setLogError(null);
+                                        }}
+                                        placeholder="0.00"
+                                        disabled={!hasLinkedLogAccount}
+                                    />
+                                    {!hasLinkedLogAccount && (
+                                        <p className="inv-fee-helper-text">
+                                            Link a leaf account below to record a deducted transaction fee.
+                                        </p>
+                                    )}
+                                </div>
                             </div>
 
                             <div className="inv-form-row">
                                 <div className="form-group-inv">
-                                    <label>Date</label>
+                                    <label htmlFor="inv-log-date">Date</label>
                                     <input
+                                        id="inv-log-date"
                                         type="date"
                                         value={logDate}
-                                        onChange={e => setLogDate(e.target.value)}
+                                        onChange={e => {
+                                            setLogDate(e.target.value);
+                                            setLogError(null);
+                                        }}
                                         required
                                     />
                                 </div>
                                 <div className="form-group-inv">
-                                    <label>
+                                    <label htmlFor="inv-log-account">
                                         {logType === 'contribution'
                                             ? 'Deduct from Account'
                                             : logType === 'dividend'
                                             ? 'Deposit into Account'
                                             : 'Linked Account (Optional)'}
                                     </label>
-                                    <select
+                                    <Combobox
+                                        id="inv-log-account"
                                         value={logAccountId}
-                                        onChange={e => setLogAccountId(e.target.value)}
-                                    >
-                                        <option value="">-- No Account Sync --</option>
-                                        {(() => {
-                                            const hierarchy = buildAccountHierarchy(accounts.filter(a => a.type !== 'credit'));
-                                            return (
-                                                <React.Fragment>
-                                                    {hierarchy.parentGroups.map(group => (
-                                                        <React.Fragment key={group.account.id}>
-                                                            <option disabled value="">
-                                                                ── {group.account.name} ──
-                                                            </option>
-                                                            {group.children.map(child => (
-                                                                <option key={child.id} value={child.id}>
-                                                                    &nbsp;&nbsp;&nbsp;&nbsp;{child.name} ({formatCurrency(child.balance || 0)})
-                                                                </option>
-                                                            ))}
-                                                        </React.Fragment>
-                                                    ))}
-                                                    {hierarchy.standaloneAccounts.map(a => (
-                                                        <option key={a.id} value={a.id}>
-                                                            {a.name} ({formatCurrency(a.balance || 0)})
-                                                        </option>
-                                                    ))}
-                                                </React.Fragment>
-                                            );
-                                        })()}
-                                    </select>
+                                        onChange={(val) => {
+                                            setLogAccountId(val);
+                                            if (!val) {
+                                                setLogFee('0');
+                                            }
+                                            setLogError(null);
+                                        }}
+                                        options={logAccountOptions}
+                                        placeholder="-- No Account Sync --"
+                                        hasCreateAction={false}
+                                        isClearable={true}
+                                        ariaLabel="Linked Leaf Account"
+                                    />
                                 </div>
                             </div>
 
+                            {showFeeCategoryPicker && (
+                                <div className="form-group-inv">
+                                    <label htmlFor="inv-log-fee-category">Fee Category</label>
+                                    <Combobox
+                                        id="inv-log-fee-category"
+                                        value={logFeeCategoryId || logFeeCategory}
+                                        onChange={(val, opt) => {
+                                            setLogError(null);
+                                            if (!val) {
+                                                const resolvedDefault = resolveInvestmentFeeCategory(
+                                                    DEFAULT_INVESTMENT_FEE_CATEGORY,
+                                                    undefined,
+                                                    ledgerCategories
+                                                );
+                                                setLogFeeCategory(resolvedDefault.feeCategory);
+                                                setLogFeeCategoryId(resolvedDefault.feeCategoryId || '');
+                                                return;
+                                            }
+                                            const matchedCat = ledgerCategories.find(
+                                                c => c.type === 'expense' && (
+                                                    (c.id && c.id === (opt?.id || val)) ||
+                                                    c.name.trim().toLowerCase() === (opt?.label || val).trim().toLowerCase()
+                                                )
+                                            );
+                                            if (matchedCat) {
+                                                setLogFeeCategory(matchedCat.name);
+                                                setLogFeeCategoryId(matchedCat.id || '');
+                                                return;
+                                            }
+                                            if (opt?.id === DEFAULT_INVESTMENT_FEE_CATEGORY) {
+                                                setLogFeeCategory(DEFAULT_INVESTMENT_FEE_CATEGORY);
+                                                setLogFeeCategoryId('');
+                                                return;
+                                            }
+                                            setLogFeeCategory(opt?.label || val);
+                                            setLogFeeCategoryId(opt?.id && opt.id !== (opt?.label || '') ? opt.id : '');
+                                        }}
+                                        options={feeCategoryOptions}
+                                        placeholder="Select fee expense category..."
+                                        hasCreateAction={true}
+                                        onCreate={handleCreateFeeCategory}
+                                        createPromptPrefix="Create category"
+                                        ariaLabel="Fee Category"
+                                    />
+                                </div>
+                            )}
+
+                            <div className={`inv-net-impact-banner is-${logNetPreview.direction}`} aria-live="polite">
+                                <div className="inv-net-impact-summary">{logNetPreview.summaryText}</div>
+                                <div className="inv-net-impact-detail">{logNetPreview.detailText}</div>
+                            </div>
+
                             <div className="form-group-inv">
-                                <label>Note / Remarks (Optional)</label>
+                                <label htmlFor="inv-log-note">Note / Remarks (Optional)</label>
                                 <input
+                                    id="inv-log-note"
                                     type="text"
                                     value={logNote}
                                     onChange={e => setLogNote(e.target.value)}
@@ -1152,8 +1360,8 @@ export default function InvestmentsPage() {
                                 <button type="button" className="btn-secondary" onClick={() => setIsLogModalOpen(false)}>
                                     Cancel
                                 </button>
-                                <button type="submit" className="btn-primary">
-                                    Confirm & Record Event
+                                <button type="submit" className="btn-primary" disabled={isSavingLog}>
+                                    {isSavingLog ? 'Recording...' : 'Confirm & Record Event'}
                                 </button>
                             </div>
                         </form>

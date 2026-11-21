@@ -6,11 +6,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    DEFAULT_INVESTMENT_FEE_CATEGORY,
+    RESERVED_NON_OPERATING_CATEGORIES,
     calculateProportionalShares,
     autoDistributeBrokerShares,
     calculateXIRR,
     calculateTrailingDividendYield,
-    calculateHoldingMetrics
+    calculateHoldingMetrics,
+    calculatePortfolioMetrics,
+    resolveInvestmentFeeCategory,
+    validateInvestmentLogInput,
+    computeInvestmentLogPlan,
+    formatInvestmentLogNetPreview
 } from '../src/utils/roiCalculator.ts';
 
 test('1. Proportional Share Allocation: Exactly splits shares based on capital contribution', () => {
@@ -182,4 +189,460 @@ test('10. calculateHoldingMetrics: Preserves initial capital basis when subseque
     assert.ok(metrics.annualizedXirrPct !== null, 'XIRR must not diverge or be null');
     // Expected annualized return is ~9.5%
     assert.ok(metrics.annualizedXirrPct > 8 && metrics.annualizedXirrPct < 11, `Expected ~9.5%, got ${metrics.annualizedXirrPct}%`);
+});
+
+test('11. validateInvestmentLogInput & computeInvestmentLogPlan: Contribution with fee follows Option 1A dual ledger accounting', () => {
+    const validation = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: '9050',
+        fee: '50',
+        feeCategory: 'Transaction Fees',
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        accountType: 'bank',
+        date: '2026-11-21',
+        note: 'Monthly DCA'
+    });
+
+    assert.strictEqual(validation.isValid, true);
+    assert.ok(validation.sanitizedData);
+
+    const plan = computeInvestmentLogPlan(validation.sanitizedData);
+
+    assert.strictEqual(plan.holdingDelta.mode, 'increment');
+    assert.strictEqual(plan.holdingDelta.totalInvestedDelta, 9050);
+    assert.strictEqual(plan.holdingDelta.currentValueDelta, 9050);
+
+    assert.strictEqual(plan.accountDelta.accountId, 'acc_bpi');
+    assert.strictEqual(plan.accountDelta.principalDelta, -9050);
+    assert.strictEqual(plan.accountDelta.feeDelta, -50);
+    assert.strictEqual(plan.accountDelta.netBalanceDelta, -9100);
+
+    assert.strictEqual(plan.ledgerTransactions.length, 2);
+    assert.strictEqual(plan.ledgerTransactions[0].type, 'expense');
+    assert.strictEqual(plan.ledgerTransactions[0].amount, 9050);
+    assert.strictEqual(plan.ledgerTransactions[0].category, 'Investments');
+    assert.strictEqual(plan.ledgerTransactions[0].accountId, 'acc_bpi');
+
+    assert.strictEqual(plan.ledgerTransactions[1].type, 'expense');
+    assert.strictEqual(plan.ledgerTransactions[1].amount, 50);
+    assert.strictEqual(plan.ledgerTransactions[1].category, 'Transaction Fees');
+    assert.strictEqual(plan.ledgerTransactions[1].accountId, 'acc_bpi');
+
+    assert.strictEqual(plan.logPayload.amount, 9050);
+    assert.strictEqual(plan.logPayload.fee, 50);
+    assert.strictEqual(plan.logPayload.feeCategory, 'Transaction Fees');
+});
+
+test('12. Zero and blank fees normalize to 0 and emit only the single financing transaction', () => {
+    for (const rawFee of ['', '0', undefined, null]) {
+        const validation = validateInvestmentLogInput({
+            userId: 'u1',
+            holdingId: 'h1',
+            holdingName: 'FMETF',
+            type: 'contribution',
+            amount: 9050,
+            fee: rawFee,
+            sourceAccountId: 'acc_bpi',
+            sourceAccountName: 'BPI Personal',
+            accountType: 'bank',
+            date: '2026-11-21'
+        });
+
+        assert.strictEqual(validation.isValid, true);
+        assert.strictEqual(validation.sanitizedData?.fee, 0);
+
+        const plan = computeInvestmentLogPlan(validation.sanitizedData);
+        assert.strictEqual(plan.accountDelta.feeDelta, 0);
+        assert.strictEqual(plan.accountDelta.netBalanceDelta, -9050);
+        assert.strictEqual(plan.ledgerTransactions.length, 1);
+        assert.strictEqual(plan.ledgerTransactions[0].category, 'Investments');
+        assert.strictEqual(plan.logPayload.feeCategory, undefined);
+    }
+});
+
+test('13. Dividend and withdrawal with fee compute single aggregated net inflow (amount - fee)', () => {
+    const divValidation = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'REIT Fund',
+        type: 'dividend',
+        amount: 1000,
+        fee: 50,
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        accountType: 'bank',
+        date: '2026-11-21'
+    });
+    assert.strictEqual(divValidation.isValid, true);
+    const divPlan = computeInvestmentLogPlan(divValidation.sanitizedData);
+
+    assert.strictEqual(divPlan.holdingDelta.mode, 'none');
+    assert.strictEqual(divPlan.holdingDelta.totalInvestedDelta, 0);
+    assert.strictEqual(divPlan.holdingDelta.currentValueDelta, 0);
+    assert.strictEqual(divPlan.accountDelta.netBalanceDelta, 950);
+    assert.strictEqual(divPlan.ledgerTransactions.length, 2);
+    assert.strictEqual(divPlan.ledgerTransactions[0].type, 'income');
+    assert.strictEqual(divPlan.ledgerTransactions[0].amount, 1000);
+    assert.strictEqual(divPlan.ledgerTransactions[0].category, 'Investments');
+    assert.strictEqual(divPlan.ledgerTransactions[1].type, 'expense');
+    assert.strictEqual(divPlan.ledgerTransactions[1].amount, 50);
+    assert.strictEqual(divPlan.ledgerTransactions[1].category, DEFAULT_INVESTMENT_FEE_CATEGORY);
+
+    const wdrValidation = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'REIT Fund',
+        type: 'withdrawal',
+        amount: 9050,
+        fee: 50,
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        accountType: 'bank',
+        date: '2026-11-21'
+    });
+    assert.strictEqual(wdrValidation.isValid, true);
+    const wdrPlan = computeInvestmentLogPlan(wdrValidation.sanitizedData);
+
+    assert.strictEqual(wdrPlan.holdingDelta.mode, 'increment');
+    assert.strictEqual(wdrPlan.holdingDelta.currentValueDelta, -9050);
+    assert.strictEqual(wdrPlan.holdingDelta.totalInvestedDelta, 0);
+    assert.strictEqual(wdrPlan.accountDelta.netBalanceDelta, 9000);
+    assert.strictEqual(wdrPlan.ledgerTransactions.length, 2);
+    assert.strictEqual(wdrPlan.ledgerTransactions[0].type, 'income');
+    assert.strictEqual(wdrPlan.ledgerTransactions[0].amount, 9050);
+    assert.strictEqual(wdrPlan.ledgerTransactions[0].category, 'Investments');
+    assert.strictEqual(wdrPlan.ledgerTransactions[1].type, 'expense');
+    assert.strictEqual(wdrPlan.ledgerTransactions[1].amount, 50);
+    assert.strictEqual(wdrPlan.ledgerTransactions[1].category, DEFAULT_INVESTMENT_FEE_CATEGORY);
+});
+
+test('14. Boundary validation rejects negative fee, NaN fee, and inflow fee > amount while allowing outflow fee > principal', () => {
+    const negFee = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'BTC',
+        type: 'contribution',
+        amount: 1000,
+        fee: -5,
+        sourceAccountId: 'acc_bpi',
+        accountType: 'bank',
+        date: '2026-11-21'
+    });
+    assert.strictEqual(negFee.isValid, false);
+    assert.ok(negFee.errors.fee);
+
+    const nanFee = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'BTC',
+        type: 'contribution',
+        amount: 1000,
+        fee: 'abc',
+        sourceAccountId: 'acc_bpi',
+        accountType: 'bank',
+        date: '2026-11-21'
+    });
+    assert.strictEqual(nanFee.isValid, false);
+    assert.ok(nanFee.errors.fee);
+
+    const divOverFee = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'REIT',
+        type: 'dividend',
+        amount: 100,
+        fee: 150,
+        sourceAccountId: 'acc_bpi',
+        accountType: 'bank',
+        date: '2026-11-21'
+    });
+    assert.strictEqual(divOverFee.isValid, false);
+    assert.match(divOverFee.errors.fee, /cannot exceed the dividend amount/i);
+
+    const wdrOverFee = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'REIT',
+        type: 'withdrawal',
+        amount: 500,
+        fee: 500.01,
+        sourceAccountId: 'acc_bpi',
+        accountType: 'bank',
+        date: '2026-11-21'
+    });
+    assert.strictEqual(wdrOverFee.isValid, false);
+    assert.match(wdrOverFee.errors.fee, /cannot exceed the withdrawal amount/i);
+
+    const contribWireFee = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'IBKR',
+        type: 'contribution',
+        amount: 100,
+        fee: 150,
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        accountType: 'bank',
+        date: '2026-11-21'
+    });
+    assert.strictEqual(contribWireFee.isValid, true);
+    const contribPlan = computeInvestmentLogPlan(contribWireFee.sanitizedData);
+    assert.strictEqual(contribPlan.accountDelta.netBalanceDelta, -250);
+});
+
+test('15. Strict double-entry guard rejects fee > 0 when unlinked (-- No Account Sync --) and permits fee === 0 unlinked', () => {
+    const unlinkedWithFee = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'MP2',
+        type: 'contribution',
+        amount: 9050,
+        fee: 50,
+        sourceAccountId: '',
+        date: '2026-11-21'
+    });
+    assert.strictEqual(unlinkedWithFee.isValid, false);
+    assert.match(unlinkedWithFee.errors.fee, /Double-Entry Invariant Violation/i);
+
+    const unlinkedZeroFee = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h1',
+        holdingName: 'MP2',
+        type: 'contribution',
+        amount: 9050,
+        fee: 0,
+        sourceAccountId: '',
+        date: '2026-11-21'
+    });
+    assert.strictEqual(unlinkedZeroFee.isValid, true);
+    const plan = computeInvestmentLogPlan(unlinkedZeroFee.sanitizedData);
+    assert.strictEqual(plan.accountDelta.netBalanceDelta, 0);
+    assert.strictEqual(plan.ledgerTransactions.length, 0);
+});
+
+test('16. Leaf account & non-credit invariant rejects group headers and credit cards', () => {
+    const accounts = [
+        { id: 'acc_group_flag', name: 'Flagged Group', type: 'bank', isGroupHeader: true },
+        { id: 'acc_bpi_group', name: 'BPI', type: 'bank' },
+        { id: 'acc_bpi_personal', name: 'BPI Personal', type: 'bank', parentAccountId: 'acc_bpi_group' },
+        { id: 'acc_credit', name: 'BPI Credit Card', type: 'credit' }
+    ];
+
+    const flaggedRes = validateInvestmentLogInput(
+        {
+            userId: 'u1',
+            holdingId: 'h1',
+            holdingName: 'MP2',
+            type: 'contribution',
+            amount: 5000,
+            sourceAccountId: 'acc_group_flag',
+            date: '2026-11-21'
+        },
+        { accounts }
+    );
+    assert.strictEqual(flaggedRes.isValid, false);
+    assert.ok(flaggedRes.errors.sourceAccountId);
+
+    const parentRes = validateInvestmentLogInput(
+        {
+            userId: 'u1',
+            holdingId: 'h1',
+            holdingName: 'MP2',
+            type: 'contribution',
+            amount: 5000,
+            sourceAccountId: 'acc_bpi_group',
+            date: '2026-11-21'
+        },
+        { accounts }
+    );
+    assert.strictEqual(parentRes.isValid, false);
+    assert.ok(parentRes.errors.sourceAccountId);
+
+    const creditRes = validateInvestmentLogInput(
+        {
+            userId: 'u1',
+            holdingId: 'h1',
+            holdingName: 'MP2',
+            type: 'contribution',
+            amount: 5000,
+            sourceAccountId: 'acc_credit',
+            date: '2026-11-21'
+        },
+        { accounts }
+    );
+    assert.strictEqual(creditRes.isValid, false);
+    assert.ok(creditRes.errors.sourceAccountId);
+
+    const leafRes = validateInvestmentLogInput(
+        {
+            userId: 'u1',
+            holdingId: 'h1',
+            holdingName: 'MP2',
+            type: 'contribution',
+            amount: 5000,
+            fee: 25,
+            sourceAccountId: 'acc_bpi_personal',
+            date: '2026-11-21'
+        },
+        { accounts }
+    );
+    assert.strictEqual(leafRes.isValid, true);
+    assert.strictEqual(leafRes.sanitizedData?.sourceAccountName, 'BPI Personal');
+    assert.strictEqual(leafRes.sanitizedData?.accountType, 'bank');
+});
+
+test('17. Fee category resolution matches expense categories case-insensitively and blocks reserved non-operating categories', () => {
+    const categories = [
+        { id: 'cat_inc_fees', name: 'Transaction Fees', type: 'income' },
+        { id: 'cat_tx_fees', name: 'Transaction Fees', type: 'expense' },
+        { id: 'cat_bank_fees', name: 'Bank Charges', type: 'expense' }
+    ];
+
+    const matched = resolveInvestmentFeeCategory('transaction fees', undefined, categories);
+    assert.strictEqual(matched.feeCategory, 'Transaction Fees');
+    assert.strictEqual(matched.feeCategoryId, 'cat_tx_fees');
+    assert.strictEqual(matched.isReservedNonOperating, false);
+
+    const fallback = resolveInvestmentFeeCategory(undefined, undefined, []);
+    assert.strictEqual(fallback.feeCategory, 'Transaction Fees');
+    assert.strictEqual(fallback.feeCategoryId, undefined);
+    assert.strictEqual(fallback.isReservedNonOperating, false);
+
+    for (const reserved of RESERVED_NON_OPERATING_CATEGORIES) {
+        const res = validateInvestmentLogInput({
+            userId: 'u1',
+            holdingId: 'h1',
+            holdingName: 'FMETF',
+            type: 'contribution',
+            amount: 5000,
+            fee: 50,
+            feeCategory: reserved,
+            sourceAccountId: 'acc_bpi',
+            accountType: 'bank',
+            date: '2026-11-21'
+        });
+        assert.strictEqual(res.isValid, false, `Expected reserved category "${reserved}" to be rejected`);
+        assert.ok(res.errors.feeCategory);
+    }
+});
+
+test('18. Unified calculatePortfolioMetrics matches single-holding XIRR/yield, ignores orphan logs, and formatInvestmentLogNetPreview formats strings', () => {
+    const holding = {
+        id: 'h1',
+        userId: 'u1',
+        name: 'Index Fund',
+        categoryId: 'cat1',
+        categoryName: 'Equities',
+        institution: 'COL Financial',
+        totalInvested: 110000,
+        currentValue: 130000,
+        createdAt: new Date('2023-01-01')
+    };
+
+    const activeLogs = [
+        {
+            id: 'l1',
+            userId: 'u1',
+            holdingId: 'h1',
+            holdingName: 'Index Fund',
+            type: 'contribution',
+            amount: 10000,
+            date: new Date('2023-06-01')
+        },
+        {
+            id: 'l2',
+            userId: 'u1',
+            holdingId: 'h1',
+            holdingName: 'Index Fund',
+            type: 'dividend',
+            amount: 4000,
+            date: new Date('2023-10-01')
+        }
+    ];
+
+    const orphanLogs = [
+        {
+            id: 'l_orphan_1',
+            userId: 'u1',
+            holdingId: 'deleted_holding',
+            holdingName: 'Deleted Holding',
+            type: 'dividend',
+            amount: 99999,
+            date: new Date('2023-11-01')
+        },
+        {
+            id: 'l_orphan_2',
+            userId: 'u1',
+            holdingId: 'deleted_holding',
+            holdingName: 'Deleted Holding',
+            type: 'contribution',
+            amount: 50000,
+            date: new Date('2020-01-01')
+        }
+    ];
+
+    const today = new Date('2024-01-01');
+    const singleMetrics = calculateHoldingMetrics(holding, activeLogs, today);
+    const portfolioMetrics = calculatePortfolioMetrics([holding], [...activeLogs, ...orphanLogs], today);
+
+    assert.strictEqual(portfolioMetrics.totalValue, 130000);
+    assert.strictEqual(portfolioMetrics.totalInvested, 110000);
+    assert.strictEqual(portfolioMetrics.unrealizedPL, 20000);
+    assert.strictEqual(portfolioMetrics.portfolioAgeDays, singleMetrics.holdingAgeDays);
+    assert.strictEqual(portfolioMetrics.isXirrUnlocked, singleMetrics.isXirrUnlocked);
+    assert.strictEqual(portfolioMetrics.annualizedXirrPct, singleMetrics.annualizedXirrPct);
+    assert.strictEqual(portfolioMetrics.trailing12mDividendYield, singleMetrics.trailing12mDividendYield);
+    assert.strictEqual(portfolioMetrics.totalDividends, singleMetrics.totalDividends);
+
+    const contribPreview = formatInvestmentLogNetPreview({
+        type: 'contribution',
+        amount: '9050',
+        fee: '50',
+        accountName: 'BPI Personal',
+        feeCategory: 'Transaction Fees'
+    });
+    assert.strictEqual(contribPreview.hasAccount, true);
+    assert.strictEqual(contribPreview.direction, 'outflow');
+    assert.strictEqual(contribPreview.netAccountAmount, 9100);
+    assert.strictEqual(contribPreview.summaryText, 'Total deducted from BPI Personal: ₱9,100.00');
+    assert.strictEqual(contribPreview.detailText, '₱9,050.00 capital contribution + ₱50.00 fee • Transaction Fees');
+
+    const divPreview = formatInvestmentLogNetPreview({
+        type: 'dividend',
+        amount: 1000,
+        fee: 50,
+        accountName: 'BPI Personal',
+        feeCategory: 'Transaction Fees'
+    });
+    assert.strictEqual(divPreview.hasAccount, true);
+    assert.strictEqual(divPreview.direction, 'inflow');
+    assert.strictEqual(divPreview.netAccountAmount, 950);
+    assert.strictEqual(divPreview.summaryText, 'Net credited to BPI Personal: ₱950.00');
+    assert.strictEqual(divPreview.detailText, '₱1,000.00 dividend payout − ₱50.00 fee • Transaction Fees');
+
+    const wdrPreview = formatInvestmentLogNetPreview({
+        type: 'withdrawal',
+        amount: 9050,
+        fee: 50,
+        accountName: 'BPI Personal',
+        feeCategory: 'Transaction Fees'
+    });
+    assert.strictEqual(wdrPreview.direction, 'inflow');
+    assert.strictEqual(wdrPreview.netAccountAmount, 9000);
+    assert.strictEqual(wdrPreview.summaryText, 'Net credited to BPI Personal: ₱9,000.00');
+
+    const unlinkedPreview = formatInvestmentLogNetPreview({
+        type: 'contribution',
+        amount: 9050,
+        fee: 50,
+        accountName: ''
+    });
+    assert.strictEqual(unlinkedPreview.hasAccount, false);
+    assert.strictEqual(unlinkedPreview.direction, 'none');
+    assert.strictEqual(unlinkedPreview.feeAmount, 0);
+    assert.strictEqual(unlinkedPreview.netAccountAmount, 0);
 });

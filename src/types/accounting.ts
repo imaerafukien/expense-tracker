@@ -369,7 +369,10 @@ export interface InvestmentLog {
     holdingId: string;
     holdingName: string;
     type: 'contribution' | 'withdrawal' | 'dividend' | 'valuation_update';
-    amount: number;           // Monetary value change (PHP)
+    amount: number;           // Principal monetary value change (PHP)
+    fee?: number;             // Optional transaction/broker/transfer fee deducted from linked leaf account (PHP, default 0)
+    feeCategory?: string;     // Operating expense category name when fee > 0 (default 'Transaction Fees')
+    feeCategoryId?: string;   // Optional linked Category document ID for fee operating expense
     sourceAccountId?: string; // Leaf account ID
     sourceAccountName?: string;
     date: Date;
@@ -396,6 +399,21 @@ export interface HoldingRoiMetrics {
     holdingAgeDays: number;
     trailing12mDividendYield: number; // sum(dividends last 365.25d) / currentValue * 100
     totalDividends: number;           // All-time dividends received (PHP)
+}
+
+/**
+ * @purpose Consolidated portfolio-level ROI, XIRR, and dividend yield metrics across all holdings.
+ */
+export interface PortfolioRoiMetrics {
+    totalValue: number;               // Sum of currentValue across all holdings (PHP)
+    totalInvested: number;            // Sum of totalInvested across all holdings (PHP)
+    unrealizedPL: number;             // totalValue - totalInvested (PHP)
+    unrealizedPLPct: number;          // (unrealizedPL / totalInvested) * 100
+    portfolioAgeDays: number;         // Days since earliest cash flow or holding creation
+    isXirrUnlocked: boolean;          // holdings.length > 0 && portfolioAgeDays >= 30
+    annualizedXirrPct: number | null; // Annualized money-weighted return (%) or null if locked/non-convergent
+    trailing12mDividendYield: number; // Trailing 12-month dividends / totalValue * 100
+    totalDividends: number;           // All-time dividends received across active holdings (PHP)
 }
 
 // -----------------------------------------------------------------------------
