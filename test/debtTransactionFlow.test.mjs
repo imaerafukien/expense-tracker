@@ -1617,14 +1617,50 @@ test('55. Firestore deleteField() Preservation & UI/Persistence Source Contracts
     assert.strictEqual(sheetLedgerSrc.includes('>Analysis<'), false);
     assert.ok(sheetLedgerSrc.includes('details-empty'));
 
-    // 5. AddTransactionModal.tsx renders TRANSACTION DETAILS (OPT) between Merchant & Date, always writable across all modes
+    // 5. AddTransactionModal.tsx renders SOA-aligned column order 1..8 (+ action col 9) in header & row DOM,
+    // keeps autoFocus on Amount, and keeps Transaction Details always writable across all modes
     const modalSrc = fs.readFileSync(path.resolve('src/components/AddTransactionModal.tsx'), 'utf-8');
-    const merchantIdx = modalSrc.indexOf('MERCHANT / PAYEE (OPT)');
-    const detailsIdx = modalSrc.indexOf('TRANSACTION DETAILS (OPT)');
-    const dateIdx = modalSrc.indexOf('<span className="col-header">DATE</span>');
-    const notesIdx = modalSrc.indexOf('NOTES / MEMO (OPT)');
-    assert.ok(merchantIdx !== -1 && detailsIdx !== -1 && dateIdx !== -1 && notesIdx !== -1);
-    assert.ok(merchantIdx < detailsIdx && detailsIdx < dateIdx && dateIdx < notesIdx);
+    const headerOrder = [
+        '<span className="col-header">DATE</span>',
+        '<span className="col-header">MERCHANT / PAYEE (OPT)</span>',
+        '<span className="col-header">TRANSACTION DETAILS (OPT)</span>',
+        '<span className="col-header">TYPE</span>',
+        '<span className="col-header">CATEGORY / CONTACT</span>',
+        '<span className="col-header">ACCOUNT / WALLET</span>',
+        '<span className="col-header">AMOUNT (PHP)</span>',
+        '<span className="col-header">NOTES / MEMO (OPT)</span>'
+    ];
+    let prevHeaderIdx = -1;
+    for (const token of headerOrder) {
+        const idx = modalSrc.indexOf(token);
+        assert.ok(idx !== -1, `Expected modal header token: ${token}`);
+        assert.ok(idx > prevHeaderIdx, `Expected modal header ${token} to follow prior header in SOA order`);
+        prevHeaderIdx = idx;
+    }
+
+    const cellOrder = [
+        'batch-cell cell-date',
+        'batch-cell cell-merchant',
+        'batch-cell cell-details',
+        'batch-cell cell-type',
+        'batch-cell cell-category',
+        'batch-cell cell-account',
+        'batch-cell cell-amount',
+        'batch-cell cell-note',
+        'batch-cell cell-action'
+    ];
+    let prevCellIdx = -1;
+    for (const cellClass of cellOrder) {
+        const idx = modalSrc.indexOf(cellClass);
+        assert.ok(idx !== -1, `Expected modal row cell: ${cellClass}`);
+        assert.ok(idx > prevCellIdx, `Expected modal row cell ${cellClass} to follow prior cell in 1:1 DOM tab order`);
+        prevCellIdx = idx;
+    }
+
+    const amountCellMatch = modalSrc.match(/<div className="batch-cell cell-amount">([\s\S]*?)<div className="batch-cell cell-note">/);
+    assert.ok(amountCellMatch, 'Expected .batch-cell.cell-amount immediately followed by .batch-cell.cell-note');
+    assert.ok(amountCellMatch[1].includes('autoFocus={index === 0}'), 'Expected autoFocus={index === 0} on Amount input');
+    assert.ok(amountCellMatch[1].includes('handleToggleSplit(row.rowId)'), 'Expected Split Transaction button inside .cell-amount');
 
     const detailsCellMatch = modalSrc.match(/<div className="batch-cell cell-details">([\s\S]*?)<\/div>/);
     assert.ok(detailsCellMatch, 'Expected .batch-cell.cell-details block in AddTransactionModal.tsx');

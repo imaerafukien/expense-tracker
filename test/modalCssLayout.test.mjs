@@ -72,10 +72,18 @@ test('2. Tablet Override: @media (max-width: 1199px) enforces specificity parity
         'Tablet grid tracks must use minmax(0, 1fr) minmax(0, 1fr)'
     );
 
-    // Must explicitly pair Merchant (1/2) with Transaction Details (2/3) and Date (1/2) with Notes (2/3)
-    assert.match(tabletBlock, /\.cell-merchant\s*\{[^}]*grid-column:\s*1\s*\/\s*2;[^}]*\}/);
-    assert.match(tabletBlock, /\.cell-details\s*\{[^}]*grid-column:\s*2\s*\/\s*3;[^}]*\}/);
+    // Must explicitly pair SOA-aligned 4x2 grid in exact DOM order:
+    // Row 1: Date (1/2) | Merchant (2/3)
+    // Row 2: Transaction Details (1/2) | Type (2/3)
+    // Row 3: Category / Contact (1/2) | Account / Wallet (2/3)
+    // Row 4: Amount (1/2) | Notes (2/3)
     assert.match(tabletBlock, /\.cell-date\s*\{[^}]*grid-column:\s*1\s*\/\s*2;[^}]*\}/);
+    assert.match(tabletBlock, /\.cell-merchant\s*\{[^}]*grid-column:\s*2\s*\/\s*3;[^}]*\}/);
+    assert.match(tabletBlock, /\.cell-details\s*\{[^}]*grid-column:\s*1\s*\/\s*2;[^}]*\}/);
+    assert.match(tabletBlock, /\.cell-type\s*\{[^}]*grid-column:\s*2\s*\/\s*3;[^}]*\}/);
+    assert.match(tabletBlock, /\.cell-category\s*\{[^}]*grid-column:\s*1\s*\/\s*2;[^}]*\}/);
+    assert.match(tabletBlock, /\.cell-account\s*\{[^}]*grid-column:\s*2\s*\/\s*3;[^}]*\}/);
+    assert.match(tabletBlock, /\.cell-amount\s*\{[^}]*grid-column:\s*1\s*\/\s*2;[^}]*\}/);
     assert.match(tabletBlock, /\.cell-note\s*\{[^}]*grid-column:\s*2\s*\/\s*3;[^}]*\}/);
 });
 
@@ -96,10 +104,11 @@ test('3. Mobile Override: @media (max-width: 540px) enforces single-column .is-e
         'Mobile grid tracks must use minmax(0, 1fr)'
     );
 
-    // Must stack .cell-details full width on mobile and keep compact padding above MobileBottomNav
-    assert.ok(
-        mobileBlock.includes('.cell-details'),
-        '@media (max-width: 540px) must include .cell-details in single-column grid-column: 1 / -1 rule'
+    // Must stack all 8 cells full width on mobile in DOM order and keep compact padding above MobileBottomNav
+    assert.match(
+        mobileBlock,
+        /\.cell-date,\s*\.cell-merchant,\s*\.cell-details,\s*\.cell-type,\s*\.cell-category,\s*\.cell-account,\s*\.cell-amount,\s*\.cell-note\s*\{\s*grid-column:\s*1\s*\/\s*-1;\s*\}/,
+        '@media (max-width: 540px) must stack all 8 cells in exact 1..8 DOM order with grid-column: 1 / -1'
     );
     assert.match(
         mobileBlock,
@@ -220,6 +229,17 @@ test('9. Desktop Create & Edit Mode Grid Budgets: @media (min-width: 1200px) 9 C
 
     const createTracks = createColsMatch[1].trim().match(/minmax\([^)]+\)|[^\s]+/g) || [];
     assert.strictEqual(createTracks.length, 9, `Expected 9 grid columns for Create Mode .batch-tx-row, got ${createTracks.length}`);
+    assert.deepStrictEqual(createTracks, [
+        '130px',
+        'minmax(112px, 1fr)',
+        'minmax(130px, 1.2fr)',
+        '104px',
+        'minmax(124px, 1.15fr)',
+        'minmax(124px, 1.15fr)',
+        '112px',
+        'minmax(120px, 1.05fr)',
+        '32px'
+    ]);
 
     const createMinSum = createTracks.reduce((sum, track) => {
         const minMatch = track.match(/(\d+(?:\.\d+)?)px/);
@@ -242,6 +262,16 @@ test('9. Desktop Create & Edit Mode Grid Budgets: @media (min-width: 1200px) 9 C
 
     const editTracks = editColsMatch[1].trim().match(/minmax\([^)]+\)|[^\s]+/g) || [];
     assert.strictEqual(editTracks.length, 8, `Expected 8 grid columns for Edit Mode .batch-tx-row, got ${editTracks.length}`);
+    assert.deepStrictEqual(editTracks, [
+        '134px',
+        'minmax(118px, 1fr)',
+        'minmax(136px, 1.2fr)',
+        '110px',
+        'minmax(130px, 1.15fr)',
+        'minmax(130px, 1.15fr)',
+        '118px',
+        'minmax(126px, 1.05fr)'
+    ]);
 
     const editMinSum = editTracks.reduce((sum, track) => {
         const minMatch = track.match(/(\d+(?:\.\d+)?)px/);

@@ -105,14 +105,14 @@
     .batch-table-header,
     .batch-tx-row {
         display: grid;
-        grid-template-columns: 104px 112px minmax(124px, 1.15fr) minmax(124px, 1.15fr) minmax(112px, 1fr) minmax(130px, 1.2fr) 130px minmax(120px, 1.05fr) 32px;
+        grid-template-columns: 130px minmax(112px, 1fr) minmax(130px, 1.2fr) 104px minmax(124px, 1.15fr) minmax(124px, 1.15fr) 112px minmax(120px, 1.05fr) 32px;
         gap: 0.65rem;
         align-items: start;
     }
 
     .batch-table.is-edit-mode .batch-table-header,
     .batch-table.is-edit-mode .batch-tx-row {
-        grid-template-columns: 110px 118px minmax(130px, 1.15fr) minmax(130px, 1.15fr) minmax(118px, 1fr) minmax(136px, 1.2fr) 134px minmax(126px, 1.05fr);
+        grid-template-columns: 134px minmax(118px, 1fr) minmax(136px, 1.2fr) 110px minmax(130px, 1.15fr) minmax(130px, 1.15fr) 118px minmax(126px, 1.05fr);
     }
 }
 
@@ -628,11 +628,19 @@
         margin-bottom: 0.3rem;
     }
 
-    .cell-type {
+    .cell-date {
         grid-column: 1 / 2;
     }
 
-    .cell-amount {
+    .cell-merchant {
+        grid-column: 2 / 3;
+    }
+
+    .cell-details {
+        grid-column: 1 / 2;
+    }
+
+    .cell-type {
         grid-column: 2 / 3;
     }
 
@@ -644,15 +652,7 @@
         grid-column: 2 / 3;
     }
 
-    .cell-merchant {
-        grid-column: 1 / 2;
-    }
-
-    .cell-details {
-        grid-column: 2 / 3;
-    }
-
-    .cell-date {
+    .cell-amount {
         grid-column: 1 / 2;
     }
 
@@ -700,13 +700,13 @@
         padding-top: 0.75rem;
     }
 
-    .cell-type,
-    .cell-amount,
-    .cell-category,
-    .cell-account,
+    .cell-date,
     .cell-merchant,
     .cell-details,
-    .cell-date,
+    .cell-type,
+    .cell-category,
+    .cell-account,
+    .cell-amount,
     .cell-note {
         grid-column: 1 / -1;
     }

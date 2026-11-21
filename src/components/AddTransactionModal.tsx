@@ -709,13 +709,13 @@ export default function AddTransactionModal({
 
                     <div className={`batch-table ${isEditMode ? 'is-edit-mode' : ''}`}>
                         <div className="batch-table-header">
-                            <span className="col-header">TYPE</span>
-                            <span className="col-header">AMOUNT (PHP)</span>
-                            <span className="col-header">CATEGORY / CONTACT</span>
-                            <span className="col-header">ACCOUNT / WALLET</span>
+                            <span className="col-header">DATE</span>
                             <span className="col-header">MERCHANT / PAYEE (OPT)</span>
                             <span className="col-header">TRANSACTION DETAILS (OPT)</span>
-                            <span className="col-header">DATE</span>
+                            <span className="col-header">TYPE</span>
+                            <span className="col-header">CATEGORY / CONTACT</span>
+                            <span className="col-header">ACCOUNT / WALLET</span>
+                            <span className="col-header">AMOUNT (PHP)</span>
                             <span className="col-header">NOTES / MEMO (OPT)</span>
                             {!isEditMode && <span className="col-action-header" aria-hidden="true" />}
                         </div>
@@ -740,7 +740,56 @@ export default function AddTransactionModal({
                                         <div
                                             className={`batch-tx-row ${isUntouched ? 'is-untouched' : ''}`}
                                         >
-                                            {/* Cell 1: Type */}
+                                            {/* Cell 1: Date */}
+                                            <div className="batch-cell cell-date">
+                                                <span className="mobile-cell-label">Date</span>
+                                                <input
+                                                    type="date"
+                                                    className={`batch-date-input ${row.errors.date ? 'input-has-error' : ''}`}
+                                                    value={row.date}
+                                                    onChange={(e) => {
+                                                        const val = e.target.value;
+                                                        updateRow(row.rowId, {
+                                                            date: val,
+                                                            errors: { ...row.errors, date: '' }
+                                                        });
+                                                    }}
+                                                    aria-label="Date"
+                                                />
+                                                {row.errors.date && <span className="field-error-text">{row.errors.date}</span>}
+                                            </div>
+
+                                            {/* Cell 2: Merchant / Payee */}
+                                            <div className="batch-cell cell-merchant">
+                                                <span className="mobile-cell-label">Merchant / Payee</span>
+                                                <input
+                                                    type="text"
+                                                    className="batch-text-input"
+                                                    value={row.type === 'transfer' ? '' : row.merchant}
+                                                    onChange={(e) => updateRow(row.rowId, { merchant: e.target.value })}
+                                                    placeholder={row.type === 'transfer' ? '—' : 'e.g. Starbucks, Jollibee...'}
+                                                    disabled={row.type === 'transfer'}
+                                                    aria-label="Merchant or Payee"
+                                                />
+                                            </div>
+
+                                            {/* Cell 3: Transaction Details */}
+                                            <div className="batch-cell cell-details">
+                                                <span className="mobile-cell-label">Transaction Details</span>
+                                                <input
+                                                    type="text"
+                                                    className="batch-text-input"
+                                                    value={row.transactionDetails}
+                                                    onChange={(e) => updateRow(row.rowId, {
+                                                        transactionDetails: e.target.value,
+                                                        transactionDetailsTouched: true
+                                                    })}
+                                                    placeholder="e.g. Express, Electric Bill..."
+                                                    aria-label="Transaction Details"
+                                                />
+                                            </div>
+
+                                            {/* Cell 4: Type */}
                                             <div className="batch-cell cell-type">
                                                 <span className="mobile-cell-label">Type</span>
                                                 <div className="type-select-wrapper">
@@ -789,40 +838,7 @@ export default function AddTransactionModal({
                                                 )}
                                             </div>
 
-                                            {/* Cell 2: Amount */}
-                                            <div className="batch-cell cell-amount">
-                                                <span className="mobile-cell-label">Amount (PHP)</span>
-                                                <div className={`amount-input-wrapper ${row.errors.amount ? 'has-error' : ''}`}>
-                                                    <span className="currency-symbol">₱</span>
-                                                    <input
-                                                        type="number"
-                                                        value={row.amount}
-                                                        onChange={(e) => {
-                                                            const val = e.target.value;
-                                                            updateRow(row.rowId, {
-                                                                amount: val,
-                                                                errors: { ...row.errors, amount: '' }
-                                                            });
-                                                        }}
-                                                        placeholder="0.00"
-                                                        step="0.01"
-                                                        autoFocus={index === 0}
-                                                        aria-label="Amount in PHP"
-                                                    />
-                                                </div>
-                                                {row.errors.amount && <span className="field-error-text">{row.errors.amount}</span>}
-                                                {canSplit && (
-                                                    <button
-                                                        type="button"
-                                                        className={`btn-split-toggle ${row.isSplitExpanded ? 'active' : ''}`}
-                                                        onClick={() => handleToggleSplit(row.rowId)}
-                                                    >
-                                                        {row.isSplitExpanded ? 'Collapse Splits' : 'Split Transaction'}
-                                                    </button>
-                                                )}
-                                            </div>
-
-                                            {/* Cell 3: Category / Contact / Debt to Settle / From Account */}
+                                            {/* Cell 5: Category / Contact / Debt to Settle / From Account */}
                                             <div className="batch-cell cell-category">
                                                 <span className="mobile-cell-label">
                                                     {isRepaymentEdit
@@ -930,7 +946,7 @@ export default function AddTransactionModal({
                                                 )}
                                             </div>
 
-                                            {/* Cell 4: Account / Wallet or To Account */}
+                                            {/* Cell 6: Account / Wallet or To Account */}
                                             <div className="batch-cell cell-account">
                                                 <span className="mobile-cell-label">
                                                     {row.type === 'transfer'
@@ -986,53 +1002,37 @@ export default function AddTransactionModal({
                                                 }
                                             </div>
 
-                                            {/* Cell 5: Merchant / Payee */}
-                                            <div className="batch-cell cell-merchant">
-                                                <span className="mobile-cell-label">Merchant / Payee</span>
-                                                <input
-                                                    type="text"
-                                                    className="batch-text-input"
-                                                    value={row.type === 'transfer' ? '' : row.merchant}
-                                                    onChange={(e) => updateRow(row.rowId, { merchant: e.target.value })}
-                                                    placeholder={row.type === 'transfer' ? '—' : 'e.g. Starbucks, Jollibee...'}
-                                                    disabled={row.type === 'transfer'}
-                                                    aria-label="Merchant or Payee"
-                                                />
-                                            </div>
-
-                                            {/* Cell 6: Transaction Details */}
-                                            <div className="batch-cell cell-details">
-                                                <span className="mobile-cell-label">Transaction Details</span>
-                                                <input
-                                                    type="text"
-                                                    className="batch-text-input"
-                                                    value={row.transactionDetails}
-                                                    onChange={(e) => updateRow(row.rowId, {
-                                                        transactionDetails: e.target.value,
-                                                        transactionDetailsTouched: true
-                                                    })}
-                                                    placeholder="e.g. Express, Electric Bill..."
-                                                    aria-label="Transaction Details"
-                                                />
-                                            </div>
-
-                                            {/* Cell 7: Date */}
-                                            <div className="batch-cell cell-date">
-                                                <span className="mobile-cell-label">Date</span>
-                                                <input
-                                                    type="date"
-                                                    className={`batch-date-input ${row.errors.date ? 'input-has-error' : ''}`}
-                                                    value={row.date}
-                                                    onChange={(e) => {
-                                                        const val = e.target.value;
-                                                        updateRow(row.rowId, {
-                                                            date: val,
-                                                            errors: { ...row.errors, date: '' }
-                                                        });
-                                                    }}
-                                                    aria-label="Date"
-                                                />
-                                                {row.errors.date && <span className="field-error-text">{row.errors.date}</span>}
+                                            {/* Cell 7: Amount */}
+                                            <div className="batch-cell cell-amount">
+                                                <span className="mobile-cell-label">Amount (PHP)</span>
+                                                <div className={`amount-input-wrapper ${row.errors.amount ? 'has-error' : ''}`}>
+                                                    <span className="currency-symbol">₱</span>
+                                                    <input
+                                                        type="number"
+                                                        value={row.amount}
+                                                        onChange={(e) => {
+                                                            const val = e.target.value;
+                                                            updateRow(row.rowId, {
+                                                                amount: val,
+                                                                errors: { ...row.errors, amount: '' }
+                                                            });
+                                                        }}
+                                                        placeholder="0.00"
+                                                        step="0.01"
+                                                        autoFocus={index === 0}
+                                                        aria-label="Amount in PHP"
+                                                    />
+                                                </div>
+                                                {row.errors.amount && <span className="field-error-text">{row.errors.amount}</span>}
+                                                {canSplit && (
+                                                    <button
+                                                        type="button"
+                                                        className={`btn-split-toggle ${row.isSplitExpanded ? 'active' : ''}`}
+                                                        onClick={() => handleToggleSplit(row.rowId)}
+                                                    >
+                                                        {row.isSplitExpanded ? 'Collapse Splits' : 'Split Transaction'}
+                                                    </button>
+                                                )}
                                             </div>
 
                                             {/* Cell 8: Notes / Memo */}
