@@ -131,6 +131,11 @@ export type LedgerSortBy = 'date' | 'createdAt';
  */
 export type LedgerSortOrder = 'desc' | 'asc';
 
+/**
+ * @purpose Supported sort modes for the Statement of Financial Position (Balance Sheet) (#17).
+ */
+export type BalanceSheetSortBy = 'name_asc' | 'name_desc' | 'amount_desc' | 'amount_asc';
+
 // -----------------------------------------------------------------------------
 // CategorySplit: Itemized breakdown line with multi-type split & A/R attribution
 // -----------------------------------------------------------------------------
