@@ -6,7 +6,11 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { deleteField, FieldValue } from 'firebase/firestore';
 import {
+    cleanFirestoreData,
     calculateAccountBalanceDelta,
     calculateDebtBalanceDelta,
     calculateSettlementReversal,
@@ -28,13 +32,22 @@ import {
     classifyTransactionCashFlow,
     summarizeOperatingCashFlow
 } from '../src/utils/categoryAggregation.ts';
-import { sortLedgerTransactions, projectSoaLedgerRow } from '../src/utils/ledgerProjection.ts';
 import {
+    sortLedgerTransactions,
+    projectSoaLedgerRow,
+    resolveTransactionDetails
+} from '../src/utils/ledgerProjection.ts';
+import {
+    createEmptyDraftRow,
+    isDraftRowUntouched,
     sanitizeDuplicateTransactionDraft,
     validateDraftRow,
+    validateTransactionForm,
     isTransactableLeafAccount,
     hydrateTransactionDraftRows,
-    transitionDraftRowType
+    transitionDraftRowType,
+    buildDefaultTransactionDetails,
+    syncUntouchedTransactionDetails
 } from '../src/utils/validators.ts';
 
 test('1. Balance Delta: Lending money (Receivable) decrements bank asset balance', () => {
@@ -632,6 +645,8 @@ test('45. projectSoaLedgerRow: Projects expense, income, and transfer rows into 
     assert.strictEqual(expenseRow.debitAmount, null);
     assert.strictEqual(expenseRow.creditAmount, 1000);
     assert.strictEqual(expenseRow.name, 'inDrive');
+    assert.strictEqual(expenseRow.transactionDetails, '—');
+    assert.strictEqual(expenseRow.category, 'Transportation');
     assert.strictEqual(expenseRow.analysis, 'Transportation');
     assert.strictEqual(expenseRow.categoryColor, '#58a6ff');
     assert.strictEqual(expenseRow.notes, 'Airport ride');
@@ -652,6 +667,8 @@ test('45. projectSoaLedgerRow: Projects expense, income, and transfer rows into 
     assert.strictEqual(incomeRow.debitAmount, 355.79);
     assert.strictEqual(incomeRow.creditAmount, null);
     assert.strictEqual(incomeRow.name, 'CIMB Bank');
+    assert.strictEqual(incomeRow.transactionDetails, '—');
+    assert.strictEqual(incomeRow.category, 'Interest Earned');
     assert.strictEqual(incomeRow.analysis, 'Interest Earned');
 
     const transferRow = projectSoaLedgerRow({
@@ -669,6 +686,8 @@ test('45. projectSoaLedgerRow: Projects expense, income, and transfer rows into 
     assert.strictEqual(transferRow.debitAmount, 5000);
     assert.strictEqual(transferRow.creditAmount, 5000);
     assert.strictEqual(transferRow.accountsLabel, 'BPI → GCash');
+    assert.strictEqual(transferRow.transactionDetails, '—');
+    assert.strictEqual(transferRow.category, 'Transfer');
     assert.strictEqual(transferRow.analysis, 'Transfer');
 });
 
@@ -1044,5 +1063,580 @@ test('51. Consolidated summarizeOperatingCashFlow Invariant across mixed operati
     assert.strictEqual(summary.financingInflows, 1700);
     assert.strictEqual(summary.financingOutflows, 13500);
     assert.strictEqual(summary.netCashFlow, 46700); // 58500 + 1700 - 13500
+});
+
+test('52. Non-Duplicating resolveTransactionDetails & projectSoaLedgerRow (#39 / AGE-40)', () => {
+    assert.strictEqual(resolveTransactionDetails({ transactionDetails: '  Express  ' }), 'Express');
+    assert.strictEqual(resolveTransactionDetails({ transactionDetails: '   ' }), '—');
+    assert.strictEqual(resolveTransactionDetails({}), '—');
+
+    // Standard expense with note but no transactionDetails never duplicates note/category/'Standard Entry'
+    const noDetailsExpense = projectSoaLedgerRow({
+        id: 'tx_nd_1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 250,
+        category: 'Transportation',
+        account: 'GCash',
+        merchant: 'Grab',
+        note: 'Alabang to Cavite',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 0);
+    assert.strictEqual(noDetailsExpense.transactionDetails, '—');
+    assert.strictEqual(noDetailsExpense.notes, 'Alabang to Cavite');
+    assert.strictEqual(noDetailsExpense.category, 'Transportation');
+    assert.strictEqual(noDetailsExpense.analysis, 'Transportation');
+
+    // Standard expense with explicit transactionDetails projects exact user text independently of note & category
+    const withDetailsExpense = projectSoaLedgerRow({
+        id: 'tx_wd_1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 320,
+        category: 'Service Fees',
+        account: 'GCash',
+        merchant: 'Grab',
+        transactionDetails: 'Express',
+        note: 'Alabang to Cavite',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 1);
+    assert.strictEqual(withDetailsExpense.name, 'Grab');
+    assert.strictEqual(withDetailsExpense.transactionDetails, 'Express');
+    assert.strictEqual(withDetailsExpense.category, 'Service Fees');
+    assert.strictEqual(withDetailsExpense.analysis, 'Service Fees');
+    assert.strictEqual(withDetailsExpense.notes, 'Alabang to Cavite');
+
+    // Standard income with note & no transactionDetails projects '—'
+    const noDetailsIncome = projectSoaLedgerRow({
+        id: 'tx_inc_1',
+        userId: 'u1',
+        type: 'income',
+        amount: 1000,
+        category: 'Salary / Income',
+        account: 'BPI',
+        note: 'Nov payout',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 2);
+    assert.strictEqual(noDetailsIncome.transactionDetails, '—');
+    assert.strictEqual(noDetailsIncome.notes, 'Nov payout');
+
+    // Structured transactions with blank/erased transactionDetails project '—' while keeping badges
+    const structuredTransfer = projectSoaLedgerRow({
+        id: 'tx_tr_blank',
+        userId: 'u1',
+        type: 'transfer',
+        amount: 5000,
+        category: 'Transfer',
+        account: 'BPI',
+        toAccount: 'GCash',
+        transactionDetails: '',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 3);
+    assert.strictEqual(structuredTransfer.transactionDetails, '—');
+
+    const structuredDebt = projectSoaLedgerRow({
+        id: 'tx_debt_blank',
+        userId: 'u1',
+        type: 'expense',
+        amount: 1200,
+        category: 'Debt / Receivable',
+        debtType: 'receivable',
+        contactName: 'Alice',
+        account: 'GCash',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 4);
+    assert.strictEqual(structuredDebt.transactionDetails, '—');
+    assert.strictEqual(structuredDebt.badges.debtBadgeLabel, 'Receivable');
+
+    const structuredSettlement = projectSoaLedgerRow({
+        id: 'tx_set_blank',
+        userId: 'u1',
+        type: 'income',
+        amount: 600,
+        category: 'Debt Repayment',
+        debtPaymentId: 'pay_1',
+        debtType: 'receivable',
+        contactName: 'Alice',
+        account: 'BPI',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 5);
+    assert.strictEqual(structuredSettlement.transactionDetails, '—');
+    assert.strictEqual(structuredSettlement.badges.debtBadgeLabel, 'Repayment');
+
+    const structuredSplitsAndReceipt = projectSoaLedgerRow({
+        id: 'tx_split_blank',
+        userId: 'u1',
+        type: 'expense',
+        amount: 1500,
+        category: 'Food & Drinks',
+        account: 'GCash',
+        receiptUrl: 'https://example.com/r.jpg',
+        itemizedBreakdown: [{ name: 'Coffee', price: 200 }, { name: 'Pastry', price: 150 }],
+        categorySplits: [
+            { category: 'Food & Drinks', amount: 1000 },
+            { category: 'Account Receivable', amount: 500, isReceivable: true, contactId: 'c1', contactName: 'Alice' }
+        ],
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 6);
+    assert.strictEqual(structuredSplitsAndReceipt.transactionDetails, '—');
+    assert.strictEqual(structuredSplitsAndReceipt.badges.hasReceipt, true);
+    assert.strictEqual(structuredSplitsAndReceipt.badges.itemizedCount, 2);
+    assert.strictEqual(structuredSplitsAndReceipt.badges.splitReceivableCount, 1);
+
+    const structuredEscrow = projectSoaLedgerRow({
+        id: 'tx_escrow_blank',
+        userId: 'u1',
+        type: 'expense',
+        amount: 549,
+        category: 'Subscription Escrow',
+        escrowPoolName: 'Family Spotify',
+        escrowEntryType: 'bill_drawdown',
+        account: 'GCash',
+        date: new Date('2026-11-18T12:00:00Z')
+    }, 7);
+    assert.strictEqual(structuredEscrow.transactionDetails, '—');
+    assert.strictEqual(structuredEscrow.badges.escrowBadgeLabel, 'Pool Bill');
+});
+
+test('53. Pre-Typed Editable Structured Defaults & Touched Lock (#39 / AGE-40)', () => {
+    const accounts = [
+        { id: 'acc_bpi', userId: 'u1', name: 'BPI', type: 'bank' },
+        { id: 'acc_gcash', userId: 'u1', name: 'GCash', type: 'wallet' }
+    ];
+    const categories = [
+        { id: 'cat_food', userId: 'u1', name: 'Food & Dining', type: 'expense' }
+    ];
+
+    // Standard non-split expense and income return ''
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'expense', account: 'BPI', toAccount: '', isSplitExpanded: false, splits: []
+    }), '');
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'income', account: 'BPI', toAccount: '', isSplitExpanded: false, splits: []
+    }), '');
+
+    // Incomplete structured rows return ''
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'transfer', account: 'BPI', toAccount: '', isSplitExpanded: false, splits: []
+    }), '');
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'debt', debtType: 'receivable', contactName: '', account: 'BPI', toAccount: ''
+    }), '');
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'settlement', debtRecordId: '', contactName: 'Alice', debtType: 'receivable', account: 'BPI', toAccount: ''
+    }), '');
+
+    // 1-to-1 Transfer, Debt, and Settlement defaults
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'transfer', account: 'BPI', toAccount: 'GCash', isSplitExpanded: false, splits: []
+    }), 'BPI → GCash');
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'debt', debtType: 'receivable', contactName: 'Alice', account: 'BPI', toAccount: ''
+    }), 'Lent to Alice');
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'debt', debtType: 'payable', contactName: 'Bob', account: 'BPI', toAccount: ''
+    }), 'Borrowed from Bob');
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'settlement', debtRecordId: 'd1', debtType: 'receivable', contactName: 'Alice', account: 'BPI', toAccount: ''
+    }), 'Collected from Alice');
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'settlement', debtRecordId: 'd2', debtType: 'payable', contactName: 'Bob', account: 'BPI', toAccount: ''
+    }), 'Repaid to Bob');
+
+    // Expanded split summaries
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'transfer',
+        account: 'BPI',
+        toAccount: '',
+        isSplitExpanded: true,
+        splits: [
+            { id: 's1', category: 'Transfer', amount: '5000', isReceivable: false, toAccount: 'GCash' },
+            { id: 's2', category: 'Transfer', amount: '3000', isReceivable: false, toAccount: 'Maya' }
+        ]
+    }), 'BPI → GCash (₱5,000.00) · Maya (₱3,000.00)');
+
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'debt',
+        debtType: 'receivable',
+        account: 'BPI',
+        toAccount: '',
+        isSplitExpanded: true,
+        splits: [
+            { id: 's1', category: 'Account Receivable', amount: '600', isReceivable: true, contactName: 'Alice' },
+            { id: 's2', category: 'Account Receivable', amount: '400', isReceivable: true, contactName: 'Bob' }
+        ]
+    }), 'Lent to Alice (₱600.00) · Bob (₱400.00)');
+
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'expense',
+        account: 'GCash',
+        toAccount: '',
+        isSplitExpanded: true,
+        splits: [
+            { id: 's1', category: 'Food & Dining', amount: '500', isReceivable: false },
+            { id: 's2', category: 'Account Receivable', amount: '300', isReceivable: true, contactName: 'Alice' }
+        ]
+    }), 'Food & Dining (₱500.00) · Alice (A/R) (₱300.00)');
+
+    assert.strictEqual(buildDefaultTransactionDetails({
+        type: 'income',
+        account: 'BPI',
+        toAccount: '',
+        isSplitExpanded: true,
+        splits: [
+            { id: 's1', category: 'Salary / Income', amount: '40000', isReceivable: false },
+            { id: 's2', category: 'Bonus', amount: '5000', isReceivable: false }
+        ]
+    }), 'Salary / Income (₱40,000.00) · Bonus (₱5,000.00)');
+
+    // syncUntouchedTransactionDetails & transitionDraftRowType behavior while untouched vs touched
+    const baseRow = createEmptyDraftRow('2026-11-18', 'acc_bpi', 'BPI');
+    assert.strictEqual(baseRow.transactionDetails, '');
+    assert.strictEqual(baseRow.transactionDetailsTouched, false);
+
+    const asTransfer = syncUntouchedTransactionDetails({
+        ...baseRow,
+        type: 'transfer',
+        toAccountId: 'acc_gcash',
+        toAccount: 'GCash'
+    });
+    assert.strictEqual(asTransfer.transactionDetails, 'BPI → GCash');
+
+    // Switching back from transfer to expense while untouched clears auto-filled text back to ''
+    const backToExpense = transitionDraftRowType(asTransfer, 'expense', {
+        accounts,
+        categories,
+        defaultLeaf: accounts[0]
+    });
+    assert.strictEqual(backToExpense.type, 'expense');
+    assert.strictEqual(backToExpense.transactionDetails, '');
+
+    // Once user touches (including erasing to ''), syncUntouchedTransactionDetails & transitionDraftRowType never overwrite
+    const userErasedTransfer = {
+        ...asTransfer,
+        transactionDetails: '',
+        transactionDetailsTouched: true
+    };
+    const syncedAfterErase = syncUntouchedTransactionDetails({
+        ...userErasedTransfer,
+        toAccount: 'GCash'
+    });
+    assert.strictEqual(syncedAfterErase.transactionDetails, '');
+    assert.strictEqual(syncedAfterErase.transactionDetailsTouched, true);
+
+    const userCustomExpense = {
+        ...backToExpense,
+        transactionDetails: 'Custom Memo',
+        transactionDetailsTouched: true
+    };
+    const transitionedCustom = transitionDraftRowType(userCustomExpense, 'transfer', {
+        accounts,
+        categories,
+        defaultLeaf: accounts[0]
+    });
+    assert.strictEqual(transitionedCustom.transactionDetails, 'Custom Memo');
+    assert.strictEqual(transitionedCustom.transactionDetailsTouched, true);
+});
+
+test('54. Edit Mode, Duplicate Mode, Sole-Row Reset & 5-Mode Validation + Clearing Keys (#39 / AGE-40)', () => {
+    const accounts = [
+        { id: 'acc_bpi', userId: 'u1', name: 'BPI', type: 'bank', isDefault: true },
+        { id: 'acc_gcash', userId: 'u1', name: 'GCash', type: 'wallet' }
+    ];
+    const categories = [
+        { id: 'cat_food', userId: 'u1', name: 'Food & Dining', type: 'expense' },
+        { id: 'cat_sal', userId: 'u1', name: 'Salary / Income', type: 'income' }
+    ];
+    const contacts = [
+        { id: 'c1', userId: 'u1', name: 'Alice', currentBalance: 500 }
+    ];
+    const debtRecords = [
+        {
+            id: 'debt_1',
+            userId: 'u1',
+            contactId: 'c1',
+            contactName: 'Alice',
+            type: 'receivable',
+            amount: 1000,
+            amountSettled: 400,
+            remainingAmount: 600,
+            status: 'partial',
+            createdAt: new Date('2026-11-01T00:00:00Z')
+        }
+    ];
+    const ctx = { userId: 'u1', accounts, categories, contacts, debtRecords };
+
+    // 1. Fresh empty row (used by handleRemoveOrClearRow when clearing sole row)
+    const clearedRow = createEmptyDraftRow('2026-11-18', 'acc_bpi', 'BPI');
+    assert.strictEqual(clearedRow.transactionDetails, '');
+    assert.strictEqual(clearedRow.transactionDetailsTouched, false);
+    assert.strictEqual(isDraftRowUntouched(clearedRow), true);
+    assert.strictEqual(isDraftRowUntouched({ ...clearedRow, transactionDetails: 'Express' }), false);
+
+    // 2. Edit Mode hydration locks transactionDetailsTouched: true even when blank on structured tx
+    const editTransferRows = hydrateTransactionDraftRows({
+        transactionToEdit: {
+            id: 'tx_tr_edit',
+            userId: 'u1',
+            type: 'transfer',
+            amount: 1500,
+            category: 'Transfer',
+            account: 'BPI',
+            accountId: 'acc_bpi',
+            toAccount: 'GCash',
+            toAccountId: 'acc_gcash',
+            date: new Date('2026-11-18T12:00:00Z')
+        },
+        accounts,
+        categories
+    });
+    assert.strictEqual(editTransferRows[0].transactionDetails, '');
+    assert.strictEqual(editTransferRows[0].transactionDetailsTouched, true);
+    assert.strictEqual(syncUntouchedTransactionDetails(editTransferRows[0]).transactionDetails, '');
+
+    // 3. Duplicate Mode preserves transactionDetails and locks transactionDetailsTouched: true
+    const dupSource = {
+        id: 'tx_dup_src',
+        userId: 'u1',
+        type: 'expense',
+        amount: 450,
+        category: 'Food & Dining',
+        categoryId: 'cat_food',
+        account: 'GCash',
+        accountId: 'acc_gcash',
+        merchant: 'Wildflour',
+        transactionDetails: 'Team lunch',
+        note: 'With receipt',
+        date: new Date('2026-11-10T12:00:00Z')
+    };
+    const dupDraft = sanitizeDuplicateTransactionDraft(dupSource, new Date('2026-11-18T12:00:00Z'));
+    assert.strictEqual(dupDraft.transactionDetails, 'Team lunch');
+
+    const dupRows = hydrateTransactionDraftRows({
+        initialDraft: dupDraft,
+        accounts,
+        categories
+    });
+    assert.strictEqual(dupRows[0].transactionDetails, 'Team lunch');
+    assert.strictEqual(dupRows[0].transactionDetailsTouched, true);
+
+    const dupBlankTransfer = sanitizeDuplicateTransactionDraft({
+        id: 'tx_dup_tr',
+        userId: 'u1',
+        type: 'transfer',
+        amount: 2000,
+        category: 'Transfer',
+        account: 'BPI',
+        accountId: 'acc_bpi',
+        toAccount: 'GCash',
+        toAccountId: 'acc_gcash',
+        date: new Date('2026-11-10T12:00:00Z')
+    });
+    const dupBlankTransferRows = hydrateTransactionDraftRows({
+        initialDraft: dupBlankTransfer,
+        accounts,
+        categories
+    });
+    assert.strictEqual(dupBlankTransferRows[0].transactionDetails, '');
+    assert.strictEqual(dupBlankTransferRows[0].transactionDetailsTouched, true);
+
+    // 4. validateDraftRow across all 5 modes + repayment edit: trims & clamps transactionDetails (<=255),
+    // clears blank '' to undefined WITH explicit keys present ('transactionDetails' in sanitizedData),
+    // and never pollutes note on debt when blank
+    const longDetails = 'x'.repeat(280);
+    const expenseRes = validateDraftRow({
+        ...clearedRow,
+        type: 'expense',
+        amount: '150',
+        category: 'Food & Dining',
+        categoryId: 'cat_food',
+        transactionDetails: `  ${longDetails}  `,
+        note: '   ',
+        merchant: ''
+    }, ctx);
+    assert.strictEqual(expenseRes.isValid, true, JSON.stringify(expenseRes.errors));
+    assert.strictEqual(expenseRes.sanitizedData.transactionDetails.length, 255);
+    assert.strictEqual('note' in expenseRes.sanitizedData, true);
+    assert.strictEqual(expenseRes.sanitizedData.note, undefined);
+    assert.strictEqual('merchant' in expenseRes.sanitizedData, true);
+    assert.strictEqual(expenseRes.sanitizedData.merchant, undefined);
+
+    const incomeRes = validateDraftRow({
+        ...clearedRow,
+        type: 'income',
+        amount: '5000',
+        category: 'Salary / Income',
+        categoryId: 'cat_sal',
+        transactionDetails: '   ',
+        note: 'Nov 15',
+        merchant: 'Employer'
+    }, ctx);
+    assert.strictEqual(incomeRes.isValid, true, JSON.stringify(incomeRes.errors));
+    assert.strictEqual('transactionDetails' in incomeRes.sanitizedData, true);
+    assert.strictEqual(incomeRes.sanitizedData.transactionDetails, undefined);
+    assert.strictEqual(incomeRes.sanitizedData.note, 'Nov 15');
+
+    // Transfer (1-to-1 and split) allows writable transactionDetails and emits explicit undefined keys when cleared
+    const transfer1to1Res = validateDraftRow({
+        ...clearedRow,
+        type: 'transfer',
+        amount: '1000',
+        toAccountId: 'acc_gcash',
+        toAccount: 'GCash',
+        merchant: 'Should Clear',
+        transactionDetails: '  Top up via InstaPay  ',
+        note: ''
+    }, ctx);
+    assert.strictEqual(transfer1to1Res.isValid, true, JSON.stringify(transfer1to1Res.errors));
+    assert.strictEqual(transfer1to1Res.sanitizedData.transactionDetails, 'Top up via InstaPay');
+    assert.strictEqual('merchant' in transfer1to1Res.sanitizedData, true);
+    assert.strictEqual(transfer1to1Res.sanitizedData.merchant, undefined);
+    assert.strictEqual('note' in transfer1to1Res.sanitizedData, true);
+    assert.strictEqual(transfer1to1Res.sanitizedData.note, undefined);
+
+    const transferSplitRes = validateDraftRow({
+        ...clearedRow,
+        type: 'transfer',
+        amount: '1000',
+        transactionDetails: '',
+        isSplitExpanded: true,
+        splits: [
+            { id: 's1', category: 'Transfer', amount: '1000', isReceivable: false, toAccountId: 'acc_gcash', toAccount: 'GCash' }
+        ]
+    }, ctx);
+    assert.strictEqual(transferSplitRes.isValid, true, JSON.stringify(transferSplitRes.errors));
+    assert.strictEqual('transactionDetails' in transferSplitRes.sanitizedData, true);
+    assert.strictEqual(transferSplitRes.sanitizedData.transactionDetails, undefined);
+    assert.strictEqual('merchant' in transferSplitRes.sanitizedData, true);
+    assert.strictEqual(transferSplitRes.sanitizedData.merchant, undefined);
+
+    // Debt (whole): never auto-populates note with 'Lent to Alice' when blank
+    const debtRes = validateDraftRow({
+        ...clearedRow,
+        type: 'debt',
+        debtType: 'receivable',
+        contactId: 'c1',
+        contactName: 'Alice',
+        amount: '500',
+        transactionDetails: '  Lent to Alice  ',
+        note: ''
+    }, ctx);
+    assert.strictEqual(debtRes.isValid, true, JSON.stringify(debtRes.errors));
+    assert.strictEqual(debtRes.sanitizedData.transactionDetails, 'Lent to Alice');
+    assert.strictEqual('note' in debtRes.sanitizedData, true);
+    assert.strictEqual(debtRes.sanitizedData.note, undefined);
+
+    // Settlement: preserves trimmed transactionDetails and undefined when cleared
+    const settlementRes = validateDraftRow({
+        ...clearedRow,
+        type: 'settlement',
+        debtRecordId: 'debt_1',
+        contactId: 'c1',
+        contactName: 'Alice',
+        amount: '200',
+        transactionDetails: '  Collected from Alice  ',
+        note: ''
+    }, ctx);
+    assert.strictEqual(settlementRes.isValid, true, JSON.stringify(settlementRes.errors));
+    assert.strictEqual(settlementRes.sanitizedData.transactionDetails, 'Collected from Alice');
+    assert.strictEqual('note' in settlementRes.sanitizedData, true);
+    assert.strictEqual(settlementRes.sanitizedData.note, undefined);
+
+    // Repayment edit mode
+    const repaymentEditRes = validateDraftRow({
+        ...clearedRow,
+        type: 'income',
+        amount: '300',
+        category: 'Debt Repayment',
+        transactionDetails: '  Partial GCash repayment  ',
+        note: ''
+    }, {
+        ...ctx,
+        isEditMode: true,
+        isRepaymentEdit: true,
+        originalTransaction: {
+            id: 'tx_repay_1',
+            userId: 'u1',
+            type: 'income',
+            amount: 400,
+            category: 'Debt Repayment',
+            account: 'BPI',
+            accountId: 'acc_bpi',
+            debtRecordId: 'debt_1',
+            debtPaymentId: 'pay_1',
+            contactId: 'c1',
+            contactName: 'Alice',
+            debtType: 'receivable',
+            date: new Date('2026-11-18T12:00:00Z')
+        }
+    });
+    assert.strictEqual(repaymentEditRes.isValid, true, JSON.stringify(repaymentEditRes.errors));
+    assert.strictEqual(repaymentEditRes.sanitizedData.transactionDetails, 'Partial GCash repayment');
+
+    // validateTransactionForm preserves & sanitizes transactionDetails
+    const formRes = validateTransactionForm({
+        type: 'transfer',
+        amount: '500',
+        account: 'BPI',
+        toAccount: 'GCash',
+        transactionDetails: '  Transfer fee waived  ',
+        date: '2026-11-18'
+    });
+    assert.strictEqual(formRes.isValid, true, JSON.stringify(formRes.errors));
+    assert.strictEqual(formRes.sanitizedData.transactionDetails, 'Transfer fee waived');
+});
+
+test('55. Firestore deleteField() Preservation & UI/Persistence Source Contracts (#39 / AGE-40)', () => {
+    // 1. cleanFirestoreData preserves deleteField() sentinels for cleared optional fields
+    const cleaned = cleanFirestoreData({
+        amount: 500,
+        transactionDetails: deleteField(),
+        note: deleteField(),
+        merchant: deleteField()
+    });
+    assert.ok(cleaned.transactionDetails instanceof FieldValue);
+    assert.ok(cleaned.note instanceof FieldValue);
+    assert.ok(cleaned.merchant instanceof FieldValue);
+
+    // 2. updateTransaction() converts cleared transactionDetails, note, and merchant to deleteField()
+    const transactionsSrc = fs.readFileSync(path.resolve('src/firebase/transactions.ts'), 'utf-8');
+    assert.match(transactionsSrc, /if\s*\('transactionDetails'\s+in\s+updates\s*&&\s*updates\.transactionDetails\s*===\s*undefined\)\s*\{\s*rawPayload\.transactionDetails\s*=\s*deleteField\(\);/);
+    assert.match(transactionsSrc, /if\s*\('note'\s+in\s+updates\s*&&\s*updates\.note\s*===\s*undefined\)\s*\{\s*rawPayload\.note\s*=\s*deleteField\(\);/);
+    assert.match(transactionsSrc, /if\s*\('merchant'\s+in\s+updates\s*&&\s*updates\.merchant\s*===\s*undefined\)\s*\{\s*rawPayload\.merchant\s*=\s*deleteField\(\);/);
+    assert.ok(transactionsSrc.includes('transactionDetails: tx.transactionDetails'));
+
+    // 3. debtSettlements.ts persists transactionDetails & non-duplicating note
+    const settlementsSrc = fs.readFileSync(path.resolve('src/firebase/debtSettlements.ts'), 'utf-8');
+    assert.ok(settlementsSrc.includes('transactionDetails: prepared.transactionDetails?.trim() || undefined'));
+    assert.ok(settlementsSrc.includes('note: prepared.note?.trim() || undefined'));
+    assert.ok(settlementsSrc.includes('note: prepared.note?.trim() || prepared.transactionDetails?.trim() || undefined'));
+
+    // 4. SheetLedger.tsx renames Analysis header -> Category, styles empty details, keeps no user-facing Analysis header
+    const sheetLedgerSrc = fs.readFileSync(path.resolve('src/components/SheetLedger.tsx'), 'utf-8');
+    assert.ok(sheetLedgerSrc.includes('<th scope="col" className="col-category">Category</th>'));
+    assert.strictEqual(sheetLedgerSrc.includes('>Analysis<'), false);
+    assert.ok(sheetLedgerSrc.includes('details-empty'));
+
+    // 5. AddTransactionModal.tsx renders TRANSACTION DETAILS (OPT) between Merchant & Date, always writable across all modes
+    const modalSrc = fs.readFileSync(path.resolve('src/components/AddTransactionModal.tsx'), 'utf-8');
+    const merchantIdx = modalSrc.indexOf('MERCHANT / PAYEE (OPT)');
+    const detailsIdx = modalSrc.indexOf('TRANSACTION DETAILS (OPT)');
+    const dateIdx = modalSrc.indexOf('<span className="col-header">DATE</span>');
+    const notesIdx = modalSrc.indexOf('NOTES / MEMO (OPT)');
+    assert.ok(merchantIdx !== -1 && detailsIdx !== -1 && dateIdx !== -1 && notesIdx !== -1);
+    assert.ok(merchantIdx < detailsIdx && detailsIdx < dateIdx && dateIdx < notesIdx);
+
+    const detailsCellMatch = modalSrc.match(/<div className="batch-cell cell-details">([\s\S]*?)<\/div>/);
+    assert.ok(detailsCellMatch, 'Expected .batch-cell.cell-details block in AddTransactionModal.tsx');
+    assert.strictEqual(detailsCellMatch[1].includes('disabled={'), false, 'Transaction Details input must never be disabled');
+    assert.ok(detailsCellMatch[1].includes('transactionDetailsTouched: true'));
+    assert.ok(modalSrc.includes('syncUntouchedTransactionDetails'));
+
+    // 6. Dashboard.tsx live search & FormulaBar.tsx placeholder include transactionDetails / details
+    const dashboardSrc = fs.readFileSync(path.resolve('src/pages/Dashboard.tsx'), 'utf-8');
+    assert.ok(dashboardSrc.includes('tx.transactionDetails'));
+
+    const formulaBarSrc = fs.readFileSync(path.resolve('src/components/FormulaBar.tsx'), 'utf-8');
+    assert.match(formulaBarSrc, /placeholder="Filter sheet by.*details/i);
 });
 

@@ -35,15 +35,15 @@ function extractMediaQueryBlock(css, mediaQuery) {
     return css.slice(openBrace + 1, curr - 1);
 }
 
-test('1. Desktop Grid Isolation: .is-edit-mode multi-column tracks are scoped to @media (min-width: 961px)', () => {
+test('1. Desktop Grid Isolation: .is-edit-mode multi-column tracks are scoped to @media (min-width: 1200px)', () => {
     // Assert desktop media query exists
-    const desktopBlock = extractMediaQueryBlock(cssContent, '@media (min-width: 961px)');
-    assert.ok(desktopBlock, 'Expected @media (min-width: 961px) block in AddTransactionModal.css');
+    const desktopBlock = extractMediaQueryBlock(cssContent, '@media (min-width: 1200px)');
+    assert.ok(desktopBlock, 'Expected @media (min-width: 1200px) block in AddTransactionModal.css');
 
     // Assert that multi-column .is-edit-mode definition is scoped inside desktop block
     assert.ok(
         desktopBlock.includes('.batch-table.is-edit-mode .batch-tx-row'),
-        '.is-edit-mode row definition must reside inside @media (min-width: 961px)'
+        '.is-edit-mode row definition must reside inside @media (min-width: 1200px)'
     );
 
     // Assert no unconstrained top-level .batch-table.is-edit-mode .batch-tx-row rule exists outside media queries
@@ -55,9 +55,9 @@ test('1. Desktop Grid Isolation: .is-edit-mode multi-column tracks are scoped to
     );
 });
 
-test('2. Tablet Override: @media (max-width: 960px) enforces specificity parity for .is-edit-mode', () => {
-    const tabletBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 960px)');
-    assert.ok(tabletBlock, 'Expected @media (max-width: 960px) block in AddTransactionModal.css');
+test('2. Tablet Override: @media (max-width: 1199px) enforces specificity parity and 2-column field pairing', () => {
+    const tabletBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 1199px)');
+    assert.ok(tabletBlock, 'Expected @media (max-width: 1199px) block in AddTransactionModal.css');
 
     // Must explicitly match .batch-table.is-edit-mode .batch-tx-row to defeat desktop specificity (0, 3, 0)
     assert.ok(
@@ -71,9 +71,15 @@ test('2. Tablet Override: @media (max-width: 960px) enforces specificity parity 
         /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*minmax\(0,\s*1fr\)/,
         'Tablet grid tracks must use minmax(0, 1fr) minmax(0, 1fr)'
     );
+
+    // Must explicitly pair Merchant (1/2) with Transaction Details (2/3) and Date (1/2) with Notes (2/3)
+    assert.match(tabletBlock, /\.cell-merchant\s*\{[^}]*grid-column:\s*1\s*\/\s*2;[^}]*\}/);
+    assert.match(tabletBlock, /\.cell-details\s*\{[^}]*grid-column:\s*2\s*\/\s*3;[^}]*\}/);
+    assert.match(tabletBlock, /\.cell-date\s*\{[^}]*grid-column:\s*1\s*\/\s*2;[^}]*\}/);
+    assert.match(tabletBlock, /\.cell-note\s*\{[^}]*grid-column:\s*2\s*\/\s*3;[^}]*\}/);
 });
 
-test('3. Mobile Override: @media (max-width: 540px) enforces single-column .is-edit-mode layout', () => {
+test('3. Mobile Override: @media (max-width: 540px) enforces single-column .is-edit-mode layout including .cell-details', () => {
     const mobileBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 540px)');
     assert.ok(mobileBlock, 'Expected @media (max-width: 540px) block in AddTransactionModal.css');
 
@@ -88,6 +94,17 @@ test('3. Mobile Override: @media (max-width: 540px) enforces single-column .is-e
         mobileBlock,
         /grid-template-columns:\s*minmax\(0,\s*1fr\)/,
         'Mobile grid tracks must use minmax(0, 1fr)'
+    );
+
+    // Must stack .cell-details full width on mobile and keep compact padding above MobileBottomNav
+    assert.ok(
+        mobileBlock.includes('.cell-details'),
+        '@media (max-width: 540px) must include .cell-details in single-column grid-column: 1 / -1 rule'
+    );
+    assert.match(
+        mobileBlock,
+        /\.modal-overlay\s*\{[^}]*padding:\s*0\.5rem\s+0\.5rem\s+4\.75rem;/,
+        '@media (max-width: 540px) .modal-overlay must include bottom clearance padding above MobileBottomNav'
     );
 });
 
@@ -151,9 +168,9 @@ test('6. Control Clamping: Form controls and locked repayment fields enforce min
     assert.match(repaymentBody, /height:\s*auto/, '.repayment-locked-field must specify height: auto');
 });
 
-test('7. Action Cell Clamping: @media (max-width: 960px) clamps .cell-action to width: auto', () => {
-    const tabletBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 960px)');
-    assert.ok(tabletBlock, 'Expected @media (max-width: 960px) block');
+test('7. Action Cell Clamping: @media (max-width: 1199px) clamps .cell-action to width: auto', () => {
+    const tabletBlock = extractMediaQueryBlock(cssContent, '@media (max-width: 1199px)');
+    assert.ok(tabletBlock, 'Expected @media (max-width: 1199px) block');
     assert.match(
         tabletBlock,
         /\.cell-action\s*\{[^}]*width:\s*auto;?[^}]*\}/,
@@ -161,7 +178,7 @@ test('7. Action Cell Clamping: @media (max-width: 960px) clamps .cell-action to 
     );
 });
 
-test('8. SheetLedger Containment: .sheet-grid-wrapper and .col-actions anchor .sheet-sr-only and .sheet-table uses table-layout: fixed', () => {
+test('8. SheetLedger Containment: .sheet-grid-wrapper and .col-actions anchor .sheet-sr-only, .sheet-table uses table-layout: fixed, and .details-empty muted tone exists', () => {
     const wrapperMatch = sheetCssContent.match(/\.sheet-grid-wrapper\s*\{([^}]+)\}/);
     assert.ok(wrapperMatch, '.sheet-grid-wrapper rule must exist');
     assert.match(wrapperMatch[1], /position:\s*relative/, '.sheet-grid-wrapper must specify position: relative so position: absolute .sheet-sr-only never escapes overflow-x: auto');
@@ -180,33 +197,63 @@ test('8. SheetLedger Containment: .sheet-grid-wrapper and .col-actions anchor .s
 
     const categoryBadgeMatch = sheetCssContent.match(/\.category-badge\s*\{([^}]+)\}/);
     assert.ok(categoryBadgeMatch, '.category-badge rule must exist');
-    assert.match(categoryBadgeMatch[1], /max-width:\s*100%/, '.category-badge must specify max-width: 100% so long labels truncate inside the Analysis column');
+    assert.match(categoryBadgeMatch[1], /max-width:\s*100%/, '.category-badge must specify max-width: 100% so long labels truncate inside the Category column');
+
+    const detailsEmptyMatch = sheetCssContent.match(/\.details-text\.details-empty\s*\{([^}]+)\}/);
+    assert.ok(detailsEmptyMatch, '.details-text.details-empty rule must exist');
+    assert.match(detailsEmptyMatch[1], /color:/, '.details-text.details-empty must style muted placeholder dash');
 });
 
-test('9. Desktop Create Mode Grid Budget: @media (min-width: 961px) .batch-tx-row 8 track minimums plus 7 gaps fit within 1062px', () => {
-    const desktopBlock = extractMediaQueryBlock(cssContent, '@media (min-width: 961px)');
-    assert.ok(desktopBlock, 'Expected @media (min-width: 961px) block in AddTransactionModal.css');
+test('9. Desktop Create & Edit Mode Grid Budgets: @media (min-width: 1200px) 9 Create tracks & 8 Edit tracks fit within 1094px inside 1320px modal', () => {
+    const modalContentMatch = cssContent.match(/\.modal-content\.batch-modal-content\s*\{([^}]+)\}/);
+    assert.ok(modalContentMatch, '.modal-content.batch-modal-content rule must exist');
+    assert.match(modalContentMatch[1], /max-width:\s*1320px;/, 'Widened modal max-width must be 1320px');
+
+    const desktopBlock = extractMediaQueryBlock(cssContent, '@media (min-width: 1200px)');
+    assert.ok(desktopBlock, 'Expected @media (min-width: 1200px) block in AddTransactionModal.css');
 
     const createRuleMatch = desktopBlock.match(/\.batch-table-header,\s*\.batch-tx-row\s*\{([^}]+)\}/);
-    assert.ok(createRuleMatch, 'Expected .batch-table-header, .batch-tx-row rule inside @media (min-width: 961px)');
+    assert.ok(createRuleMatch, 'Expected .batch-table-header, .batch-tx-row rule inside @media (min-width: 1200px)');
 
-    const colsMatch = createRuleMatch[1].match(/grid-template-columns:\s*([^;]+);/);
-    assert.ok(colsMatch, 'Expected grid-template-columns declaration on desktop .batch-tx-row');
+    const createColsMatch = createRuleMatch[1].match(/grid-template-columns:\s*([^;]+);/);
+    assert.ok(createColsMatch, 'Expected grid-template-columns declaration on desktop .batch-tx-row');
 
-    const tracks = colsMatch[1].trim().match(/minmax\([^)]+\)|[^\s]+/g) || [];
-    assert.strictEqual(tracks.length, 8, `Expected 8 grid columns for Create Mode .batch-tx-row, got ${tracks.length}`);
+    const createTracks = createColsMatch[1].trim().match(/minmax\([^)]+\)|[^\s]+/g) || [];
+    assert.strictEqual(createTracks.length, 9, `Expected 9 grid columns for Create Mode .batch-tx-row, got ${createTracks.length}`);
 
-    const minTrackSumPx = tracks.reduce((sum, track) => {
+    const createMinSum = createTracks.reduce((sum, track) => {
         const minMatch = track.match(/(\d+(?:\.\d+)?)px/);
         assert.ok(minMatch, `Expected pixel minimum width in track "${track}"`);
         return sum + parseFloat(minMatch[1]);
     }, 0);
 
-    const gapsPx = 7 * 10.4; // 7 * 0.65rem at 16px root font-size
-    const totalMinWidth = minTrackSumPx + gapsPx;
+    const createGapsPx = 8 * 10.4; // 8 * 0.65rem at 16px root font-size
+    const createTotalMinWidth = createMinSum + createGapsPx;
     assert.ok(
-        totalMinWidth <= 1062,
-        `Desktop Create Mode .batch-tx-row minimum width (${minTrackSumPx}px tracks + ${gapsPx.toFixed(1)}px gaps = ${totalMinWidth.toFixed(1)}px) exceeds 1062px modal inner width`
+        createTotalMinWidth <= 1094,
+        `Desktop Create Mode .batch-tx-row minimum width (${createMinSum}px tracks + ${createGapsPx.toFixed(1)}px gaps = ${createTotalMinWidth.toFixed(1)}px) exceeds 1094px modal inner width at 1200px viewport`
+    );
+
+    const editRuleMatch = desktopBlock.match(/\.batch-table\.is-edit-mode\s+\.batch-table-header,\s*\.batch-table\.is-edit-mode\s+\.batch-tx-row\s*\{([^}]+)\}/);
+    assert.ok(editRuleMatch, 'Expected .batch-table.is-edit-mode .batch-tx-row rule inside @media (min-width: 1200px)');
+
+    const editColsMatch = editRuleMatch[1].match(/grid-template-columns:\s*([^;]+);/);
+    assert.ok(editColsMatch, 'Expected grid-template-columns declaration on desktop Edit Mode .batch-tx-row');
+
+    const editTracks = editColsMatch[1].trim().match(/minmax\([^)]+\)|[^\s]+/g) || [];
+    assert.strictEqual(editTracks.length, 8, `Expected 8 grid columns for Edit Mode .batch-tx-row, got ${editTracks.length}`);
+
+    const editMinSum = editTracks.reduce((sum, track) => {
+        const minMatch = track.match(/(\d+(?:\.\d+)?)px/);
+        assert.ok(minMatch, `Expected pixel minimum width in edit track "${track}"`);
+        return sum + parseFloat(minMatch[1]);
+    }, 0);
+
+    const editGapsPx = 7 * 10.4; // 7 * 0.65rem at 16px root font-size
+    const editTotalMinWidth = editMinSum + editGapsPx;
+    assert.ok(
+        editTotalMinWidth <= 1094,
+        `Desktop Edit Mode .batch-tx-row minimum width (${editMinSum}px tracks + ${editGapsPx.toFixed(1)}px gaps = ${editTotalMinWidth.toFixed(1)}px) exceeds 1094px modal inner width at 1200px viewport`
     );
 });
 

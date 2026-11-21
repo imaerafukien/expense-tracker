@@ -1,6 +1,6 @@
 /**
  * @purpose Statement of Accounts (SOA) tabular spreadsheet ledger component rendering the 9-column
- *          financial grid (No. | Date | Name | Transaction Details | Analysis | Accounts | Debit | Credit | Notes),
+ *          financial grid (No. | Date | Name | Transaction Details | Category | Accounts | Debit | Credit | Notes),
  *          Transaction Date vs Created Date sorting (#15), 1-click row duplication, and GAAP operating status bar.
  *
  * @primitive SheetLedger (Domain: EXP)
@@ -192,7 +192,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                             <th scope="col" className="col-date" aria-sort="descending">Date</th>
                             <th scope="col" className="col-name">Name</th>
                             <th scope="col" className="col-desc">Transaction Details</th>
-                            <th scope="col" className="col-category">Analysis</th>
+                            <th scope="col" className="col-category">Category</th>
                             <th scope="col" className="col-account">Accounts</th>
                             <th scope="col" className="col-debit">Debit</th>
                             <th scope="col" className="col-credit">Credit</th>
@@ -264,7 +264,10 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                         {/* 4. Transaction Details */}
                                         <td className="col-desc">
                                             <div className="desc-content">
-                                                <span className="details-text" title={row.transactionDetails}>
+                                                <span
+                                                    className={`details-text ${row.transactionDetails === '—' ? 'details-empty' : ''}`}
+                                                    title={row.transactionDetails !== '—' ? row.transactionDetails : undefined}
+                                                >
                                                     {row.transactionDetails}
                                                 </span>
                                                 {row.badges.hasReceipt && (
@@ -305,9 +308,9 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                             </div>
                                         </td>
 
-                                        {/* 5. Analysis */}
+                                        {/* 5. Category */}
                                         <td className="col-category">
-                                            <span className="category-badge" title={row.analysis}>
+                                            <span className="category-badge" title={row.category}>
                                                 {row.categoryColor && (
                                                     <span
                                                         className="category-swatch-dot"
@@ -315,7 +318,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                         aria-hidden="true"
                                                     />
                                                 )}
-                                                <span className="category-label">{row.analysis}</span>
+                                                <span className="category-label">{row.category}</span>
                                             </span>
                                         </td>
 

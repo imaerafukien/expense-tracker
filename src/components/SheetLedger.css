@@ -351,6 +351,10 @@
     min-width: 0;
 }
 
+.details-text.details-empty {
+    color: var(--fg-subtle, #6e7681);
+}
+
 .notes-cell-text {
     display: block;
     font-size: 0.76rem;

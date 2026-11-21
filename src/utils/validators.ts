@@ -188,6 +188,7 @@ export interface TransactionFormData {
     category?: string;
     categoryId?: string;
     merchant?: string;
+    transactionDetails?: string;
     note?: string;
     date: string;
 }
@@ -205,6 +206,7 @@ export interface SanitizedTransactionData {
     category: string;
     categoryId?: string;
     merchant?: string;
+    transactionDetails?: string;
     note?: string;
     date: Date;
 }
@@ -284,6 +286,7 @@ export function validateTransactionForm(data: TransactionFormData): ValidationRe
             category: finalCategory,
             categoryId: data.categoryId,
             merchant: data.type !== 'transfer' ? sanitizeText(data.merchant, 100) || undefined : undefined,
+            transactionDetails: sanitizeText(data.transactionDetails, 255) || undefined,
             note: sanitizeText(data.note, 255) || undefined,
             date: dateCheck.parsedDate!
         }
@@ -625,6 +628,8 @@ export interface TransactionRow {
     toAccount: string;
     toAccountId: string;
     merchant: string;
+    transactionDetails: string;
+    transactionDetailsTouched?: boolean;
     note: string;
     date: string;
     errors: Record<string, string>;
@@ -664,6 +669,122 @@ function roundCurrency(value: number): number {
 }
 
 /**
+ * @purpose Formats a positive numeric monetary amount as an inline Philippine Peso string (e.g., "₱1,250.00").
+ */
+function formatDraftInlineAmount(amount: number): string {
+    return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * @purpose Builds an editable pre-populated Transaction Details suggestion for structured draft modes
+ *          (transfer, debt, settlement, and expanded multi-line splits) while untouched (#39 / AGE-40).
+ *
+ * @primitive TransactionDraft (Domain: EXP)
+ * @invariant Returns '' for standard non-split expense and income rows, and returns '' when required
+ *            structured endpoints (such as transfer destination or debt contact) are not yet selected.
+ * @sideEffects Pure computation; zero mutations.
+ */
+export function buildDefaultTransactionDetails(
+    row: Pick<
+        TransactionRow,
+        'type' | 'debtType' | 'debtRecordId' | 'contactName' | 'account' | 'toAccount' | 'isSplitExpanded' | 'splits'
+    >
+): string {
+    const hasSplits = Boolean(row.isSplitExpanded && row.splits && row.splits.length > 0);
+
+    if (row.type === 'transfer') {
+        if (hasSplits) {
+            const validTransferSplits = (row.splits || []).filter((s) => Boolean(s.toAccount?.trim()));
+            if (validTransferSplits.length === 0) return '';
+            const legs = validTransferSplits.map((s) => {
+                const amt = parseFloat(s.amount);
+                return Number.isFinite(amt) && amt > 0
+                    ? `${s.toAccount!.trim()} (${formatDraftInlineAmount(amt)})`
+                    : s.toAccount!.trim();
+            });
+            return row.account?.trim()
+                ? `${row.account.trim()} → ${legs.join(' · ')}`
+                : legs.join(' · ');
+        }
+        if (row.account?.trim() && row.toAccount?.trim()) {
+            return `${row.account.trim()} → ${row.toAccount.trim()}`;
+        }
+        return '';
+    }
+
+    if (row.type === 'debt') {
+        const effectiveDebtType: DebtType = row.debtType || 'receivable';
+        const verb = effectiveDebtType === 'payable' ? 'Borrowed from' : 'Lent to';
+        if (hasSplits) {
+            const validDebtSplits = (row.splits || []).filter((s) => Boolean(s.contactName?.trim()));
+            if (validDebtSplits.length === 0) return '';
+            const legs = validDebtSplits.map((s) => {
+                const amt = parseFloat(s.amount);
+                return Number.isFinite(amt) && amt > 0
+                    ? `${s.contactName!.trim()} (${formatDraftInlineAmount(amt)})`
+                    : s.contactName!.trim();
+            });
+            return `${verb} ${legs.join(' · ')}`;
+        }
+        if (row.contactName?.trim()) {
+            return `${verb} ${row.contactName.trim()}`;
+        }
+        return '';
+    }
+
+    if (row.type === 'settlement') {
+        if (row.debtRecordId && row.contactName?.trim()) {
+            const verb = row.debtType === 'payable' ? 'Repaid to' : 'Collected from';
+            return `${verb} ${row.contactName.trim()}`;
+        }
+        return '';
+    }
+
+    // Standard or split expense / income
+    if (hasSplits) {
+        const validSplits = (row.splits || []).filter((s) =>
+            s.isReceivable ? Boolean(s.contactName?.trim()) : Boolean(s.category?.trim())
+        );
+        if (validSplits.length === 0) return '';
+        return validSplits
+            .map((s) => {
+                const label = s.isReceivable
+                    ? `${s.contactName!.trim()} (A/R)`
+                    : s.category!.trim();
+                const amt = parseFloat(s.amount);
+                return Number.isFinite(amt) && amt > 0
+                    ? `${label} (${formatDraftInlineAmount(amt)})`
+                    : label;
+            })
+            .join(' · ');
+    }
+
+    return '';
+}
+
+/**
+ * @purpose Synchronizes `row.transactionDetails` with `buildDefaultTransactionDetails(row)` only when
+ *          `!row.transactionDetailsTouched`. Once touched (edited or erased by user, or hydrated from
+ *          an existing/duplicated transaction), `row.transactionDetails` is never overwritten.
+ *
+ * @primitive TransactionDraft (Domain: EXP)
+ * @sideEffects Pure transformation; zero mutations.
+ */
+export function syncUntouchedTransactionDetails(row: TransactionRow): TransactionRow {
+    if (row.transactionDetailsTouched) {
+        return row;
+    }
+    const computed = buildDefaultTransactionDetails(row);
+    if (computed === row.transactionDetails) {
+        return row;
+    }
+    return {
+        ...row,
+        transactionDetails: computed
+    };
+}
+
+/**
  * @purpose Creates a blank default TransactionRow pre-populated with default leaf account and date.
  */
 export function createEmptyDraftRow(
@@ -683,6 +804,8 @@ export function createEmptyDraftRow(
         toAccount: '',
         toAccountId: '',
         merchant: '',
+        transactionDetails: '',
+        transactionDetailsTouched: false,
         note: '',
         date: defaultDate,
         errors: {},
@@ -703,6 +826,7 @@ export function isDraftRowUntouched(row: TransactionRow): boolean {
         !row.toAccount.trim() &&
         !row.toAccountId.trim() &&
         !row.merchant.trim() &&
+        !(row.transactionDetails || '').trim() &&
         !row.note.trim() &&
         !row.contactId &&
         !row.debtRecordId &&
@@ -799,6 +923,7 @@ export function sanitizeDuplicateTransactionDraft(
         toAccountId: tx.toAccountId,
         date: overrideDate,
         merchant: tx.merchant,
+        transactionDetails: tx.transactionDetails,
         note: tx.note,
         itemizedBreakdown: clonedItems,
         categorySplits: clonedSplits,
@@ -944,6 +1069,8 @@ export function hydrateTransactionDraftRows(params: {
         toAccount: resolvedToAccName,
         toAccountId: resolvedToAccId,
         merchant: sourceTx.merchant || '',
+        transactionDetails: sourceTx.transactionDetails || '',
+        transactionDetailsTouched: true,
         note: sourceTx.note || '',
         date: sourceTx.date ? formatLocalDateToInput(sourceTx.date) : baseDate,
         errors: {},
@@ -1057,7 +1184,7 @@ export function transitionDraftRowType(
     delete updatedErrors.splits;
     delete updatedErrors.debtRecordId;
 
-    return {
+    return syncUntouchedTransactionDetails({
         ...row,
         type: newType,
         debtType: row.debtType || 'receivable',
@@ -1074,7 +1201,7 @@ export function transitionDraftRowType(
         isSplitExpanded: newIsSplitExpanded,
         splits: newSplits,
         errors: updatedErrors
-    };
+    });
 }
 
 /**
@@ -1115,6 +1242,7 @@ export function validateDraftRow(
     const cleanAccountName = selectedAcc?.name || sanitizeText(row.account);
     const cleanAccountId = selectedAcc?.id || (row.accountId.trim() || undefined);
     const cleanMerchant = sanitizeText(row.merchant, 100) || undefined;
+    const cleanTransactionDetails = sanitizeText(row.transactionDetails, 255) || undefined;
     const cleanNote = sanitizeText(row.note, 255) || undefined;
 
     // -------------------------------------------------------------------------
@@ -1158,6 +1286,7 @@ export function validateDraftRow(
                 account: cleanAccountName,
                 accountId: cleanAccountId,
                 merchant: cleanMerchant,
+                transactionDetails: cleanTransactionDetails,
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
                 debtRecordId: targetDebt.id,
@@ -1242,9 +1371,8 @@ export function validateDraftRow(
                 account: cleanAccountName,
                 accountId: cleanAccountId,
                 merchant: cleanMerchant,
-                note: cleanNote || (hasSplits
-                    ? undefined
-                    : (effectiveDebtType === 'payable' ? `Borrowed from ${resolvedContactName}` : `Lent to ${resolvedContactName}`)),
+                transactionDetails: cleanTransactionDetails,
+                note: cleanNote,
                 date: dateCheck.parsedDate!,
                 debtRecordId: context.isEditMode ? (row.debtRecordId || context.originalTransaction?.debtRecordId) : undefined,
                 categorySplits: convertedSplits
@@ -1326,6 +1454,8 @@ export function validateDraftRow(
                     category: 'Transfer',
                     account: cleanAccountName,
                     accountId: cleanAccountId,
+                    merchant: undefined,
+                    transactionDetails: cleanTransactionDetails,
                     note: cleanNote,
                     date: dateCheck.parsedDate!,
                     toAccount: undefined,
@@ -1367,6 +1497,8 @@ export function validateDraftRow(
                 accountId: cleanAccountId,
                 toAccount: selectedToAcc?.name || sanitizeText(row.toAccount),
                 toAccountId: selectedToAcc?.id || (row.toAccountId.trim() || undefined),
+                merchant: undefined,
+                transactionDetails: cleanTransactionDetails,
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
                 categorySplits: undefined
@@ -1410,6 +1542,7 @@ export function validateDraftRow(
                 account: cleanAccountName,
                 accountId: cleanAccountId,
                 merchant: cleanMerchant,
+                transactionDetails: cleanTransactionDetails,
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
                 debtRecordId: context.originalTransaction.debtRecordId,
@@ -1519,6 +1652,7 @@ export function validateDraftRow(
             account: cleanAccountName,
             accountId: cleanAccountId,
             merchant: cleanMerchant,
+            transactionDetails: cleanTransactionDetails,
             note: cleanNote,
             date: dateCheck.parsedDate!,
             categorySplits: convertedSplits

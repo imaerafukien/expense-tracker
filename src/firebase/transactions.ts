@@ -95,6 +95,7 @@ export interface Transaction {
     toAccountId?: string;
     date: Date;
     merchant?: string;
+    transactionDetails?: string;
     note?: string;
     receiptUrl?: string | null;
     storagePath?: string;
@@ -191,6 +192,7 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                         paymentAccountName: tx.account,
                         note: tx.note,
                         merchant: tx.merchant,
+                        transactionDetails: tx.transactionDetails,
                         date: tx.date
                     });
                     preparedSettlements.set(i, prepared);
@@ -329,7 +331,7 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                         amountSettled: 0,
                         remainingAmount: tx.amount,
                         status: 'pending',
-                        notes: tx.note || (debtDirection === 'payable' ? `Borrowed from ${resolvedContactName}` : `Lent to ${resolvedContactName}`),
+                        notes: tx.note || tx.transactionDetails || (debtDirection === 'payable' ? `Borrowed from ${resolvedContactName}` : `Lent to ${resolvedContactName}`),
                         createdAt: Timestamp.fromDate(tx.date),
                         updatedAt: Timestamp.now()
                     });
@@ -747,6 +749,16 @@ export async function updateTransaction(
             if (oldTx.type === 'transfer' && (newType !== 'transfer' || (clonedSplitsUpdate && clonedSplitsUpdate.length > 0))) {
                 rawPayload.toAccount = deleteField();
                 rawPayload.toAccountId = deleteField();
+            }
+
+            if ('transactionDetails' in updates && updates.transactionDetails === undefined) {
+                rawPayload.transactionDetails = deleteField();
+            }
+            if ('note' in updates && updates.note === undefined) {
+                rawPayload.note = deleteField();
+            }
+            if ('merchant' in updates && updates.merchant === undefined) {
+                rawPayload.merchant = deleteField();
             }
 
             if (preparedSettlementUpdate) {

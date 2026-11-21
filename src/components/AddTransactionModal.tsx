@@ -36,6 +36,7 @@ import {
     isDraftRowUntouched,
     isTransactableLeafAccount,
     hydrateTransactionDraftRows,
+    syncUntouchedTransactionDetails,
     transitionDraftRowType,
     validateDraftRow,
     type SplitRowState,
@@ -343,7 +344,7 @@ export default function AddTransactionModal({
 
     // Helpers to update individual row properties
     const updateRow = useCallback((rowId: string, updates: Partial<TransactionRow>) => {
-        setRows(prev => prev.map(r => r.rowId === rowId ? { ...r, ...updates } : r));
+        setRows(prev => prev.map(r => r.rowId === rowId ? syncUntouchedTransactionDetails({ ...r, ...updates }) : r));
     }, []);
 
     const handleRowTypeChange = useCallback((rowId: string, newType: TransactionDraftMode) => {
@@ -391,7 +392,7 @@ export default function AddTransactionModal({
             delete updatedErrors.category;
             delete updatedErrors.amount;
 
-            return {
+            return syncUntouchedTransactionDetails({
                 ...r,
                 debtRecordId: selectedDebt.id,
                 contactId: selectedDebt.contactId,
@@ -402,7 +403,7 @@ export default function AddTransactionModal({
                 accountId: resolvedAccountId,
                 account: resolvedAccountName,
                 errors: updatedErrors
-            };
+            });
         }));
     }, [debtRecordsList, accountsList, getPreferredDefaultLeaf, updateRow]);
 
@@ -507,12 +508,12 @@ export default function AddTransactionModal({
 
             const updatedErrors = { ...r.errors };
             delete updatedErrors.splits;
-            return {
+            return syncUntouchedTransactionDetails({
                 ...r,
                 isSplitExpanded: expanding,
                 splits: initialSplits,
                 errors: updatedErrors
-            };
+            });
         }));
     }, []);
 
@@ -522,7 +523,7 @@ export default function AddTransactionModal({
             const updatedSplits = (r.splits || []).map(s => s.id === splitId ? { ...s, ...updates } : s);
             const updatedErrors = { ...r.errors };
             delete updatedErrors.splits;
-            return { ...r, splits: updatedSplits, errors: updatedErrors };
+            return syncUntouchedTransactionDetails({ ...r, splits: updatedSplits, errors: updatedErrors });
         }));
     }, []);
 
@@ -563,7 +564,7 @@ export default function AddTransactionModal({
                     contactName: ''
                 };
             }
-            return { ...r, splits: [...(r.splits || []), newSplit] };
+            return syncUntouchedTransactionDetails({ ...r, splits: [...(r.splits || []), newSplit] });
         }));
     }, []);
 
@@ -571,7 +572,7 @@ export default function AddTransactionModal({
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
             const updated = (r.splits || []).filter(s => s.id !== splitId);
-            return { ...r, splits: updated };
+            return syncUntouchedTransactionDetails({ ...r, splits: updated });
         }));
     }, []);
 
@@ -713,6 +714,7 @@ export default function AddTransactionModal({
                             <span className="col-header">CATEGORY / CONTACT</span>
                             <span className="col-header">ACCOUNT / WALLET</span>
                             <span className="col-header">MERCHANT / PAYEE (OPT)</span>
+                            <span className="col-header">TRANSACTION DETAILS (OPT)</span>
                             <span className="col-header">DATE</span>
                             <span className="col-header">NOTES / MEMO (OPT)</span>
                             {!isEditMode && <span className="col-action-header" aria-hidden="true" />}
@@ -998,7 +1000,23 @@ export default function AddTransactionModal({
                                                 />
                                             </div>
 
-                                            {/* Cell 6: Date */}
+                                            {/* Cell 6: Transaction Details */}
+                                            <div className="batch-cell cell-details">
+                                                <span className="mobile-cell-label">Transaction Details</span>
+                                                <input
+                                                    type="text"
+                                                    className="batch-text-input"
+                                                    value={row.transactionDetails}
+                                                    onChange={(e) => updateRow(row.rowId, {
+                                                        transactionDetails: e.target.value,
+                                                        transactionDetailsTouched: true
+                                                    })}
+                                                    placeholder="e.g. Express, Electric Bill..."
+                                                    aria-label="Transaction Details"
+                                                />
+                                            </div>
+
+                                            {/* Cell 7: Date */}
                                             <div className="batch-cell cell-date">
                                                 <span className="mobile-cell-label">Date</span>
                                                 <input
@@ -1017,7 +1035,7 @@ export default function AddTransactionModal({
                                                 {row.errors.date && <span className="field-error-text">{row.errors.date}</span>}
                                             </div>
 
-                                            {/* Cell 7: Notes / Memo */}
+                                            {/* Cell 8: Notes / Memo */}
                                             <div className="batch-cell cell-note">
                                                 <span className="mobile-cell-label">Notes / Memo</span>
                                                 <input
@@ -1030,7 +1048,7 @@ export default function AddTransactionModal({
                                                 />
                                             </div>
 
-                                            {/* Cell 8: Action button (only if not edit mode) */}
+                                            {/* Cell 9: Action button (only if not edit mode) */}
                                             {!isEditMode && (
                                                 <div className="batch-cell cell-action">
                                                     <button

@@ -26,7 +26,7 @@
     border: 1px solid var(--border-subtle, rgba(240, 246, 252, 0.1));
     border-radius: 1.25rem;
     width: 96vw;
-    max-width: 1120px;
+    max-width: 1320px;
     box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
     display: flex;
     flex-direction: column;
@@ -101,18 +101,18 @@
     overflow: visible;
 }
 
-@media (min-width: 961px) {
+@media (min-width: 1200px) {
     .batch-table-header,
     .batch-tx-row {
         display: grid;
-        grid-template-columns: 110px 128px minmax(135px, 1.15fr) minmax(135px, 1.15fr) minmax(125px, 1fr) 136px minmax(140px, 1.2fr) 32px;
+        grid-template-columns: 104px 112px minmax(124px, 1.15fr) minmax(124px, 1.15fr) minmax(112px, 1fr) minmax(130px, 1.2fr) 130px minmax(120px, 1.05fr) 32px;
         gap: 0.65rem;
         align-items: start;
     }
 
     .batch-table.is-edit-mode .batch-table-header,
     .batch-table.is-edit-mode .batch-tx-row {
-        grid-template-columns: 118px 135px minmax(145px, 1.15fr) minmax(145px, 1.15fr) minmax(135px, 1fr) 142px minmax(150px, 1.2fr);
+        grid-template-columns: 110px 118px minmax(130px, 1.15fr) minmax(130px, 1.15fr) minmax(118px, 1fr) minmax(136px, 1.2fr) 134px minmax(126px, 1.05fr);
     }
 }
 
@@ -597,7 +597,7 @@
    Responsive Viewport Adaptations
    ========================================================================== */
 
-@media (max-width: 960px) {
+@media (max-width: 1199px) {
     .batch-table-header {
         display: none;
     }
@@ -612,6 +612,10 @@
         border-radius: 0.75rem;
         padding: 1rem;
         padding-top: 2.25rem;
+    }
+
+    .batch-table.is-edit-mode .batch-tx-row {
+        padding-top: 1rem;
     }
 
     .mobile-cell-label {
@@ -644,12 +648,16 @@
         grid-column: 1 / 2;
     }
 
-    .cell-date {
+    .cell-details {
         grid-column: 2 / 3;
     }
 
+    .cell-date {
+        grid-column: 1 / 2;
+    }
+
     .cell-note {
-        grid-column: 1 / -1;
+        grid-column: 2 / 3;
     }
 
     .cell-action {
@@ -663,23 +671,33 @@
 
 @media (max-width: 540px) {
     .modal-overlay {
-        padding: 0.5rem;
+        padding: 0.5rem 0.5rem 4.75rem;
         align-items: flex-start;
         overflow-y: auto;
     }
 
     .modal-content.batch-modal-content {
-        border-bottom-left-radius: 0;
-        border-bottom-right-radius: 0;
+        border-radius: 1rem;
         width: 100%;
         max-width: 100%;
         box-sizing: border-box;
-        margin: auto 0 0 0;
+        margin: 0;
+    }
+
+    .modal-header {
+        padding: 0.85rem 1rem;
     }
 
     .batch-tx-row,
     .batch-table.is-edit-mode .batch-tx-row {
         grid-template-columns: minmax(0, 1fr);
+        gap: 0.5rem;
+        padding: 0.75rem;
+        padding-top: 1.85rem;
+    }
+
+    .batch-table.is-edit-mode .batch-tx-row {
+        padding-top: 0.75rem;
     }
 
     .cell-type,
@@ -687,13 +705,20 @@
     .cell-category,
     .cell-account,
     .cell-merchant,
+    .cell-details,
     .cell-date,
     .cell-note {
         grid-column: 1 / -1;
     }
 
     .batch-transaction-form {
-        padding: 1rem;
+        padding: 0.75rem 1rem 1rem;
+        gap: 0.65rem;
+    }
+
+    .form-actions {
+        margin-top: 0.25rem;
+        padding-top: 0.25rem;
     }
 }
 
