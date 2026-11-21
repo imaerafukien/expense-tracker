@@ -107,6 +107,8 @@ The copilot agent must enforce these rules at all times:
 - [x] Dashboard shows grouped accounts with parent headers
 - [x] Copilot blocks transactions on parent group headers — requires sub-account selection
 - [x] Copilot fuzzy-matches account names with 5-tier tolerance (ID → exact name → normalized → leaf name → token match)
+- [x] Insights Balance Sheet (`Statement of Financial Position`) organizes `Cash & Bank Accounts` into a Two-Tier hierarchy (`Banks`, `E-Wallets`, `Cash on Hand` -> Parent Account Groups with rolled-up subtotals -> `↳`-indented leaf sub-accounts), groups `Credit Card Liabilities` by parent account group (preserving leaf `Limit | Avail` metadata), and groups `Investments Portfolio` by investment category (`#17` / `AGE-39`)
+- [x] Insights Balance Sheet provides interactive 4-mode sorting (`Name A–Z`, `Name Z–A`, `Amount High–Low`, `Amount Low–High`) sorting parent groups (by rolled-up total) alongside standalone accounts and sorting child sub-accounts within each group while keeping `₱0.00` leaf accounts visible and all groups expanded by default (`#17` / `AGE-39`)
 
 **Out of Scope**:
 - Drag-and-drop account reordering

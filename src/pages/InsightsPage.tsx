@@ -9,7 +9,7 @@
  * @invariant Balances double-entry accounting identity (Assets === Liabilities + Equity) across selected periods.
  */
 
-import { useState, useEffect, useMemo } from 'react';
+import { Fragment, useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
 import { usePeriod } from '../context/PeriodContext';
@@ -19,13 +19,15 @@ import PeriodSelector from '../components/PeriodSelector';
 import { formatCurrency } from '../utils/formatters';
 import { getInvestments, subscribeToSubscriptionPools } from '../firebase/db';
 import type { InvestmentHolding } from '../firebase/db';
-import type { SubscriptionPool } from '../types/accounting';
+import type { BalanceSheetSortBy, SubscriptionPool } from '../types/accounting';
 import {
     classifyTransactionCashFlow,
     summarizeOperatingCashFlow
 } from '../utils/categoryAggregation';
-import { aggregateUnearnedRevenueLiability } from '../utils/escrowAccounting';
-import { getLeafAccounts } from '../utils/accountHierarchy';
+import {
+    BALANCE_SHEET_SORT_OPTIONS,
+    buildBalanceSheetProjection
+} from '../utils/balanceSheet';
 import {
     buildHierarchicalCategoryBreakdown,
     buildHierarchicalMatrixRows,
@@ -42,7 +44,8 @@ import {
     ShieldCheck,
     CreditCard,
     Wallet,
-    CalendarRange
+    CalendarRange,
+    ArrowUpDown
 } from 'lucide-react';
 import './InsightsPage.css';
 
@@ -55,6 +58,8 @@ export default function InsightsPage() {
     const { accounts, contacts, transactions, categories } = useFinancialData();
 
     const [activeTab, setActiveTab] = useState<'income_stmt' | 'balance_sheet' | 'annual_matrix' | 'categories'>('income_stmt');
+    const [balanceSortBy, setBalanceSortBy] = useState<BalanceSheetSortBy>('name_asc');
+    const [sortAnnouncement, setSortAnnouncement] = useState<string>('');
     const [investments, setInvestments] = useState<InvestmentHolding[]>([]);
     const [subscriptionPools, setSubscriptionPools] = useState<SubscriptionPool[]>([]);
 
@@ -126,79 +131,14 @@ export default function InsightsPage() {
     // 2. BALANCE SHEET CALCULATIONS (Assets = Liabilities + Equity)
     // -------------------------------------------------------------------------
     const balanceSheet = useMemo(() => {
-        // ASSETS: Bank, Cash, E-Wallets + Accounts Receivable
-        // Uses getLeafAccounts so parent bank groups are not double-counted
-        const parentMap = new Map(accounts.map(a => [a.id, a.name]));
-        const liquidAssets = getLeafAccounts(accounts)
-            .filter(a => a.type !== 'credit')
-            .map(a => {
-                const parentName = a.parentAccountId ? parentMap.get(a.parentAccountId) : null;
-                const displayName = parentName ? `${parentName} - ${a.name}` : a.name;
-                return {
-                    id: a.id || a.name,
-                    name: displayName,
-                    type: a.type,
-                    balance: a.balance || 0
-                };
-            });
-        const totalCashAndBank = liquidAssets.reduce((sum, a) => sum + a.balance, 0);
-
-        // Accounts Receivable: Contacts that owe the user money (positive balance)
-        const receivables = contacts
-            .filter(c => (c.currentBalance || 0) > 0)
-            .map(c => ({ contactId: c.id || c.name, contactName: c.name, balance: c.currentBalance }));
-        const totalReceivables = receivables.reduce((sum, c) => sum + c.balance, 0);
-
-        // Investments Portfolio: Multi-asset subledger
-        const totalInvestments = investments.reduce((sum, h) => sum + (h.currentValue || 0), 0);
-
-        const totalAssets = totalCashAndBank + totalReceivables + totalInvestments;
-
-        // LIABILITIES: Credit Cards + Accounts Payable
-        // Uses getLeafAccounts so parent credit card groups are not double-counted
-        const creditCards = getLeafAccounts(accounts)
-            .filter(a => a.type === 'credit')
-            .map(a => {
-                const parentName = a.parentAccountId ? parentMap.get(a.parentAccountId) : null;
-                const displayName = parentName ? `${parentName} - ${a.name}` : a.name;
-                return { id: a.id || a.name, name: displayName, balance: a.balance || 0, creditLimit: a.creditLimit };
-            });
-        const totalCreditCards = creditCards.reduce((sum, c) => sum + c.balance, 0);
-
-        // Accounts Payable: Contacts the user owes money to (negative balance)
-        const payables = contacts
-            .filter(c => (c.currentBalance || 0) < 0)
-            .map(c => ({ contactId: c.id || c.name, contactName: c.name, balance: Math.abs(c.currentBalance) }));
-        const totalPayables = payables.reduce((sum, c) => sum + c.balance, 0);
-
-        // Unearned Revenue: Held Subscription Escrow liabilities
-        const { items: unearnedRevenue, totalUnearnedRevenue } = aggregateUnearnedRevenueLiability(subscriptionPools);
-
-        const totalLiabilities = totalCreditCards + totalPayables + totalUnearnedRevenue;
-
-        // EQUITY: Net Worth (Assets - Liabilities)
-        const netWorth = totalAssets - totalLiabilities;
-        const isBalanced = Math.abs(totalAssets - (totalLiabilities + netWorth)) < 0.01;
-
-        return {
-            liquidAssets,
-            totalCashAndBank,
-            receivables,
-            totalReceivables,
+        return buildBalanceSheetProjection({
+            accounts,
+            contacts,
             investments,
-            totalInvestments,
-            totalAssets,
-            creditCards,
-            totalCreditCards,
-            payables,
-            totalPayables,
-            unearnedRevenue,
-            totalUnearnedRevenue,
-            totalLiabilities,
-            netWorth,
-            isBalanced
-        };
-    }, [accounts, contacts, investments, subscriptionPools]);
+            subscriptionPools,
+            sortBy: balanceSortBy
+        });
+    }, [accounts, contacts, investments, subscriptionPools, balanceSortBy]);
 
     // -------------------------------------------------------------------------
     // 12-Month Annual Overview Matrix Calculation
@@ -575,9 +515,37 @@ export default function InsightsPage() {
                             </div>
 
                             <div className="statement-card">
+                                <p role="status" className="visually-hidden">{sortAnnouncement}</p>
                                 <div className="statement-header">
                                     <h2>Statement of Financial Position (Balance Sheet)</h2>
-                                    <span className="statement-period-pill">As of {endDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</span>
+                                    <div className="statement-header-actions">
+                                        <div className="balance-sort-control" role="group" aria-label="Sort Balance Sheet by">
+                                            <span className="balance-sort-label">
+                                                <ArrowUpDown size={12} aria-hidden="true" />
+                                                <span>Sort</span>
+                                            </span>
+                                            <div className="balance-sort-pill">
+                                                {BALANCE_SHEET_SORT_OPTIONS.map((opt) => (
+                                                    <button
+                                                        key={opt.value}
+                                                        type="button"
+                                                        className={`balance-sort-btn ${balanceSortBy === opt.value ? 'active' : ''}`}
+                                                        aria-pressed={balanceSortBy === opt.value}
+                                                        data-sort-option={opt.value}
+                                                        onClick={() => {
+                                                            setBalanceSortBy(opt.value);
+                                                            setSortAnnouncement(`Balance Sheet sorted by ${opt.label}`);
+                                                        }}
+                                                    >
+                                                        {opt.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <span className="statement-period-pill">
+                                            As of {endDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                                        </span>
+                                    </div>
                                 </div>
 
                                 <div className="balance-sheet-grid">
@@ -590,18 +558,50 @@ export default function InsightsPage() {
                                         <table className="statement-table">
                                             <thead>
                                                 <tr>
-                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>CASH & BANK ACCOUNTS</th>
-                                                    <th></th>
+                                                    <th scope="col" style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>CASH & BANK ACCOUNTS</th>
+                                                    <th scope="col"><span className="visually-hidden">Amount</span></th>
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {balanceSheet.liquidAssets.map(a => (
-                                                    <tr key={a.id}>
-                                                        <td>{a.name} <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>({a.type})</span></td>
-                                                        <td className="amount-col">{formatCurrency(a.balance)}</td>
+                                                {balanceSheet.liquidAssetBuckets.length > 0 ? (
+                                                    balanceSheet.liquidAssetBuckets.map((bucket) => (
+                                                        <Fragment key={bucket.category}>
+                                                            <tr className="balance-category-header-row">
+                                                                <td colSpan={2}>{bucket.label}</td>
+                                                            </tr>
+                                                            {bucket.rows.map((row) => (
+                                                                <tr
+                                                                    key={row.id}
+                                                                    className={row.isGroup ? 'balance-group-row' : row.depth > 0 ? 'balance-child-row' : 'balance-standalone-row'}
+                                                                >
+                                                                    <td style={{ paddingLeft: row.depth > 0 ? '1.6rem' : '0.5rem' }}>
+                                                                        <div className="balance-row-label">
+                                                                            {row.depth > 0 && <span className="balance-child-arrow" aria-hidden="true">↳</span>}
+                                                                            <span className={row.isGroup || row.depth === 0 ? 'balance-row-name-primary' : 'balance-row-name-leaf'}>
+                                                                                {row.name}
+                                                                            </span>
+                                                                            {row.isGroup && (
+                                                                                <span className="balance-group-badge">group</span>
+                                                                            )}
+                                                                        </div>
+                                                                    </td>
+                                                                    <td className="amount-col" style={{ fontWeight: row.isGroup || row.depth === 0 ? 600 : 400 }}>
+                                                                        {formatCurrency(row.balance)}
+                                                                    </td>
+                                                                </tr>
+                                                            ))}
+                                                            <tr className="balance-category-subtotal-row">
+                                                                <td>{bucket.subtotalLabel}</td>
+                                                                <td className="amount-col">{formatCurrency(bucket.subtotal)}</td>
+                                                            </tr>
+                                                        </Fragment>
+                                                    ))
+                                                ) : (
+                                                    <tr>
+                                                        <td colSpan={2} style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No cash or bank accounts registered.</td>
                                                     </tr>
-                                                ))}
-                                                <tr style={{ fontStyle: 'italic' }}>
+                                                )}
+                                                <tr className="balance-section-subtotal-row">
                                                     <td>Subtotal Cash & Bank</td>
                                                     <td className="amount-col">{formatCurrency(balanceSheet.totalCashAndBank)}</td>
                                                 </tr>
@@ -611,8 +611,8 @@ export default function InsightsPage() {
                                         <table className="statement-table">
                                             <thead>
                                                 <tr>
-                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>ACCOUNTS RECEIVABLE (OWED BY CONTACTS)</th>
-                                                    <th></th>
+                                                    <th scope="col" style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>ACCOUNTS RECEIVABLE (OWED BY CONTACTS)</th>
+                                                    <th scope="col"><span className="visually-hidden">Amount</span></th>
                                                 </tr>
                                             </thead>
                                             <tbody>
@@ -638,26 +638,46 @@ export default function InsightsPage() {
                                         <table className="statement-table">
                                             <thead>
                                                 <tr>
-                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>INVESTMENTS PORTFOLIO (MULTI-ASSET SUB-LEDGER)</th>
-                                                    <th></th>
+                                                    <th scope="col" style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>INVESTMENTS PORTFOLIO (MULTI-ASSET SUB-LEDGER)</th>
+                                                    <th scope="col"><span className="visually-hidden">Amount</span></th>
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {balanceSheet.investments.length > 0 ? (
-                                                    balanceSheet.investments.map(h => (
-                                                        <tr key={h.id}>
-                                                            <td>
-                                                                {h.name} <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>({h.categoryName})</span>
-                                                            </td>
-                                                            <td className="amount-col">{formatCurrency(h.currentValue)}</td>
-                                                        </tr>
+                                                {balanceSheet.investmentGroups.length > 0 ? (
+                                                    balanceSheet.investmentGroups.map((group) => (
+                                                        <Fragment key={group.id}>
+                                                            <tr className="balance-group-row">
+                                                                <td style={{ paddingLeft: '0.5rem' }}>
+                                                                    <div className="balance-row-label">
+                                                                        <span className="balance-row-name-primary">{group.categoryName}</span>
+                                                                        <span className="balance-group-badge">group</span>
+                                                                    </div>
+                                                                </td>
+                                                                <td className="amount-col" style={{ fontWeight: 600 }}>
+                                                                    {formatCurrency(group.totalValue)}
+                                                                </td>
+                                                            </tr>
+                                                            {group.holdings.map((h) => (
+                                                                <tr key={`${group.id}-${h.id}`} className="balance-child-row">
+                                                                    <td style={{ paddingLeft: '1.6rem' }}>
+                                                                        <div className="balance-row-label">
+                                                                            <span className="balance-child-arrow" aria-hidden="true">↳</span>
+                                                                            <span className="balance-row-name-leaf">{h.name}</span>
+                                                                        </div>
+                                                                    </td>
+                                                                    <td className="amount-col" style={{ fontWeight: 400 }}>
+                                                                        {formatCurrency(h.currentValue)}
+                                                                    </td>
+                                                                </tr>
+                                                            ))}
+                                                        </Fragment>
                                                     ))
                                                 ) : (
                                                     <tr>
                                                         <td colSpan={2} style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No investment holdings recorded.</td>
                                                     </tr>
                                                 )}
-                                                <tr style={{ fontStyle: 'italic' }}>
+                                                <tr className="balance-section-subtotal-row">
                                                     <td>Subtotal Investments</td>
                                                     <td className="amount-col">{formatCurrency(balanceSheet.totalInvestments)}</td>
                                                 </tr>
@@ -683,23 +703,36 @@ export default function InsightsPage() {
                                         <table className="statement-table">
                                             <thead>
                                                 <tr>
-                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>CREDIT CARD LIABILITIES</th>
-                                                    <th></th>
+                                                    <th scope="col" style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>CREDIT CARD LIABILITIES</th>
+                                                    <th scope="col"><span className="visually-hidden">Amount</span></th>
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {balanceSheet.creditCards.length > 0 ? (
-                                                    balanceSheet.creditCards.map(c => (
-                                                        <tr key={c.id}>
-                                                            <td>
-                                                                {c.name}
-                                                                {c.creditLimit ? (
-                                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block' }}>
-                                                                        Limit: {formatCurrency(c.creditLimit)} | Avail: {formatCurrency(Math.max(0, c.creditLimit - c.balance))}
+                                                {balanceSheet.creditCardRows.length > 0 ? (
+                                                    balanceSheet.creditCardRows.map((row) => (
+                                                        <tr
+                                                            key={row.id}
+                                                            className={row.isGroup ? 'balance-group-row' : row.depth > 0 ? 'balance-child-row' : 'balance-standalone-row'}
+                                                        >
+                                                            <td style={{ paddingLeft: row.depth > 0 ? '1.6rem' : '0.5rem' }}>
+                                                                <div className="balance-row-label">
+                                                                    {row.depth > 0 && <span className="balance-child-arrow" aria-hidden="true">↳</span>}
+                                                                    <span className={row.isGroup || row.depth === 0 ? 'balance-row-name-primary' : 'balance-row-name-leaf'}>
+                                                                        {row.name}
+                                                                    </span>
+                                                                    {row.isGroup && (
+                                                                        <span className="balance-group-badge">group</span>
+                                                                    )}
+                                                                </div>
+                                                                {!row.isGroup && row.creditLimit ? (
+                                                                    <span className="balance-credit-meta" style={{ paddingLeft: row.depth > 0 ? '1rem' : '0' }}>
+                                                                        Limit: {formatCurrency(row.creditLimit)} | Avail: {formatCurrency(row.availableCredit ?? Math.max(0, row.creditLimit - row.balance))}
                                                                     </span>
                                                                 ) : null}
                                                             </td>
-                                                            <td className="amount-col" style={{ color: '#f87171' }}>{formatCurrency(c.balance)}</td>
+                                                            <td className="amount-col" style={{ color: '#f87171', fontWeight: row.isGroup || row.depth === 0 ? 600 : 400 }}>
+                                                                {formatCurrency(row.balance)}
+                                                            </td>
                                                         </tr>
                                                     ))
                                                 ) : (
@@ -707,7 +740,7 @@ export default function InsightsPage() {
                                                         <td colSpan={2} style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No credit cards registered.</td>
                                                     </tr>
                                                 )}
-                                                <tr style={{ fontStyle: 'italic' }}>
+                                                <tr className="balance-section-subtotal-row">
                                                     <td>Subtotal Credit Cards</td>
                                                     <td className="amount-col">{formatCurrency(balanceSheet.totalCreditCards)}</td>
                                                 </tr>
@@ -717,8 +750,8 @@ export default function InsightsPage() {
                                         <table className="statement-table">
                                             <thead>
                                                 <tr>
-                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>ACCOUNTS PAYABLE (YOU OWE)</th>
-                                                    <th></th>
+                                                    <th scope="col" style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>ACCOUNTS PAYABLE (YOU OWE)</th>
+                                                    <th scope="col"><span className="visually-hidden">Amount</span></th>
                                                 </tr>
                                             </thead>
                                             <tbody>
@@ -744,8 +777,8 @@ export default function InsightsPage() {
                                         <table className="statement-table">
                                             <thead>
                                                 <tr>
-                                                    <th style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>UNEARNED REVENUE (HELD SUBSCRIPTION ESCROW)</th>
-                                                    <th></th>
+                                                    <th scope="col" style={{ textAlign: 'left', fontSize: '0.75rem', color: 'var(--text-muted)' }}>UNEARNED REVENUE (HELD SUBSCRIPTION ESCROW)</th>
+                                                    <th scope="col"><span className="visually-hidden">Amount</span></th>
                                                 </tr>
                                             </thead>
                                             <tbody>
@@ -789,7 +822,7 @@ export default function InsightsPage() {
                                                 </tr>
                                                 <tr className="statement-highlight-row">
                                                     <td>TOTAL LIABILITIES & EQUITY</td>
-                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalLiabilities + balanceSheet.netWorth)}</td>
+                                                    <td className="amount-col">{formatCurrency(balanceSheet.totalLiabilitiesAndEquity)}</td>
                                                 </tr>
                                             </tbody>
                                         </table>
