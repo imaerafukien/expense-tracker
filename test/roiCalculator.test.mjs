@@ -5,6 +5,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
     DEFAULT_INVESTMENT_FEE_CATEGORY,
     RESERVED_NON_OPERATING_CATEGORIES,
@@ -645,4 +647,36 @@ test('18. Unified calculatePortfolioMetrics matches single-holding XIRR/yield, i
     assert.strictEqual(unlinkedPreview.direction, 'none');
     assert.strictEqual(unlinkedPreview.feeAmount, 0);
     assert.strictEqual(unlinkedPreview.netAccountAmount, 0);
+});
+
+test('19. Modal CSS Containment Regression: .inv-modal-overlay owns overflow-y: auto and .inv-modal-content uses overflow: visible', () => {
+    const cssPath = path.resolve('src/pages/InvestmentsPage.css');
+    const cssContent = fs.readFileSync(cssPath, 'utf-8');
+
+    const overlayMatch = cssContent.match(/\.inv-modal-overlay\s*\{([^}]+)\}/);
+    assert.ok(overlayMatch, '.inv-modal-overlay rule must exist in InvestmentsPage.css');
+    assert.match(overlayMatch[1], /overflow-y:\s*auto/, '.inv-modal-overlay must own overflow-y: auto');
+    assert.match(overlayMatch[1], /overscroll-behavior:\s*contain/, '.inv-modal-overlay must specify overscroll-behavior: contain');
+
+    const contentMatch = cssContent.match(/\.inv-modal-content\s*\{([^}]+)\}/);
+    assert.ok(contentMatch, '.inv-modal-content rule must exist in InvestmentsPage.css');
+    assert.match(contentMatch[1], /overflow:\s*visible/, '.inv-modal-content must specify overflow: visible so Combobox popovers are never clipped');
+    assert.match(contentMatch[1], /max-height:\s*none/, '.inv-modal-content must specify max-height: none so mobile footer buttons never clip');
+    assert.match(contentMatch[1], /margin:\s*auto/, '.inv-modal-content must specify margin: auto for safe flex scroll centering');
+
+    const allContentBlocks = [...cssContent.matchAll(/\.inv-modal-content\s*\{([^}]+)\}/g)];
+    assert.ok(allContentBlocks.length > 0);
+    for (const block of allContentBlocks) {
+        assert.doesNotMatch(
+            block[1],
+            /overflow-y:\s*auto/,
+            '.inv-modal-content must never use overflow-y: auto'
+        );
+    }
+
+    assert.match(
+        cssContent,
+        /@media\s*\(max-width:\s*(?:768|540)px\)[\s\S]*?\.inv-modal-overlay\s*\{[^}]*padding-bottom:\s*calc\(5\.5rem/,
+        'Responsive mobile/tablet overlay must include bottom clearance above MobileBottomNav'
+    );
 });
