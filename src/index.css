@@ -305,6 +305,11 @@ h6 {
   }
 }
 
+/* Mobile Home Quick-Add FAB (AGE-45 / #43): hidden on desktop (> 768px) */
+.mobile-quick-add-fab {
+  display: none;
+}
+
 @media (max-width: 768px) {
   .dashboard-content {
     padding: var(--space-4);
@@ -333,6 +338,71 @@ h6 {
   .summary-cards-container {
     gap: var(--space-4);
   }
+
+  /* Ensure focused elements scroll clear of MobileBottomNav (and FAB on Home) per WCAG 2.4.11 */
+  html {
+    scroll-padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  html:has(.dashboard-content--home) {
+    scroll-padding-bottom: calc(8.75rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Home-scoped extra scroll clearance so SheetLedger READY bar & last row scroll above the 52px FAB */
+  .dashboard-content.dashboard-content--home {
+    padding-bottom: calc(8.75rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .mobile-quick-add-fab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: fixed;
+    right: max(1rem, env(safe-area-inset-right, 0px));
+    bottom: calc(64px + 0.85rem + env(safe-area-inset-bottom, 0px));
+    width: 52px;
+    height: 52px;
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: 9999px;
+    background: #f0f6fc;
+    color: #0d1117;
+    border: 1px solid #ffffff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 2px var(--canvas-default, #0d1117);
+    z-index: 940;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 0.15s ease-out, box-shadow 0.15s ease-out, background-color 0.15s ease-out;
+  }
+
+  .mobile-quick-add-fab:hover {
+    background: #ffffff;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6), 0 0 14px rgba(240, 246, 252, 0.25), 0 0 0 2px var(--canvas-default, #0d1117);
+    transform: translateY(-1px);
+  }
+
+  .mobile-quick-add-fab:active {
+    transform: scale(0.95);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5), 0 0 0 2px var(--canvas-default, #0d1117);
+  }
+
+  .mobile-quick-add-fab:focus-visible {
+    outline: 2px solid var(--accent-fg, #58a6ff);
+    outline-offset: 3px;
+  }
+
+  /* Auto-hide FAB (removing from paint, hit-testing, and keyboard Tab order) when any Home overlay is open */
+  .app-container:has(
+    .modal-overlay,
+    .receipt-modal-backdrop,
+    .ai-drawer-backdrop,
+    .sidebar.mobile-open,
+    .sidebar-backdrop,
+    [role="dialog"][aria-modal="true"]
+  ) .mobile-quick-add-fab {
+    display: none;
+  }
 }
 
 @media (max-width: 480px) {
@@ -341,8 +411,23 @@ h6 {
     padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
   }
 
+  .dashboard-content.dashboard-content--home {
+    padding-bottom: calc(8.75rem + env(safe-area-inset-bottom, 0px));
+  }
+
   .page-header-actions > button {
     flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-quick-add-fab {
+    transition: none;
+  }
+
+  .mobile-quick-add-fab:hover,
+  .mobile-quick-add-fab:active {
+    transform: none;
   }
 }
 
