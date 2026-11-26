@@ -22,7 +22,8 @@ import {
     type Transaction,
     type CategorySplit
 } from '../firebase/db';
-import type { TransactionDraftMode } from '../types/accounting';
+import type { DebtRecord, TransactionDraftMode } from '../types/accounting';
+import { isDebtRecordSettled } from '../utils/splitDebtReconciliation';
 
 import { buildAccountSelectOptions } from '../utils/accountHierarchy';
 import {
@@ -98,6 +99,16 @@ export default function AddTransactionModal({
     const isRepaymentEdit = isEditMode && Boolean(transactionToEdit && isDebtRepaymentTransaction(transactionToEdit));
     const modalTitleId = useId();
     const explicitAccountChosenRef = useRef<string | null>(null);
+
+    const settledDebtById = useMemo(() => {
+        const map = new Map<string, DebtRecord>();
+        for (const debt of debtRecordsList || []) {
+            if (debt.id && isDebtRecordSettled(debt)) {
+                map.set(debt.id, debt);
+            }
+        }
+        return map;
+    }, [debtRecordsList]);
 
     const getPreferredDefaultLeaf = useCallback(
         (explicitId?: string, explicitName?: string) =>
@@ -438,6 +449,17 @@ export default function AddTransactionModal({
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
             const expanding = !r.isSplitExpanded;
+            if (isEditMode) {
+                if (!expanding) {
+                    const hasSettledSplit = (r.splits || []).some(s => Boolean(s.debtRecordId && settledDebtById.has(s.debtRecordId))) ||
+                        (transactionToEdit?.linkedDebtRecordIds || []).some(id => settledDebtById.has(id));
+                    if (hasSettledSplit) {
+                        return r;
+                    }
+                } else if (!isRepaymentEdit && transactionToEdit?.debtRecordId && settledDebtById.has(transactionToEdit.debtRecordId)) {
+                    return r;
+                }
+            }
             let initialSplits = r.splits || [];
 
             if (expanding && initialSplits.length === 0) {
@@ -541,17 +563,29 @@ export default function AddTransactionModal({
                 errors: updatedErrors
             });
         }));
-    }, []);
+    }, [isEditMode, isRepaymentEdit, settledDebtById, transactionToEdit]);
 
     const handleUpdateSplit = useCallback((rowId: string, splitId: string, updates: Partial<SplitRowState>) => {
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
-            const updatedSplits = (r.splits || []).map(s => s.id === splitId ? { ...s, ...updates } : s);
+            const updatedSplits = (r.splits || []).map(s => {
+                if (s.id !== splitId) return s;
+                if (isEditMode && s.debtRecordId && settledDebtById.has(s.debtRecordId)) {
+                    const safeUpdates: Partial<SplitRowState> = { ...updates };
+                    delete safeUpdates.amount;
+                    delete safeUpdates.contactId;
+                    delete safeUpdates.contactName;
+                    delete safeUpdates.isReceivable;
+                    delete safeUpdates.debtType;
+                    return { ...s, ...safeUpdates };
+                }
+                return { ...s, ...updates };
+            });
             const updatedErrors = { ...r.errors };
             delete updatedErrors.splits;
             return syncUntouchedTransactionDetails({ ...r, splits: updatedSplits, errors: updatedErrors });
         }));
-    }, []);
+    }, [isEditMode, settledDebtById]);
 
     const handleAddSplitItem = useCallback((rowId: string) => {
         setRows(prev => prev.map(r => {
@@ -597,10 +631,14 @@ export default function AddTransactionModal({
     const handleRemoveSplitItem = useCallback((rowId: string, splitId: string) => {
         setRows(prev => prev.map(r => {
             if (r.rowId !== rowId) return r;
+            const targetSplit = (r.splits || []).find(s => s.id === splitId);
+            if (isEditMode && targetSplit?.debtRecordId && settledDebtById.has(targetSplit.debtRecordId)) {
+                return r;
+            }
             const updated = (r.splits || []).filter(s => s.id !== splitId);
             return syncUntouchedTransactionDetails({ ...r, splits: updated });
         }));
-    }, []);
+    }, [isEditMode, settledDebtById]);
 
     const handleAddRow = useCallback(() => {
         const defaultLeaf = getPreferredDefaultLeaf();
@@ -760,6 +798,17 @@ export default function AddTransactionModal({
                                 const selectedSettlementDebt = row.type === 'settlement' && row.debtRecordId
                                     ? debtRecordsList.find(d => d.id === row.debtRecordId)
                                     : undefined;
+                                const getSettledDebtForSplit = (split: SplitRowState): DebtRecord | undefined => {
+                                    if (!isEditMode || !split.debtRecordId) return undefined;
+                                    return settledDebtById.get(split.debtRecordId);
+                                };
+                                const hasSettledSplitDebt = isEditMode && (
+                                    (row.splits || []).some(s => Boolean(s.debtRecordId && settledDebtById.has(s.debtRecordId))) ||
+                                    (transactionToEdit?.linkedDebtRecordIds || []).some(id => settledDebtById.has(id))
+                                );
+                                const isSettledWholeDebt = isEditMode && !isRepaymentEdit && Boolean(
+                                    transactionToEdit?.debtRecordId && settledDebtById.has(transactionToEdit.debtRecordId)
+                                );
 
                                 return (
                                     <React.Fragment key={row.rowId}>
@@ -821,7 +870,7 @@ export default function AddTransactionModal({
                                                 <div className="type-select-wrapper">
                                                     <select
                                                         value={row.type}
-                                                        disabled={isRepaymentEdit}
+                                                        disabled={isRepaymentEdit || hasSettledSplitDebt || isSettledWholeDebt}
                                                         onChange={(e) => handleRowTypeChange(row.rowId, e.target.value as TransactionDraftMode)}
                                                         aria-label="Transaction Type"
                                                     >
@@ -836,11 +885,20 @@ export default function AddTransactionModal({
                                                 {isRepaymentEdit && (
                                                     <span className="repayment-locked-badge">Debt Repayment</span>
                                                 )}
+                                                {!isRepaymentEdit && hasSettledSplitDebt && (
+                                                    <span
+                                                        className="repayment-locked-badge split-debt-locked-badge"
+                                                        title="Transaction type and funding account are locked while a linked split debt has recorded settlements."
+                                                    >
+                                                        <Lock size={10} aria-hidden="true" /> Settled Split
+                                                    </span>
+                                                )}
                                                 {!isRepaymentEdit && row.type === 'debt' && (
                                                     <div style={{ marginTop: '0.35rem' }}>
                                                         <select
                                                             className="debt-direction-select"
                                                             value={row.debtType || 'receivable'}
+                                                            disabled={hasSettledSplitDebt || isSettledWholeDebt}
                                                             onChange={(e) => {
                                                                 const nextDir = e.target.value as 'receivable' | 'payable';
                                                                 updateRow(row.rowId, {
@@ -1004,23 +1062,34 @@ export default function AddTransactionModal({
                                                         />
                                                     </div>
                                                 ) : (
-                                                    <Combobox
-                                                        value={row.accountId || accountsList.find(a => a.name === row.account)?.id || ''}
-                                                        onChange={(val, opt) => {
-                                                            const found = accountsList.find(a => a.id === val);
-                                                            recordExplicitAccountChoice(val);
-                                                            updateRow(row.rowId, {
-                                                                accountId: val,
-                                                                account: found ? found.name : (opt?.label || ''),
-                                                                errors: { ...row.errors, account: '' }
-                                                            });
-                                                        }}
-                                                        options={accountOptions}
-                                                        placeholder="Select account..."
-                                                        hasError={!!row.errors.account}
-                                                        hasCreateAction={false}
-                                                        ariaLabel="Account or Wallet"
-                                                    />
+                                                    <>
+                                                        <Combobox
+                                                            value={row.accountId || accountsList.find(a => a.name === row.account)?.id || ''}
+                                                            onChange={(val, opt) => {
+                                                                const found = accountsList.find(a => a.id === val);
+                                                                recordExplicitAccountChoice(val);
+                                                                updateRow(row.rowId, {
+                                                                    accountId: val,
+                                                                    account: found ? found.name : (opt?.label || ''),
+                                                                    errors: { ...row.errors, account: '' }
+                                                                });
+                                                            }}
+                                                            options={accountOptions}
+                                                            placeholder="Select account..."
+                                                            hasError={!!row.errors.account}
+                                                            hasCreateAction={false}
+                                                            isDisabled={hasSettledSplitDebt || isSettledWholeDebt}
+                                                            ariaLabel="Account or Wallet"
+                                                        />
+                                                        {hasSettledSplitDebt && (
+                                                            <span
+                                                                className="repayment-locked-badge split-debt-locked-badge"
+                                                                title="Funding account is locked because a linked split debt has recorded settlements."
+                                                            >
+                                                                <Lock size={10} aria-hidden="true" /> Account Locked
+                                                            </span>
+                                                        )}
+                                                    </>
                                                 )}
                                                 {row.type === 'transfer'
                                                     ? row.errors.toAccount && <span className="field-error-text">{row.errors.toAccount}</span>
@@ -1054,8 +1123,17 @@ export default function AddTransactionModal({
                                                     <button
                                                         type="button"
                                                         className={`btn-split-toggle ${row.isSplitExpanded ? 'active' : ''}`}
+                                                        disabled={(row.isSplitExpanded && hasSettledSplitDebt) || (!row.isSplitExpanded && isSettledWholeDebt)}
+                                                        title={
+                                                            row.isSplitExpanded && hasSettledSplitDebt
+                                                                ? 'Cannot collapse splits while a linked split debt has recorded settlements.'
+                                                                : !row.isSplitExpanded && isSettledWholeDebt
+                                                                    ? 'Cannot split a debt transaction that already has recorded settlements.'
+                                                                    : undefined
+                                                        }
                                                         onClick={() => handleToggleSplit(row.rowId)}
                                                     >
+                                                        {row.isSplitExpanded && hasSettledSplitDebt && <Lock size={11} aria-hidden="true" />}
                                                         {row.isSplitExpanded ? 'Collapse Splits' : 'Split Transaction'}
                                                     </button>
                                                 )}
@@ -1231,8 +1309,14 @@ export default function AddTransactionModal({
                                                         }
 
                                                         if (row.type === 'debt') {
+                                                            const settledDebt = getSettledDebtForSplit(split);
+                                                            const isSplitSettled = Boolean(settledDebt);
+                                                            const settledTooltip = settledDebt
+                                                                ? `Locked: ₱${(settledDebt.amountSettled || 0).toFixed(2)} settled (${settledDebt.status}). Personal lines and newly added splits remain editable.`
+                                                                : undefined;
+
                                                             return (
-                                                                <div key={split.id} className="split-item-row split-item-compact">
+                                                                <div key={split.id} className={`split-item-row split-item-compact ${isSplitSettled ? 'is-settled-locked' : ''}`}>
                                                                     <div className="split-col-cat">
                                                                         <Combobox
                                                                             value={split.contactId || ''}
@@ -1251,17 +1335,25 @@ export default function AddTransactionModal({
                                                                             hasCreateAction={true}
                                                                             onCreate={handleCreateContactInline}
                                                                             createPromptPrefix="Add contact"
+                                                                            isDisabled={isSplitSettled}
                                                                             ariaLabel={`Split ${sIdx + 1} Contact`}
                                                                         />
+                                                                        {isSplitSettled && (
+                                                                            <span className="split-settled-lock-pill split-debt-compact-pill" title={settledTooltip}>
+                                                                                <Lock size={11} aria-hidden="true" />
+                                                                                <span>Settled</span>
+                                                                            </span>
+                                                                        )}
                                                                     </div>
                                                                     <div className="split-col-amount">
-                                                                        <div className="amount-input-wrapper">
+                                                                        <div className={`amount-input-wrapper ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
                                                                             <span className="currency-symbol">₱</span>
                                                                             <input
                                                                                 type="number"
                                                                                 step="0.01"
                                                                                 placeholder="0.00"
                                                                                 value={split.amount}
+                                                                                disabled={isSplitSettled}
                                                                                 onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
                                                                                 aria-label={`Split ${sIdx + 1} Amount`}
                                                                             />
@@ -1280,8 +1372,10 @@ export default function AddTransactionModal({
                                                                     <button
                                                                         type="button"
                                                                         className="btn-remove-split"
+                                                                        disabled={isSplitSettled}
+                                                                        title={settledTooltip || 'Remove split line'}
                                                                         onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
-                                                                        aria-label="Remove split line"
+                                                                        aria-label={isSplitSettled ? 'Settled split line cannot be removed' : 'Remove split line'}
                                                                     >
                                                                         <Trash2 size={13} />
                                                                     </button>
@@ -1290,11 +1384,25 @@ export default function AddTransactionModal({
                                                         }
 
                                                         // Default: Expense Split (5-column layout with optional "Paid for someone" A/R toggle)
+                                                        const settledDebt = getSettledDebtForSplit(split);
+                                                        const isSplitSettled = Boolean(settledDebt);
+                                                        const settledTooltip = settledDebt
+                                                            ? `Locked: ₱${(settledDebt.amountSettled || 0).toFixed(2)} settled (${settledDebt.status}). Personal lines and newly added splits remain editable.`
+                                                            : undefined;
+
                                                         return (
-                                                            <div key={split.id} className="split-item-row">
+                                                            <div key={split.id} className={`split-item-row ${isSplitSettled ? 'is-settled-locked' : ''}`}>
                                                                 <div className="split-col-cat">
                                                                     {split.isReceivable ? (
-                                                                        <span className="receivable-pill">Receivable</span>
+                                                                        <span className={`receivable-pill ${isSplitSettled ? 'is-settled-locked' : ''}`} title={settledTooltip}>
+                                                                            <span className="truncate">Receivable</span>
+                                                                            {isSplitSettled && (
+                                                                                <span className="split-settled-lock-pill" title={settledTooltip}>
+                                                                                    <Lock size={11} aria-hidden="true" />
+                                                                                    <span>Settled</span>
+                                                                                </span>
+                                                                            )}
+                                                                        </span>
                                                                     ) : (
                                                                         <Combobox
                                                                             value={split.categoryId || split.category}
@@ -1315,23 +1423,25 @@ export default function AddTransactionModal({
                                                                     )}
                                                                 </div>
                                                                 <div className="split-col-amount">
-                                                                    <div className="amount-input-wrapper">
+                                                                    <div className={`amount-input-wrapper ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
                                                                         <span className="currency-symbol">₱</span>
                                                                         <input
                                                                             type="number"
                                                                             step="0.01"
                                                                             placeholder="0.00"
                                                                             value={split.amount}
+                                                                            disabled={isSplitSettled}
                                                                             onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
                                                                             aria-label={`Split ${sIdx + 1} Amount`}
                                                                         />
                                                                     </div>
                                                                 </div>
                                                                 <div className="split-col-receivable">
-                                                                    <label className="split-receivable-checkbox">
+                                                                    <label className={`split-receivable-checkbox ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
                                                                         <input
                                                                             type="checkbox"
                                                                             checked={split.isReceivable}
+                                                                            disabled={isSplitSettled}
                                                                             onChange={(e) => handleUpdateSplit(row.rowId, split.id, {
                                                                                 isReceivable: e.target.checked,
                                                                                 category: e.target.checked ? 'Account Receivable' : (row.category || 'Food & Dining')
@@ -1356,6 +1466,7 @@ export default function AddTransactionModal({
                                                                             hasCreateAction={true}
                                                                             onCreate={handleCreateContactInline}
                                                                             createPromptPrefix="Add contact"
+                                                                            isDisabled={isSplitSettled}
                                                                             ariaLabel={`Split ${sIdx + 1} Contact`}
                                                                         />
                                                                     ) : (
@@ -1365,8 +1476,10 @@ export default function AddTransactionModal({
                                                                 <button
                                                                     type="button"
                                                                     className="btn-remove-split"
+                                                                    disabled={isSplitSettled}
+                                                                    title={settledTooltip || 'Remove split line'}
                                                                     onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
-                                                                    aria-label="Remove split line"
+                                                                    aria-label={isSplitSettled ? 'Settled split line cannot be removed' : 'Remove split line'}
                                                                 >
                                                                     <Trash2 size={13} />
                                                                 </button>

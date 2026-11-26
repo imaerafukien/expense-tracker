@@ -741,7 +741,7 @@
     gap: 0.25rem;
 }
 
-.btn-split-toggle:hover,
+.btn-split-toggle:hover:not(:disabled),
 .btn-split-toggle.active {
     background: rgba(99, 102, 241, 0.12);
     border-color: rgba(99, 102, 241, 0.4);
@@ -894,7 +894,7 @@
     justify-self: center;
 }
 
-.btn-remove-split:hover {
+.btn-remove-split:hover:not(:disabled) {
     color: var(--danger-fg, #ff7b72);
     background: var(--danger-bg, rgba(255, 123, 114, 0.12));
 }
@@ -1010,6 +1010,87 @@
     color: var(--accent-fg, #58a6ff);
     margin-top: 0.25rem;
     font-weight: 600;
+}
+
+/* ==========================================================================
+   Settled Split Debt Row-Level Lock Styling (AGE-46 / #41)
+   ========================================================================== */
+
+.split-debt-locked-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.btn-split-toggle:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.debt-direction-select:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.split-item-row.is-settled-locked {
+    background: rgba(255, 255, 255, 0.02);
+    border-color: var(--border-muted, #21262d);
+}
+
+.receivable-pill.is-settled-locked {
+    justify-content: space-between;
+    gap: 0.35rem;
+    background: rgba(255, 255, 255, 0.03);
+    border-color: var(--border-muted, #21262d);
+    color: var(--fg-muted, #8b949e);
+}
+
+.split-settled-lock-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.12rem 0.4rem;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--accent-fg, #58a6ff);
+    background: rgba(88, 166, 255, 0.12);
+    border: 1px solid rgba(88, 166, 255, 0.3);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.split-debt-compact-pill {
+    margin-top: 0.25rem;
+}
+
+.amount-input-wrapper.is-locked {
+    opacity: 0.55;
+    cursor: not-allowed;
+    background: rgba(255, 255, 255, 0.02);
+}
+
+.amount-input-wrapper.is-locked input:disabled {
+    cursor: not-allowed;
+}
+
+.split-receivable-checkbox.is-locked {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.split-receivable-checkbox.is-locked input[type="checkbox"] {
+    cursor: not-allowed;
+}
+
+.btn-remove-split:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
 }
 
 
