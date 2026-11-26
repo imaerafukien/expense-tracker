@@ -306,6 +306,20 @@ The copilot agent must enforce these rules at all times:
 
 ---
 
+### F14: Mobile PWA & Quick Transaction Entry
+
+**Status**: ✅ Completed
+
+**Description**: Mobile PWA navigation shell (`MobileBottomNav`, safe-area viewport handling, 1-tap voice recording) paired with a Home-only floating quick-add (`+`) button on mobile viewports (`≤ 768px`) for instant manual transaction logging without scrolling back to the top header. Related to GitHub Issues [#10](https://github.com/imaerafukien/expense-tracker/issues/10) and [#43](https://github.com/imaerafukien/expense-tracker/issues/43) / Linear `AGE-45`.
+
+**Acceptance Criteria**:
+- [x] `MobileBottomNav` (`≤ 768px`, `z-index: 950`, `64px + safe-area-inset-bottom`) provides 4 primary routes (`Home`, `Insights`, `Debts`, `Settings`) and a center elevated `Record` button that synchronously calls `primeMicrophoneStream()` before opening `AiChatDrawer`
+- [x] **Home-Only Mobile Quick-Add FAB (`#43` / `AGE-45`)**: On Home (`/`) at `@media (max-width: 768px)` across mobile browsers and installed PWAs, a fixed `52×52px` circular `+` button (`z-index: 940`, `right: max(1rem, env(safe-area-inset-right, 0px))`, `bottom: calc(64px + 0.85rem + env(safe-area-inset-bottom, 0px))`) floats above `MobileBottomNav` with `> 80px` horizontal clearance from the center `Record` mic button; hidden on desktop (`> 768px`) and absent on `/debts`, `/insights`, `/investments`, and `/settings`
+- [x] **Create Mode Reuse & Leaf-Account Default**: Tapping the FAB invokes `handleOpenCreate()` in `Dashboard.tsx`, resetting `editingTransaction` and `initialDraft` and opening `AddTransactionModal` in Create Mode with all 5 entry modes, 4-type splits, and `resolvePreferredLeafAccount()` cached leaf-account pre-selection
+- [x] **Overlay Auto-Hide & Home Scroll Clearance**: The FAB unmounts during `AddTransactionModal`, `ReceiptScannerModal`, and `ReceiptDropOverlay` sessions and hides (`display: none`) via `.app-container:has(...)` whenever `AiChatDrawer` or the mobile `Sidebar` drawer is open (removing it from paint, hit-testing, and keyboard tab order); Home's `<main className="dashboard-content dashboard-content--home">` increases mobile bottom scroll padding to `calc(8.75rem + env(safe-area-inset-bottom, 0px))` (with matching `scroll-padding-bottom`) so `SheetLedger`'s `READY` status bar and last row actions scroll cleanly above the FAB
+
+---
+
 ### F15: Linked Debt & Account Flow
 
 **Status**: ✅ Completed

@@ -178,6 +178,10 @@ export default function Dashboard() {
             .reduce((sum, a) => sum + Math.abs(a.balance || 0), 0);
     }, [accounts]);
 
+    /**
+     * @purpose Opens AddTransactionModal in clean Create Mode by clearing any edit or duplicate draft state.
+     * @invariant Guarantees AddTransactionModal resolves the preferred leaf account via resolvePreferredLeafAccount().
+     */
     const handleOpenCreate = () => {
         setEditingTransaction(null);
         setInitialDraft(null);
@@ -272,7 +276,7 @@ export default function Dashboard() {
             <Sidebar />
             <div className="main-wrapper">
                 <Topbar />
-                <main className="dashboard-content">
+                <main className="dashboard-content dashboard-content--home">
                     {/* Header with Title and Primary Actions */}
                     <div className="page-header header-with-action">
                         <div>
@@ -430,6 +434,20 @@ export default function Dashboard() {
                     />
                 </main>
             </div>
+
+            {/* Mobile Home Quick-Add FAB (<= 768px; unmounted when Dashboard overlays are active) */}
+            {!isAddModalOpen && !isReceiptModalOpen && !isPageDragging && (
+                <button
+                    type="button"
+                    className="mobile-quick-add-fab"
+                    onClick={handleOpenCreate}
+                    aria-label="Add transaction"
+                    title="Add transaction"
+                    data-testid="mobile-quick-add-fab"
+                >
+                    <Plus size={24} strokeWidth={2.5} aria-hidden="true" />
+                </button>
+            )}
 
             {/* Modals & Drawers */}
             <ReceiptDropOverlay isVisible={isPageDragging && !isReceiptModalOpen} />
