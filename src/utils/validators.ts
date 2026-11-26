@@ -607,6 +607,7 @@ export interface SplitRowState {
     debtType?: DebtType;
     contactId?: string;
     contactName?: string;
+    debtRecordId?: string;
     toAccountId?: string;
     toAccount?: string;
 }
@@ -1030,6 +1031,7 @@ export function hydrateTransactionDraftRows(params: {
             debtType: s.debtType,
             contactId: s.contactId,
             contactName: s.contactName,
+            debtRecordId: s.debtRecordId,
             toAccountId: s.toAccountId,
             toAccount: s.toAccount
         };
@@ -1247,6 +1249,11 @@ export function validateDraftRow(
     const cleanMerchant = sanitizeText(row.merchant, 100) || undefined;
     const cleanTransactionDetails = sanitizeText(row.transactionDetails, 255) || undefined;
     const cleanNote = sanitizeText(row.note, 255) || undefined;
+    const hadOriginalSplits = Boolean(
+        context.isEditMode &&
+        context.originalTransaction?.categorySplits &&
+        context.originalTransaction.categorySplits.length > 0
+    );
 
     // -------------------------------------------------------------------------
     // MODE 1: INLINE DEBT SETTLEMENT (#29)
@@ -1337,7 +1344,8 @@ export function validateDraftRow(
                     isReceivable: true,
                     debtType: splitDebtType,
                     contactId: split.contactId,
-                    contactName: matchedContact?.name || split.contactName || 'Contact'
+                    contactName: matchedContact?.name || split.contactName || 'Contact',
+                    debtRecordId: context.isEditMode ? split.debtRecordId : undefined
                 });
             }
 
@@ -1378,7 +1386,7 @@ export function validateDraftRow(
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
                 debtRecordId: context.isEditMode ? (row.debtRecordId || context.originalTransaction?.debtRecordId) : undefined,
-                categorySplits: convertedSplits
+                ...(hasSplits || hadOriginalSplits ? { categorySplits: convertedSplits } : {})
             }
         };
     }
@@ -1504,7 +1512,7 @@ export function validateDraftRow(
                 transactionDetails: cleanTransactionDetails,
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
-                categorySplits: undefined
+                ...(hadOriginalSplits ? { categorySplits: undefined } : {})
             }
         };
     }
@@ -1602,7 +1610,8 @@ export function validateDraftRow(
                 isReceivable: isReceivableSplit,
                 debtType: isReceivableSplit ? 'receivable' : undefined,
                 contactId: isReceivableSplit ? split.contactId : undefined,
-                contactName: isReceivableSplit ? (matchedContact?.name || split.contactName || 'Contact') : undefined
+                contactName: isReceivableSplit ? (matchedContact?.name || split.contactName || 'Contact') : undefined,
+                debtRecordId: context.isEditMode && isReceivableSplit ? split.debtRecordId : undefined
             });
         }
 
@@ -1658,7 +1667,7 @@ export function validateDraftRow(
             transactionDetails: cleanTransactionDetails,
             note: cleanNote,
             date: dateCheck.parsedDate!,
-            categorySplits: convertedSplits
+            ...(hasSplits || hadOriginalSplits ? { categorySplits: convertedSplits } : {})
         }
     };
 }
