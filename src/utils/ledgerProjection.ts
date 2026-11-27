@@ -58,6 +58,7 @@ export interface SoaLedgerRowProjection {
         debtBadgeLabel?: 'Receivable' | 'Debt' | 'Repayment';
         splitReceivableCount: number;
         escrowBadgeLabel?: 'Escrow Deposit' | 'Pool Bill' | 'Escrow Refund';
+        investmentBadgeLabel?: 'Contribution' | 'Dividend' | 'Withdrawal' | 'Inv. Fee' | 'Investment';
     };
 }
 
@@ -110,6 +111,9 @@ function resolveAccountsLabel(tx: Transaction): string {
 function resolveCounterpartyName(tx: Transaction): string {
     if (tx.merchant?.trim()) {
         return tx.merchant.trim();
+    }
+    if (tx.investmentHoldingName?.trim()) {
+        return tx.investmentHoldingName.trim();
     }
     if (tx.escrowPoolName?.trim()) {
         return tx.escrowPoolName.trim();
@@ -286,6 +290,19 @@ export function projectSoaLedgerRow(
                     ? 'Escrow Refund'
                     : undefined;
 
+    const investmentBadgeLabel: SoaLedgerRowProjection['badges']['investmentBadgeLabel'] =
+        tx.investmentLegRole === 'fee'
+            ? 'Inv. Fee'
+            : tx.investmentEventType === 'contribution'
+                ? 'Contribution'
+                : tx.investmentEventType === 'dividend'
+                    ? 'Dividend'
+                    : tx.investmentEventType === 'withdrawal'
+                        ? 'Withdrawal'
+                        : (tx.investmentLogId || tx.category === 'Investments')
+                            ? 'Investment'
+                            : undefined;
+
     return {
         id: tx.id || String(rowIndex),
         rowNumber,
@@ -310,7 +327,8 @@ export function projectSoaLedgerRow(
             itemizedCount: tx.itemizedBreakdown?.length || 0,
             debtBadgeLabel,
             splitReceivableCount,
-            escrowBadgeLabel
+            escrowBadgeLabel,
+            investmentBadgeLabel
         }
     };
 }

@@ -366,6 +366,29 @@ export interface InvestmentHolding {
 }
 
 /**
+ * @purpose Deterministic linkage classification for an InvestmentLog under Migration Tier M1.
+ */
+export type InvestmentLogLinkageState =
+    | 'holding_only'
+    | 'legacy_linked'
+    | 'bidirectionally_linked';
+
+/**
+ * @purpose Structured non-destructive notice surfaced when operating on pre-AGE-47 legacy or audit-only investment records.
+ */
+export interface InvestmentLegacyNotice {
+    code:
+        | 'LEGACY_LINKED_LOG'
+        | 'LEGACY_LINKED_EDIT'
+        | 'LEGACY_LINKED_DELETE'
+        | 'VALUATION_AUDIT_ONLY_DELETE'
+        | 'LEGACY_HOLDING_NO_QUANTITY';
+    severity: 'info' | 'warning';
+    title: string;
+    message: string;
+}
+
+/**
  * @purpose Audit log and cash flow entry tracking contributions, withdrawals, dividends, or valuation updates.
  */
 export interface InvestmentLog {
@@ -374,12 +397,19 @@ export interface InvestmentLog {
     holdingId: string;
     holdingName: string;
     type: 'contribution' | 'withdrawal' | 'dividend' | 'valuation_update';
-    amount: number;           // Principal monetary value change (PHP)
-    fee?: number;             // Optional transaction/broker/transfer fee deducted from linked leaf account (PHP, default 0)
-    feeCategory?: string;     // Operating expense category name when fee > 0 (default 'Transaction Fees')
-    feeCategoryId?: string;   // Optional linked Category document ID for fee operating expense
-    sourceAccountId?: string; // Leaf account ID
-    sourceAccountName?: string;
+    amount: number;                 // Principal monetary value change (PHP, rounded 2 dec)
+    fee?: number;                   // Optional transaction/broker/transfer fee deducted from linked leaf account (PHP, default 0)
+    feeCategory?: string;           // Operating expense category name when fee > 0 (default 'Transaction Fees')
+    feeCategoryId?: string;         // Optional linked Category document ID for fee operating expense
+    sourceAccountId?: string;       // Linked non-credit leaf account ID
+    sourceAccountName?: string;     // Cached leaf account display name
+    // --- AGE-47 Additive Fields (all strictly optional) ---
+    quantityDelta?: number;         // Signed 8-decimal unit delta: +units on contribution/dividend, -units on withdrawal
+    unitPrice?: number;             // Derived implied PHP per unit = roundCurrency2(amount / |quantityDelta|)
+    reinvestIntoValue?: boolean;    // True only for unlinked DRIP/staking dividends that also increment holding.currentValue
+    previousCurrentValue?: number;  // Snapshot of holding.currentValue before a valuation_update (for safe reversal)
+    transactionId?: string;         // Reciprocal FK to principal financing Transaction in users/{uid}/transactions
+    feeTransactionId?: string;      // Reciprocal FK to separate operating fee Transaction (when fee > 0)
     date: Date;
     note?: string;
     createdAt?: Date;

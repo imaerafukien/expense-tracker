@@ -24,6 +24,7 @@ import {
 } from '../firebase/db';
 import type { DebtRecord, TransactionDraftMode } from '../types/accounting';
 import { isDebtRecordSettled } from '../utils/splitDebtReconciliation';
+import { isInvestmentProtectedTransaction } from '../utils/investmentLedger';
 
 import { buildAccountSelectOptions } from '../utils/accountHierarchy';
 import {
@@ -97,6 +98,8 @@ export default function AddTransactionModal({
 
     const isEditMode = Boolean(transactionToEdit && transactionToEdit.id);
     const isRepaymentEdit = isEditMode && Boolean(transactionToEdit && isDebtRepaymentTransaction(transactionToEdit));
+    const isInvestmentLinkedEdit = isEditMode && Boolean(transactionToEdit && isInvestmentProtectedTransaction(transactionToEdit));
+    const isModernInvestmentEdit = isEditMode && Boolean(transactionToEdit?.investmentLogId);
     const modalTitleId = useId();
     const explicitAccountChosenRef = useRef<string | null>(null);
 
@@ -789,7 +792,7 @@ export default function AddTransactionModal({
                                 const isUntouched = index > 0 && isDraftRowUntouched(row) && Object.keys(row.errors).length === 0;
                                 const totalAmt = parseFloat(row.amount) || 0;
                                 const allocatedSum = (row.splits || []).reduce((sum, s) => sum + (parseFloat(s.amount) || 0), 0);
-                                const canSplit = !isRepaymentEdit && (
+                                const canSplit = !isRepaymentEdit && !isInvestmentLinkedEdit && (
                                     row.type === 'expense' ||
                                     row.type === 'income' ||
                                     row.type === 'transfer' ||
@@ -822,6 +825,7 @@ export default function AddTransactionModal({
                                                     type="date"
                                                     className={`batch-date-input ${row.errors.date ? 'input-has-error' : ''}`}
                                                     value={row.date}
+                                                    disabled={isInvestmentLinkedEdit}
                                                     onChange={(e) => {
                                                         const val = e.target.value;
                                                         updateRow(row.rowId, {
@@ -843,7 +847,7 @@ export default function AddTransactionModal({
                                                     value={row.type === 'transfer' ? '' : row.merchant}
                                                     onChange={(e) => updateRow(row.rowId, { merchant: e.target.value })}
                                                     placeholder={row.type === 'transfer' ? '—' : 'e.g. Starbucks, Jollibee...'}
-                                                    disabled={row.type === 'transfer'}
+                                                    disabled={row.type === 'transfer' || isInvestmentLinkedEdit}
                                                     aria-label="Merchant or Payee"
                                                 />
                                             </div>
@@ -870,7 +874,7 @@ export default function AddTransactionModal({
                                                 <div className="type-select-wrapper">
                                                     <select
                                                         value={row.type}
-                                                        disabled={isRepaymentEdit || hasSettledSplitDebt || isSettledWholeDebt}
+                                                        disabled={isRepaymentEdit || hasSettledSplitDebt || isSettledWholeDebt || isInvestmentLinkedEdit}
                                                         onChange={(e) => handleRowTypeChange(row.rowId, e.target.value as TransactionDraftMode)}
                                                         aria-label="Transaction Type"
                                                     >
@@ -891,6 +895,18 @@ export default function AddTransactionModal({
                                                         title="Transaction type and funding account are locked while a linked split debt has recorded settlements."
                                                     >
                                                         <Lock size={10} aria-hidden="true" /> Settled Split
+                                                    </span>
+                                                )}
+                                                {!isRepaymentEdit && isInvestmentLinkedEdit && (
+                                                    <span
+                                                        className="repayment-locked-badge split-debt-locked-badge"
+                                                        title={
+                                                            isModernInvestmentEdit
+                                                                ? 'Synced investment event: manage structural changes in /investments.'
+                                                                : 'Legacy investment transaction: structural fields are locked; edit Notes or Details here.'
+                                                        }
+                                                    >
+                                                        <Lock size={10} aria-hidden="true" /> {isModernInvestmentEdit ? 'Investment Event' : 'Legacy Investment'}
                                                     </span>
                                                 )}
                                                 {!isRepaymentEdit && row.type === 'debt' && (
@@ -939,6 +955,13 @@ export default function AddTransactionModal({
                                                     <div className="repayment-locked-field" title="Category and contact are locked for debt repayments">
                                                         <Lock size={12} className="mr-1 inline" />
                                                         <span className="truncate">Debt Repayment · {row.contactName || transactionToEdit?.contactName || 'Linked Contact'}</span>
+                                                    </div>
+                                                ) : isInvestmentLinkedEdit ? (
+                                                    <div className="repayment-locked-field" title="Manage structural investment changes in /investments">
+                                                        <Lock size={12} aria-hidden="true" />
+                                                        <span className="truncate">
+                                                            {row.category}{transactionToEdit?.investmentHoldingName ? ` · ${transactionToEdit.investmentHoldingName}` : ''}
+                                                        </span>
                                                     </div>
                                                 ) : row.type === 'settlement' ? (
                                                     <Combobox
@@ -1061,6 +1084,11 @@ export default function AddTransactionModal({
                                                             ariaLabel="To Account"
                                                         />
                                                     </div>
+                                                ) : isInvestmentLinkedEdit ? (
+                                                    <div className="repayment-locked-field" title="Manage structural investment changes in /investments">
+                                                        <Lock size={12} aria-hidden="true" />
+                                                        <span className="truncate">{row.account || transactionToEdit?.account || 'Account'}</span>
+                                                    </div>
                                                 ) : (
                                                     <>
                                                         <Combobox
@@ -1100,11 +1128,12 @@ export default function AddTransactionModal({
                                             {/* Cell 7: Amount */}
                                             <div className="batch-cell cell-amount">
                                                 <span className="mobile-cell-label">Amount (PHP)</span>
-                                                <div className={`amount-input-wrapper ${row.errors.amount ? 'has-error' : ''}`}>
+                                                <div className={`amount-input-wrapper ${isInvestmentLinkedEdit ? 'is-locked' : ''} ${row.errors.amount ? 'has-error' : ''}`}>
                                                     <span className="currency-symbol">₱</span>
                                                     <input
                                                         type="number"
                                                         value={row.amount}
+                                                        disabled={isInvestmentLinkedEdit}
                                                         onChange={(e) => {
                                                             const val = e.target.value;
                                                             updateRow(row.rowId, {

@@ -15,6 +15,7 @@
  */
 
 import type { Account } from '../firebase/accounts';
+import { formatCurrency } from './formatters.ts';
 
 /**
  * @purpose Represents a parent account node containing child sub-accounts and their aggregated balance.
@@ -153,12 +154,16 @@ export interface AccountSelectOption {
 }
 
 /**
- * @purpose Configuration options for formatting account selection dropdown options including exclusions and liability semantics.
+ * @purpose Configuration options for formatting account selection dropdown options including exclusions, credit filtering, balance sublabels, and header visibility.
  */
 export interface AccountSelectOptionsConfig {
     excludeAccountId?: string;      // shown disabled with sublabel '(Source)'
     isTransferDestination?: boolean; // liabilities header/labels say 'Credit Card Payment'
     hasTypeSublabels?: boolean;      // assets: TYPE uppercased; liabilities: 'Credit Card'
+    includeCredit?: boolean;         // default true; set false to omit credit liability accounts
+    showBalances?: boolean;          // default false; formats sublabel as `TYPE • ₱X,XXX.XX`
+    showSectionHeaders?: boolean;    // default true; hides top 'Liquid Assets'/'Liabilities' headers when false
+    prependOptions?: AccountSelectOption[]; // optional leading options (e.g. '-- No Account Sync --')
 }
 
 function pushAccountOption(
@@ -174,11 +179,14 @@ function pushAccountOption(
         ? `${account.name} (Credit Card Payment)`
         : account.name;
 
+    const typeLabel = isLiability ? 'Credit Card' : (account.type || 'BANK').toUpperCase();
     const sublabel = isExcluded
         ? '(Source)'
-        : config.hasTypeSublabels
-            ? (isLiability ? 'Credit Card' : account.type?.toUpperCase())
-            : undefined;
+        : config.showBalances
+            ? `${typeLabel} • ${formatCurrency(account.balance || 0)}`
+            : config.hasTypeSublabels
+                ? typeLabel
+                : undefined;
 
     const option: AccountSelectOption = {
         id,
@@ -201,36 +209,44 @@ function pushAccountOption(
  *
  * @primitive AccountSelectOption (Domain: EXP)
  *
- * @invariant Group headers are non-selectable (isHeader: true); excluded source accounts are disabled.
+ * @invariant 1. Group headers are non-selectable (isHeader: true); excluded source accounts are disabled.
+ * @invariant 2. Asset and liability group headers use distinct ID prefixes (account-group-asset-* vs account-group-liability-*) to prevent duplicate React keys on cross-type parent groups.
  *
  * @sideEffects Pure in-memory projection; zero side effects.
  *
  * @whyNot Native optgroup: HTML optgroup lacks styling flexibility, nesting depth, and searchability required by institutional finance comboboxes.
  *
  * @param accounts The list of all available accounts.
- * @param config Optional configuration for exclusions, transfer destination formatting, and type sublabels.
+ * @param config Optional configuration for exclusions, transfer destination formatting, balance sublabels, and credit filtering.
  * @returns Array of AccountSelectOption formatted for combobox dropdowns.
  */
 export function buildAccountSelectOptions(
     accounts: Account[],
     config: AccountSelectOptionsConfig = {}
 ): AccountSelectOption[] {
-    const assetHierarchy = buildAccountHierarchy(accounts.filter(a => a.type !== 'credit'), accounts);
-    const liabilityHierarchy = buildAccountHierarchy(accounts.filter(a => a.type === 'credit'), accounts);
+    const includeCredit = config.includeCredit !== false;
+    const showSectionHeaders = config.showSectionHeaders !== false;
 
-    const options: AccountSelectOption[] = [];
+    const assetHierarchy = buildAccountHierarchy(accounts.filter(a => a.type !== 'credit'), accounts);
+    const liabilityHierarchy = includeCredit
+        ? buildAccountHierarchy(accounts.filter(a => a.type === 'credit'), accounts)
+        : null;
+
+    const options: AccountSelectOption[] = config.prependOptions ? [...config.prependOptions] : [];
 
     // 1. Assets
-    options.push({
-        id: 'header-liquid',
-        label: '🏦 Liquid Assets (Banks, Wallets, Cash)',
-        isHeader: true,
-        depth: 0,
-    });
+    if (showSectionHeaders) {
+        options.push({
+            id: 'header-liquid',
+            label: '🏦 Liquid Assets (Banks, Wallets, Cash)',
+            isHeader: true,
+            depth: 0,
+        });
+    }
 
     for (const group of assetHierarchy.parentGroups) {
         options.push({
-            id: `account-group-${group.account.id || group.account.name}`,
+            id: `account-group-asset-${group.account.id || group.account.name}`,
             label: `── ${group.account.name} ──`,
             isHeader: true,
             depth: 1,
@@ -241,33 +257,39 @@ export function buildAccountSelectOptions(
     }
 
     for (const acc of assetHierarchy.standaloneAccounts) {
+        if ((acc as Account & { isGroupHeader?: boolean }).isGroupHeader) continue;
         pushAccountOption(options, acc, 0, false, config);
     }
 
     // 2. Liabilities
-    options.push({
-        id: 'header-liabilities',
-        label: config.isTransferDestination
-            ? '💳 Liabilities (Pay Credit Card Bill)'
-            : '💳 Liabilities (Credit Cards)',
-        isHeader: true,
-        depth: 0,
-    });
-
-    for (const group of liabilityHierarchy.parentGroups) {
-        options.push({
-            id: `account-group-${group.account.id || group.account.name}`,
-            label: `── ${group.account.name} ──`,
-            isHeader: true,
-            depth: 1,
-        });
-        for (const child of group.children) {
-            pushAccountOption(options, child, 1, true, config);
+    if (includeCredit && liabilityHierarchy) {
+        if (showSectionHeaders) {
+            options.push({
+                id: 'header-liabilities',
+                label: config.isTransferDestination
+                    ? '💳 Liabilities (Pay Credit Card Bill)'
+                    : '💳 Liabilities (Credit Cards)',
+                isHeader: true,
+                depth: 0,
+            });
         }
-    }
 
-    for (const acc of liabilityHierarchy.standaloneAccounts) {
-        pushAccountOption(options, acc, 0, true, config);
+        for (const group of liabilityHierarchy.parentGroups) {
+            options.push({
+                id: `account-group-liability-${group.account.id || group.account.name}`,
+                label: `── ${group.account.name} ──`,
+                isHeader: true,
+                depth: 1,
+            });
+            for (const child of group.children) {
+                pushAccountOption(options, child, 1, true, config);
+            }
+        }
+
+        for (const acc of liabilityHierarchy.standaloneAccounts) {
+            if ((acc as Account & { isGroupHeader?: boolean }).isGroupHeader) continue;
+            pushAccountOption(options, acc, 0, true, config);
+        }
     }
 
     return options;

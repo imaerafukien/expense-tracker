@@ -17,8 +17,7 @@ import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import PeriodSelector from '../components/PeriodSelector';
 import { formatCurrency } from '../utils/formatters';
-import { getInvestments, subscribeToSubscriptionPools } from '../firebase/db';
-import type { InvestmentHolding } from '../firebase/db';
+import { subscribeToSubscriptionPools } from '../firebase/db';
 import type { BalanceSheetSortBy, SubscriptionPool } from '../types/accounting';
 import {
     classifyTransactionCashFlow,
@@ -55,23 +54,17 @@ import './InsightsPage.css';
 export default function InsightsPage() {
     const { user } = useAuth();
     const { isInPeriod, periodLabel, endDate, selectedYear } = usePeriod();
-    const { accounts, contacts, transactions, categories } = useFinancialData();
+    const { accounts, contacts, transactions, categories, investments } = useFinancialData();
 
     const [activeTab, setActiveTab] = useState<'income_stmt' | 'balance_sheet' | 'annual_matrix' | 'categories'>('income_stmt');
     const [balanceSortBy, setBalanceSortBy] = useState<BalanceSheetSortBy>('name_asc');
     const [sortAnnouncement, setSortAnnouncement] = useState<string>('');
-    const [investments, setInvestments] = useState<InvestmentHolding[]>([]);
     const [subscriptionPools, setSubscriptionPools] = useState<SubscriptionPool[]>([]);
 
     useEffect(() => {
         if (!user) return;
 
         let cancelled = false;
-        getInvestments(user.uid)
-            .then(invs => {
-                if (!cancelled) setInvestments(invs);
-            })
-            .catch(err => console.error('Error loading investments for statements:', err));
 
         const unsubPools = subscribeToSubscriptionPools(
             user.uid,

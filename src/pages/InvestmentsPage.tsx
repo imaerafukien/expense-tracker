@@ -22,36 +22,39 @@ import {
     Landmark,
     Building,
     Percent,
-    Layers
+    Layers,
+    AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
 import {
-    getInvestments,
     addInvestmentHolding,
     updateInvestmentHolding,
     deleteInvestmentHolding,
-    getInvestmentCategories,
+    subscribeToInvestmentCategories,
     addInvestmentCategory,
     deleteInvestmentCategory,
     updateInvestmentCategoryWithCascade,
-    getInvestmentLogs,
+    subscribeToInvestmentLogs,
     recordInvestmentLog,
     addCategory
 } from '../firebase/db';
 import type { BrokerAllocation, InvestmentCategory, InvestmentHolding, InvestmentLog } from '../types/accounting';
 import {
-    DEFAULT_INVESTMENT_FEE_CATEGORY,
-    RESERVED_NON_OPERATING_CATEGORIES,
     calculateHoldingMetrics,
     calculatePortfolioMetrics,
-    autoDistributeBrokerShares,
+    autoDistributeBrokerShares
+} from '../utils/roiCalculator';
+import {
+    DEFAULT_INVESTMENT_FEE_CATEGORY,
+    RESERVED_NON_OPERATING_CATEGORIES,
     formatInvestmentLogNetPreview,
+    formatQuantity8,
     resolveInvestmentFeeCategory,
     validateInvestmentLogInput
-} from '../utils/roiCalculator';
+} from '../utils/investmentLedger';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
-import { buildAccountHierarchy } from '../utils/accountHierarchy';
+import { buildAccountSelectOptions } from '../utils/accountHierarchy';
 import { resolvePreferredLeafAccount, writeCachedDefaultAccountId } from '../utils/defaultAccountPreference';
 import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
 import { isTransactableLeafAccount } from '../utils/validators';
@@ -86,12 +89,17 @@ export default function InvestmentsPage() {
     const { user } = useAuth();
 
     // Data State
-    const { accounts, categories: ledgerCategories, refreshCategories } = useFinancialData();
-    const [holdings, setHoldings] = useState<InvestmentHolding[]>([]);
+    const {
+        accounts,
+        categories: ledgerCategories,
+        investments: holdings,
+        refreshCategories
+    } = useFinancialData();
     const [categories, setCategories] = useState<InvestmentCategory[]>([]);
     const [logs, setLogs] = useState<InvestmentLog[]>([]);
     const [selectedCategory, setSelectedCategory] = useState<string>('all');
     const [isLoading, setIsLoading] = useState<boolean>(true);
+    const [pageError, setPageError] = useState<string | null>(null);
 
     // Modals State
     const [isHoldingModalOpen, setIsHoldingModalOpen] = useState(false);
@@ -175,29 +183,58 @@ export default function InvestmentsPage() {
         }
     }, [returnToHoldingModal]);
 
-    // Load Data
-    const loadAllData = useCallback(async () => {
-        if (!user) return;
-        setIsLoading(true);
-        try {
-            const [hList, cList, lList] = await Promise.all([
-                getInvestments(user.uid),
-                getInvestmentCategories(user.uid),
-                getInvestmentLogs(user.uid)
-            ]);
-            setHoldings(hList);
-            setCategories(cList);
-            setLogs(lList);
-        } catch (err) {
-            console.error('Error loading investments data:', err);
-        } finally {
-            setIsLoading(false);
-        }
-    }, [user]);
-
+    // Live real-time subscriptions for investment categories & logs (holdings live from FinancialDataContext)
     useEffect(() => {
-        loadAllData();
-    }, [loadAllData]);
+        if (!user) {
+            setCategories([]);
+            setLogs([]);
+            setIsLoading(false);
+            return;
+        }
+
+        let catsLoaded = false;
+        let logsLoaded = false;
+        setIsLoading(true);
+
+        const checkLoaded = () => {
+            if (catsLoaded && logsLoaded) {
+                setIsLoading(false);
+            }
+        };
+
+        const unsubCats = subscribeToInvestmentCategories(
+            user.uid,
+            (cList) => {
+                setCategories(cList);
+                catsLoaded = true;
+                checkLoaded();
+            },
+            (err) => {
+                console.error('Error subscribing to investment categories:', err);
+                catsLoaded = true;
+                checkLoaded();
+            }
+        );
+
+        const unsubLogs = subscribeToInvestmentLogs(
+            user.uid,
+            (lList) => {
+                setLogs(lList);
+                logsLoaded = true;
+                checkLoaded();
+            },
+            (err) => {
+                console.error('Error subscribing to investment logs:', err);
+                logsLoaded = true;
+                checkLoaded();
+            }
+        );
+
+        return () => {
+            unsubCats();
+            unsubLogs();
+        };
+    }, [user]);
 
     // Non-credit leaf accounts & Combobox option projections for Log Event Modal
     const nonCreditLeafAccounts = useMemo(
@@ -205,47 +242,18 @@ export default function InvestmentsPage() {
         [accounts]
     );
 
-    const logAccountOptions = useMemo<ComboboxOption[]>(() => {
-        const options: ComboboxOption[] = [
+    const logAccountOptions = useMemo<ComboboxOption[]>(() => buildAccountSelectOptions(accounts, {
+        includeCredit: false,
+        showBalances: true,
+        showSectionHeaders: false,
+        prependOptions: [
             {
                 id: '',
                 label: '-- No Account Sync --',
                 sublabel: 'Historical backfill or untracked account (no bank or fee sync)'
             }
-        ];
-        const hierarchy = buildAccountHierarchy(
-            accounts.filter(a => a.type !== 'credit'),
-            accounts
-        );
-        for (const group of hierarchy.parentGroups) {
-            const leafChildren = group.children.filter(child => isTransactableLeafAccount(child, accounts));
-            if (leafChildren.length === 0) continue;
-            options.push({
-                id: `account-group-asset-${group.account.id || group.account.name}`,
-                label: `── ${group.account.name} ──`,
-                isHeader: true,
-                depth: 1
-            });
-            for (const child of leafChildren) {
-                options.push({
-                    id: child.id || child.name,
-                    label: child.name,
-                    sublabel: `${(child.type || 'BANK').toUpperCase()} • ${formatCurrency(child.balance || 0)}`,
-                    depth: 1
-                });
-            }
-        }
-        for (const acc of hierarchy.standaloneAccounts) {
-            if (!isTransactableLeafAccount(acc, accounts)) continue;
-            options.push({
-                id: acc.id || acc.name,
-                label: acc.name,
-                sublabel: `${(acc.type || 'BANK').toUpperCase()} • ${formatCurrency(acc.balance || 0)}`,
-                depth: 0
-            });
-        }
-        return options;
-    }, [accounts]);
+        ]
+    }), [accounts]);
 
     const feeCategoryOptions = useMemo<ComboboxOption[]>(() => {
         const flattened = flattenCategoryTree(
@@ -307,14 +315,6 @@ export default function InvestmentsPage() {
         [holdings, logs]
     );
 
-    const metrics = useMemo(() => ({
-        totalValue: portfolioRoi.totalValue,
-        totalInvested: portfolioRoi.totalInvested,
-        unrealizedPL: portfolioRoi.unrealizedPL,
-        unrealizedPLPct: portfolioRoi.unrealizedPLPct,
-        count: holdings.length
-    }), [portfolioRoi, holdings.length]);
-
     // Filtered Holdings
     const filteredHoldings = useMemo(() => {
         if (selectedCategory === 'all') return holdings;
@@ -343,7 +343,7 @@ export default function InvestmentsPage() {
         setHoldingCategoryId(h.categoryId);
         setHoldingInstitution(h.institution);
         setHoldingSymbol(h.symbol || '');
-        setHoldingQuantity(h.quantity?.toString() || '');
+        setHoldingQuantity(h.quantity !== undefined ? formatQuantity8(h.quantity) : '');
         setHoldingInvested(h.totalInvested.toString());
         setHoldingCurrentVal(h.currentValue.toString());
         setHoldingNotes(h.notes || '');
@@ -424,7 +424,6 @@ export default function InvestmentsPage() {
                 await addInvestmentHolding(payload);
             }
             setIsHoldingModalOpen(false);
-            await loadAllData();
         } catch (err) {
             console.error('Error saving investment holding:', err);
         }
@@ -433,12 +432,14 @@ export default function InvestmentsPage() {
     // Delete Holding
     const handleDeleteHolding = async (h: InvestmentHolding) => {
         if (!user || !h.id) return;
+        setPageError(null);
         if (!window.confirm(`Are you sure you want to delete ${h.name}?`)) return;
         try {
             await deleteInvestmentHolding(user.uid, h.id);
-            await loadAllData();
         } catch (err) {
             console.error('Error deleting holding:', err);
+            const message = err instanceof Error ? err.message : 'Failed to delete investment holding.';
+            setPageError(message);
         }
     };
 
@@ -542,7 +543,6 @@ export default function InvestmentsPage() {
                 writeCachedDefaultAccountId(user.uid, sanitized.sourceAccountId);
             }
             setIsLogModalOpen(false);
-            await loadAllData();
         } catch (err) {
             console.error('Error recording investment log:', err);
             setLogError(err instanceof Error ? err.message : 'Failed to record investment event.');
@@ -576,7 +576,6 @@ export default function InvestmentsPage() {
                 note: `Market valuation updated from ${formatCurrency(activeHoldingForVal.currentValue)} to ${formatCurrency(newAmount)}`,
             });
             setIsValuationModalOpen(false);
-            await loadAllData();
         } catch (err) {
             console.error('Error updating valuation:', err);
         }
@@ -595,8 +594,6 @@ export default function InvestmentsPage() {
                 icon: 'TrendingUp',
             });
             setNewCatName('');
-            const updated = await getInvestmentCategories(user.uid);
-            setCategories(updated);
             setHoldingCategoryId(newCatId);
 
             if (returnToHoldingModal) {
@@ -617,7 +614,6 @@ export default function InvestmentsPage() {
                 color: editingCatColor,
             });
             setEditingCatId(null);
-            await loadAllData();
         } catch (err) {
             console.error('Error updating category with cascade:', err);
         }
@@ -628,10 +624,9 @@ export default function InvestmentsPage() {
         if (!window.confirm('Delete this investment category? Existing holdings will retain their category name.')) return;
         try {
             await deleteInvestmentCategory(user.uid, catId);
-            const updated = await getInvestmentCategories(user.uid);
-            setCategories(updated);
             if (holdingCategoryId === catId) {
-                setHoldingCategoryId(updated[0]?.id || '');
+                const remaining = categories.filter(c => c.id !== catId);
+                setHoldingCategoryId(remaining[0]?.id || '');
             }
         } catch (err) {
             console.error('Error deleting category:', err);
@@ -672,6 +667,23 @@ export default function InvestmentsPage() {
                         </div>
                     </div>
 
+                    {pageError && (
+                        <div className="inv-page-error-banner" role="alert">
+                            <div className="inv-page-error-content">
+                                <AlertCircle size={16} className="inv-page-error-icon" aria-hidden="true" />
+                                <span className="inv-page-error-text">{pageError}</span>
+                            </div>
+                            <button
+                                type="button"
+                                className="inv-page-error-dismiss"
+                                onClick={() => setPageError(null)}
+                                aria-label="Dismiss error"
+                            >
+                                <X size={15} aria-hidden="true" />
+                            </button>
+                        </div>
+                    )}
+
                     {/* Summary Metrics */}
                     <div className="investments-metrics-grid">
                         <div className="metric-card">
@@ -681,9 +693,9 @@ export default function InvestmentsPage() {
                                     <Building size={18} />
                                 </div>
                             </div>
-                            <div className="metric-val">{formatCurrency(metrics.totalValue)}</div>
+                            <div className="metric-val">{formatCurrency(portfolioRoi.totalValue)}</div>
                             <div className="metric-sub">
-                                <span>{metrics.count} active holding{metrics.count !== 1 ? 's' : ''}</span>
+                                <span>{holdings.length} active holding{holdings.length !== 1 ? 's' : ''}</span>
                             </div>
                         </div>
 
@@ -694,7 +706,7 @@ export default function InvestmentsPage() {
                                     <Wallet size={18} />
                                 </div>
                             </div>
-                            <div className="metric-val">{formatCurrency(metrics.totalInvested)}</div>
+                            <div className="metric-val">{formatCurrency(portfolioRoi.totalInvested)}</div>
                             <div className="metric-sub">
                                 <span>Cumulative capital deposited</span>
                             </div>
@@ -703,17 +715,17 @@ export default function InvestmentsPage() {
                         <div className="metric-card">
                             <div className="metric-card-header">
                                 <span className="metric-label">Total Unrealized Gain / Loss</span>
-                                <div className={`metric-icon-wrap ${metrics.unrealizedPL >= 0 ? 'success' : 'danger'}`}>
-                                    {metrics.unrealizedPL >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} />}
+                                <div className={`metric-icon-wrap ${portfolioRoi.unrealizedPL >= 0 ? 'success' : 'danger'}`}>
+                                    {portfolioRoi.unrealizedPL >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} />}
                                 </div>
                             </div>
                             <div className="metric-val">
-                                {metrics.unrealizedPL >= 0 ? '+' : ''}{formatCurrency(metrics.unrealizedPL)}
+                                {portfolioRoi.unrealizedPL >= 0 ? '+' : ''}{formatCurrency(portfolioRoi.unrealizedPL)}
                             </div>
-                            <div className={`metric-sub ${metrics.unrealizedPL >= 0 ? 'positive' : 'negative'}`}>
+                            <div className={`metric-sub ${portfolioRoi.unrealizedPL >= 0 ? 'positive' : 'negative'}`}>
                                 <span>
-                                    {metrics.unrealizedPL >= 0 ? '+' : ''}
-                                    {metrics.unrealizedPLPct.toFixed(2)}% all-time return
+                                    {portfolioRoi.unrealizedPL >= 0 ? '+' : ''}
+                                    {portfolioRoi.unrealizedPLPct.toFixed(2)}% all-time return
                                 </span>
                             </div>
                         </div>
@@ -830,7 +842,7 @@ export default function InvestmentsPage() {
                                                 <div className="holding-submeta">
                                                     <span>{h.institution}</span>
                                                     {h.symbol && <span>• {h.symbol}</span>}
-                                                    {h.quantity !== undefined && <span>• {h.quantity} units</span>}
+                                                    {h.quantity !== undefined && <span>• {formatQuantity8(h.quantity)} units</span>}
                                                 </div>
                                             </div>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
