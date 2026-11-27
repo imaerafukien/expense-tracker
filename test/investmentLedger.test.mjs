@@ -24,6 +24,7 @@ import {
     planInvestmentLogDelete,
     planInvestmentHoldingDeleteGuard,
     assertSafeInvestmentTransactionUpdate,
+    findLatestValueAffectingLogId,
     projectInvestmentHistory,
     formatInvestmentLogNetPreview
 } from '../src/utils/investmentLedger.ts';
@@ -317,6 +318,14 @@ test('T4. Named Legacy State L4 (legacy_home_investment_tx): Read projection, Ed
         /category/i
     );
     assert.throws(
+        () => assertSafeInvestmentTransactionUpdate(legacyTx, { categoryId: 'cat_food' }),
+        /category/i
+    );
+    assert.throws(
+        () => assertSafeInvestmentTransactionUpdate(legacyTx, { merchant: 'Tampered Merchant' }),
+        /merchant/i
+    );
+    assert.throws(
         () => assertSafeInvestmentTransactionUpdate(legacyTx, { type: 'income' }),
         /type/i
     );
@@ -332,6 +341,42 @@ test('T4. Named Legacy State L4 (legacy_home_investment_tx): Read projection, Ed
             transactionDetails: 'BTC DCA'
         })
     );
+
+    // Edit-mode validateDraftRow lock on L4 legacy_home_investment_tx
+    const legacyEditRes = validateDraftRow({
+        rowId: 'r_leg',
+        type: 'income',
+        amount: '12345',
+        category: 'Food & Dining',
+        categoryId: 'cat_food',
+        account: 'GCash',
+        accountId: 'acc_gcash',
+        toAccount: '',
+        toAccountId: '',
+        merchant: 'Hacked',
+        transactionDetails: 'Legacy MP2 Contribution',
+        transactionDetailsTouched: true,
+        note: 'Safe legacy note',
+        date: '2026-12-01',
+        errors: {}
+    }, {
+        userId: 'u1',
+        accounts: BASE_ACCOUNTS,
+        categories: BASE_CATEGORIES,
+        contacts: [],
+        debtRecords: [],
+        isEditMode: true,
+        isRepaymentEdit: false,
+        originalTransaction: legacyTx
+    });
+    assert.strictEqual(legacyEditRes.isValid, true);
+    assert.strictEqual(legacyEditRes.sanitizedData?.type, 'expense');
+    assert.strictEqual(legacyEditRes.sanitizedData?.amount, 9050);
+    assert.strictEqual(legacyEditRes.sanitizedData?.category, 'Investments');
+    assert.strictEqual(legacyEditRes.sanitizedData?.accountId, 'acc_bpi');
+    assert.strictEqual(legacyEditRes.sanitizedData?.date.toISOString(), legacyTx.date.toISOString());
+    assert.strictEqual(legacyEditRes.sanitizedData?.note, 'Safe legacy note');
+    assert.strictEqual(legacyEditRes.sanitizedData?.transactionDetails, 'Legacy MP2 Contribution');
 
     // Duplicate resets category & strips investment fields
     const dup = sanitizeDuplicateTransactionDraft(legacyTx);
@@ -483,6 +528,41 @@ test('T7. Named Legacy State L6 (legacy_holding_no_quantity): Omits quantity whe
     }, { currentHolding: holdingNoQty });
     assert.strictEqual(wdrQtyVal.isValid, false);
     assert.match(wdrQtyVal.errors.quantityDelta, /exceeds available holding units \(0\)/i);
+
+    // Edit on L6 holding without quantityDelta keeps holdingUpdate.quantity undefined
+    const oldNoQtyLog = {
+        id: 'l1',
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 5000,
+        date: new Date('2026-11-10T10:00:00Z')
+    };
+    const editNoQtyVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 6000,
+        date: '2026-11-10'
+    }, { currentHolding: holdingNoQty, previousLog: oldNoQtyLog });
+    assert.strictEqual(editNoQtyVal.isValid, true);
+    const editNoQtyPlan = planInvestmentLogEdit(oldNoQtyLog, editNoQtyVal.sanitizedData, holdingNoQty);
+    assert.strictEqual(editNoQtyPlan.holdingUpdate.quantity, undefined);
+    assert.strictEqual('quantity' in editNoQtyPlan.holdingUpdate, false);
+
+    // Delete a log that has quantityDelta when holding.quantity is undefined (manually cleared) leaves quantity untouched
+    const logWithQtyOnClearedHolding = {
+        ...oldNoQtyLog,
+        quantityDelta: 0.0025
+    };
+    const delClearedPlan = planInvestmentLogDelete(logWithQtyOnClearedHolding, holdingNoQty);
+    assert.strictEqual(delClearedPlan.holdingUpdate.hasChanges, true);
+    assert.strictEqual(delClearedPlan.holdingUpdate.totalInvested, 45000);
+    assert.strictEqual(delClearedPlan.holdingUpdate.currentValue, 47000);
+    assert.strictEqual(delClearedPlan.holdingUpdate.quantity, undefined);
+    assert.strictEqual('quantity' in delClearedPlan.holdingUpdate, false);
 });
 
 test('T8. 8-Decimal Satoshi Precision & Zero Scientific Notation across Create -> Edit -> Delete', () => {
@@ -746,6 +826,55 @@ test('T11. Edit Conservation: Fee 0 <-> >0 Toggle creates/deletes fee Transactio
     assert.ok(removeFeePlan.logClearFields.includes('feeTransactionId'));
     assert.ok(removeFeePlan.logClearFields.includes('feeCategory'));
     assert.ok(removeFeePlan.logClearFields.includes('feeCategoryId'));
+
+    // (c) P1-1 regression: switching matched feeCategoryId -> custom unmatched feeCategory clears categoryId on fee tx
+    const customFeeVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 10000,
+        fee: 75,
+        feeCategory: 'Brokerage Fee',
+        feeCategoryId: undefined,
+        sourceAccountId: 'acc_bpi',
+        date: '2026-11-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
+    const customFeePlan = planInvestmentLogEdit(oldLogWithFee, customFeeVal.sanitizedData, holding, {
+        oldAccountType: 'bank',
+        newAccountType: 'bank',
+        existingPrincipalTxExists: true,
+        existingFeeTxExists: true
+    });
+    const feeUpdateMut = customFeePlan.txMutations.find(m => m.action === 'update' && m.txId === 'tx_f_new');
+    assert.ok(feeUpdateMut && feeUpdateMut.action === 'update');
+    assert.strictEqual(feeUpdateMut.payload.category, 'Brokerage Fee');
+    assert.strictEqual(feeUpdateMut.payload.categoryId, undefined);
+    assert.deepStrictEqual(feeUpdateMut.clearFields, ['categoryId']);
+    assert.ok(customFeePlan.logClearFields.includes('feeCategoryId'));
+
+    // (d) P2-1 regression: missing feeTransactionId prevents phantom fee reversal even if oldLog.fee > 0
+    const noFeeIdLog = {
+        ...oldLogNoFee,
+        fee: 50,
+        feeTransactionId: undefined
+    };
+    const noFeeIdVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 10000,
+        fee: 0,
+        sourceAccountId: 'acc_bpi',
+        date: '2026-11-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
+    const noFeeIdPlan = planInvestmentLogEdit(noFeeIdLog, noFeeIdVal.sanitizedData, holding, {
+        oldAccountType: 'bank',
+        newAccountType: 'bank',
+        existingPrincipalTxExists: true
+    });
+    assert.deepStrictEqual(noFeeIdPlan.accountDeltas, []);
 });
 
 test('T12. Edit Conservation: Account Swap (A -> B) and Linked -> Unlinked', () => {
@@ -1201,10 +1330,19 @@ test('T19. Portfolio & Per-Holding History Projection + buildAccountSelectOption
     assert.strictEqual(syncedContribs[0].netCashAmount, -10050);
     assert.strictEqual(syncedContribs[0].quantityFormatted, '+0.0025');
 
-    // Orphan holding flag
+    // Orphan holding flag & P2-3 canEdit: false when parent holding no longer exists
     const orphanItems = projectInvestmentHistory(logs, holdings, { holdingId: 'h_deleted' });
     assert.strictEqual(orphanItems.length, 1);
     assert.strictEqual(orphanItems[0].holdingExists, false);
+    assert.strictEqual(orphanItems[0].capabilities.canEdit, false);
+    assert.strictEqual(orphanItems[0].capabilities.canDelete, true);
+    assert.match(orphanItems[0].capabilities.editDisabledReason || '', /no longer exists/i);
+
+    // Shared findLatestValueAffectingLogId helper parity
+    assert.strictEqual(
+        findLatestValueAffectingLogId(logs.filter(l => l.holdingId === 'h_btc')),
+        'l_val_latest'
+    );
 
     // buildAccountSelectOptions extensions: non-credit + showBalances + prependOptions + unique group keys
     const nonCreditOpts = buildAccountSelectOptions(BASE_ACCOUNTS, {

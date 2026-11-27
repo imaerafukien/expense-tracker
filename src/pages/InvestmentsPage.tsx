@@ -343,7 +343,7 @@ export default function InvestmentsPage() {
         setHoldingCategoryId(h.categoryId);
         setHoldingInstitution(h.institution);
         setHoldingSymbol(h.symbol || '');
-        setHoldingQuantity(h.quantity?.toString() || '');
+        setHoldingQuantity(h.quantity !== undefined ? formatQuantity8(h.quantity) : '');
         setHoldingInvested(h.totalInvested.toString());
         setHoldingCurrentVal(h.currentValue.toString());
         setHoldingNotes(h.notes || '');

@@ -167,36 +167,29 @@ function parseOptionalFee(
     if (rawFee === undefined || rawFee === null) {
         return { isValid: true, parsedFee: 0 };
     }
+    let num: number;
     if (typeof rawFee === 'string') {
         const trimmed = rawFee.trim();
         if (trimmed === '') {
             return { isValid: true, parsedFee: 0 };
         }
-        const num = Number(trimmed);
-        if (!Number.isFinite(num)) {
-            return { isValid: false, error: 'Please enter a valid numeric transaction fee.', parsedFee: 0 };
-        }
-        if (num < 0) {
-            return { isValid: false, error: 'Transaction fee cannot be negative.', parsedFee: 0 };
-        }
-        if (num > MAX_INVESTMENT_AMOUNT) {
-            return { isValid: false, error: 'Transaction fee cannot exceed ₱1,000,000,000.', parsedFee: 0 };
-        }
-        return { isValid: true, parsedFee: roundCurrency2(num) };
+        num = Number(trimmed);
+    } else if (typeof rawFee === 'number') {
+        num = rawFee;
+    } else {
+        return { isValid: false, error: 'Please enter a valid numeric transaction fee.', parsedFee: 0 };
     }
-    if (typeof rawFee === 'number') {
-        if (!Number.isFinite(rawFee)) {
-            return { isValid: false, error: 'Please enter a valid numeric transaction fee.', parsedFee: 0 };
-        }
-        if (rawFee < 0) {
-            return { isValid: false, error: 'Transaction fee cannot be negative.', parsedFee: 0 };
-        }
-        if (rawFee > MAX_INVESTMENT_AMOUNT) {
-            return { isValid: false, error: 'Transaction fee cannot exceed ₱1,000,000,000.', parsedFee: 0 };
-        }
-        return { isValid: true, parsedFee: roundCurrency2(rawFee) };
+
+    if (!Number.isFinite(num)) {
+        return { isValid: false, error: 'Please enter a valid numeric transaction fee.', parsedFee: 0 };
     }
-    return { isValid: false, error: 'Please enter a valid numeric transaction fee.', parsedFee: 0 };
+    if (num < 0) {
+        return { isValid: false, error: 'Transaction fee cannot be negative.', parsedFee: 0 };
+    }
+    if (num > MAX_INVESTMENT_AMOUNT) {
+        return { isValid: false, error: 'Transaction fee cannot exceed ₱1,000,000,000.', parsedFee: 0 };
+    }
+    return { isValid: true, parsedFee: roundCurrency2(num) };
 }
 
 /**
@@ -1118,6 +1111,36 @@ export interface InvestmentLogEditPlan {
 }
 
 /**
+ * @purpose Computes net holding balance and unit updates for an edit transition from oldLog to newLogLike.
+ */
+function computeNetHoldingUpdateForEdit(
+    oldEff: { invested: number; value: number; qty: number },
+    newLogLike: { type: InvestmentLog['type']; amount: number; quantityDelta?: number; reinvestIntoValue?: boolean },
+    currentHolding: Pick<InvestmentHolding, 'totalInvested' | 'currentValue' | 'quantity'>
+): PlannedHoldingUpdate {
+    const newEff = computeHoldingEffect(newLogLike);
+    const netInvestedDelta = roundCurrency2(newEff.invested - oldEff.invested);
+    const netValueDelta = roundCurrency2(newEff.value - oldEff.value);
+    const netQtyDelta = roundQuantity8(newEff.qty - oldEff.qty);
+
+    let nextQty: number | undefined;
+    if (netQtyDelta !== 0) {
+        const projectedQty = roundQuantity8((currentHolding.quantity ?? 0) + netQtyDelta);
+        if (projectedQty < -1e-9) {
+            throw new Error('Updated quantity would reduce holding units below 0.');
+        }
+        nextQty = projectedQty < 0 ? 0 : projectedQty;
+    }
+
+    return {
+        hasChanges: netInvestedDelta !== 0 || netValueDelta !== 0 || nextQty !== undefined,
+        totalInvested: Math.max(0, roundCurrency2((currentHolding.totalInvested || 0) + netInvestedDelta)),
+        currentValue: Math.max(0, roundCurrency2((currentHolding.currentValue || 0) + netValueDelta)),
+        ...(nextQty !== undefined ? { quantity: nextQty } : {})
+    };
+}
+
+/**
  * @purpose Plans an atomic edit reconciliation for an existing InvestmentLog across Holding, Accounts, and Home Transactions,
  *          strictly enforcing Migration Tier M1 legacy-linked guardrails and zero float/balance drift.
  *
@@ -1158,31 +1181,16 @@ export function planInvestmentLogEdit(
             );
         }
 
-        const newEff = computeHoldingEffect({
-            type: newSanitized.type,
-            amount: newSanitized.amount,
-            quantityDelta: newSanitized.quantityDelta,
-            reinvestIntoValue: false
-        });
-        const netInvestedDelta = roundCurrency2(newEff.invested - oldEff.invested);
-        const netValueDelta = roundCurrency2(newEff.value - oldEff.value);
-        const netQtyDelta = roundQuantity8(newEff.qty - oldEff.qty);
-
-        let nextQty: number | undefined;
-        if (netQtyDelta !== 0) {
-            const projectedQty = roundQuantity8((currentHolding.quantity ?? 0) + netQtyDelta);
-            if (projectedQty < -1e-9) {
-                throw new Error('Updated quantity would reduce holding units below 0.');
-            }
-            nextQty = projectedQty < 0 ? 0 : projectedQty;
-        }
-
-        const holdingUpdate: PlannedHoldingUpdate = {
-            hasChanges: netInvestedDelta !== 0 || netValueDelta !== 0 || nextQty !== undefined,
-            totalInvested: Math.max(0, roundCurrency2((currentHolding.totalInvested || 0) + netInvestedDelta)),
-            currentValue: Math.max(0, roundCurrency2((currentHolding.currentValue || 0) + netValueDelta)),
-            ...(nextQty !== undefined ? { quantity: nextQty } : {})
-        };
+        const holdingUpdate = computeNetHoldingUpdateForEdit(
+            oldEff,
+            {
+                type: newSanitized.type,
+                amount: newSanitized.amount,
+                quantityDelta: newSanitized.quantityDelta,
+                reinvestIntoValue: false
+            },
+            currentHolding
+        );
 
         const logUpdates: Partial<Omit<InvestmentLog, 'id' | 'createdAt'>> = {
             holdingName,
@@ -1218,32 +1226,16 @@ export function planInvestmentLogEdit(
     }
 
     // Branch 2: holding_only or bidirectionally_linked
-    const newEff = computeHoldingEffect({
-        type: newSanitized.type,
-        amount: newSanitized.amount,
-        quantityDelta: newSanitized.quantityDelta,
-        reinvestIntoValue: newSanitized.reinvestIntoValue
-    });
-
-    const netInvestedDelta = roundCurrency2(newEff.invested - oldEff.invested);
-    const netValueDelta = roundCurrency2(newEff.value - oldEff.value);
-    const netQtyDelta = roundQuantity8(newEff.qty - oldEff.qty);
-
-    let nextQty: number | undefined;
-    if (netQtyDelta !== 0) {
-        const projectedQty = roundQuantity8((currentHolding.quantity ?? 0) + netQtyDelta);
-        if (projectedQty < -1e-9) {
-            throw new Error('Updated quantity would reduce holding units below 0.');
-        }
-        nextQty = projectedQty < 0 ? 0 : projectedQty;
-    }
-
-    const holdingUpdate: PlannedHoldingUpdate = {
-        hasChanges: netInvestedDelta !== 0 || netValueDelta !== 0 || nextQty !== undefined,
-        totalInvested: Math.max(0, roundCurrency2((currentHolding.totalInvested || 0) + netInvestedDelta)),
-        currentValue: Math.max(0, roundCurrency2((currentHolding.currentValue || 0) + netValueDelta)),
-        ...(nextQty !== undefined ? { quantity: nextQty } : {})
-    };
+    const holdingUpdate = computeNetHoldingUpdateForEdit(
+        oldEff,
+        {
+            type: newSanitized.type,
+            amount: newSanitized.amount,
+            quantityDelta: newSanitized.quantityDelta,
+            reinvestIntoValue: newSanitized.reinvestIntoValue
+        },
+        currentHolding
+    );
 
     // Compute per-account balance deltas
     const accDeltaMap = new Map<string, { accountName?: string; delta: number }>();
@@ -1266,7 +1258,7 @@ export function planInvestmentLogEdit(
             );
             addAccDelta(oldLog.sourceAccountId, oldLog.sourceAccountName, revPrincipal);
         }
-        if ((oldLog.fee || 0) > 0 && options.existingFeeTxExists !== false) {
+        if (oldLog.feeTransactionId && (oldLog.fee || 0) > 0 && options.existingFeeTxExists !== false) {
             const revFee = -calculateAccountBalanceDelta(
                 options.oldAccountType,
                 'expense',
@@ -1373,7 +1365,7 @@ export function planInvestmentLogEdit(
                     action: 'update',
                     txId: feeTxId,
                     payload: built.feeTransaction,
-                    clearFields: []
+                    clearFields: built.feeTransaction.categoryId === undefined ? ['categoryId'] : []
                 });
             } else {
                 txMutations.push({
@@ -1674,7 +1666,7 @@ export function planInvestmentHoldingDeleteGuard(
  * @purpose Enforces structural immutability on Home updates targeting modern investment-linked or legacy 'Investments' transactions.
  *
  * @primitive Transaction (Domain: EXP)
- * @invariant Rejects changes to type, amount (> 0.005), accountId, category, calendar date, categorySplits, or investment* FKs while permitting note and transactionDetails edits.
+ * @invariant Rejects changes to type, amount (> 0.005), accountId, category, categoryId, merchant, calendar date, categorySplits, or investment* FKs while permitting note and transactionDetails edits.
  * @sideEffects Pure assertion; throws Error on structural mutation attempts.
  */
 export function assertSafeInvestmentTransactionUpdate(
@@ -1684,6 +1676,8 @@ export function assertSafeInvestmentTransactionUpdate(
         | 'amount'
         | 'accountId'
         | 'category'
+        | 'categoryId'
+        | 'merchant'
         | 'date'
         | 'investmentLogId'
         | 'investmentHoldingId'
@@ -1709,6 +1703,12 @@ export function assertSafeInvestmentTransactionUpdate(
     }
     if (updates.category !== undefined && updates.category !== oldTx.category) {
         throw new Error('Cannot change the category of an investment transaction. Manage structural changes in /investments.');
+    }
+    if (updates.categoryId !== undefined && (updates.categoryId || '') !== (oldTx.categoryId || '')) {
+        throw new Error('Cannot change the category of an investment transaction. Manage structural changes in /investments.');
+    }
+    if (updates.merchant !== undefined && (updates.merchant || '') !== (oldTx.merchant || '')) {
+        throw new Error('Cannot change the merchant of an investment transaction. Manage structural changes in /investments.');
     }
     if (updates.date !== undefined) {
         const oldDate = toValidDate(oldTx.date);
@@ -1789,6 +1789,40 @@ export interface ProjectedInvestmentHistoryItem {
 }
 
 /**
+ * @purpose Deterministic descending comparator for InvestmentLog entries (date DESC -> createdAt DESC -> id DESC).
+ */
+function compareInvestmentLogsDesc(a: InvestmentLog, b: InvestmentLog): number {
+    const aDate = toValidDate(a.date)?.getTime() ?? 0;
+    const bDate = toValidDate(b.date)?.getTime() ?? 0;
+    if (bDate !== aDate) return bDate - aDate;
+    const aCreated = toValidDate(a.createdAt)?.getTime() ?? aDate;
+    const bCreated = toValidDate(b.createdAt)?.getTime() ?? bDate;
+    if (bCreated !== aCreated) return bCreated - aCreated;
+    return (b.id || '').localeCompare(a.id || '');
+}
+
+/**
+ * @purpose Returns the document ID of the strictly newest value-affecting log in a holding's log array,
+ *          ensuring valuation_update reversals only alter holding.currentValue when not superseded.
+ *
+ * @primitive InvestmentLog (Domain: EXP)
+ * @invariant Evaluates contribution, withdrawal, valuation_update, and reinvested dividend logs ordered by date DESC, createdAt DESC, id DESC.
+ * @sideEffects Pure lookup; zero mutations.
+ */
+export function findLatestValueAffectingLogId(logs: InvestmentLog[]): string | undefined {
+    const valueAffecting = logs
+        .filter(
+            l =>
+                l.type === 'contribution' ||
+                l.type === 'withdrawal' ||
+                l.type === 'valuation_update' ||
+                (l.type === 'dividend' && l.reinvestIntoValue === true)
+        )
+        .sort(compareInvestmentLogsDesc);
+    return valueAffecting[0]?.id || undefined;
+}
+
+/**
  * @purpose Projects raw InvestmentLog entries into a filtered, deterministically sorted history view with capability flags
  *          and pre-filter latest-value-affecting classification.
  *
@@ -1806,16 +1840,6 @@ export function projectInvestmentHistory(
         if (h.id) holdingById.set(h.id, h);
     }
 
-    const compareDesc = (a: InvestmentLog, b: InvestmentLog): number => {
-        const aDate = toValidDate(a.date)?.getTime() ?? 0;
-        const bDate = toValidDate(b.date)?.getTime() ?? 0;
-        if (bDate !== aDate) return bDate - aDate;
-        const aCreated = toValidDate(a.createdAt)?.getTime() ?? aDate;
-        const bCreated = toValidDate(b.createdAt)?.getTime() ?? bDate;
-        if (bCreated !== aCreated) return bCreated - aCreated;
-        return (b.id || '').localeCompare(a.id || '');
-    };
-
     // Determine strictly latest value-affecting log per holding BEFORE filters
     const latestValueLogIdByHolding = new Map<string, string>();
     const logsByHolding = new Map<string, InvestmentLog[]>();
@@ -1826,22 +1850,14 @@ export function projectInvestmentHistory(
     }
 
     for (const [holdingId, hLogs] of logsByHolding.entries()) {
-        const valueAffecting = hLogs
-            .filter(
-                l =>
-                    l.type === 'contribution' ||
-                    l.type === 'withdrawal' ||
-                    l.type === 'valuation_update' ||
-                    (l.type === 'dividend' && l.reinvestIntoValue === true)
-            )
-            .sort(compareDesc);
-        if (valueAffecting.length > 0 && valueAffecting[0].id) {
-            latestValueLogIdByHolding.set(holdingId, valueAffecting[0].id);
+        const latestId = findLatestValueAffectingLogId(hLogs);
+        if (latestId) {
+            latestValueLogIdByHolding.set(holdingId, latestId);
         }
     }
 
     const sortOrder = filters.sortOrder ?? 'desc';
-    const sorted = [...logs].sort((a, b) => (sortOrder === 'asc' ? -compareDesc(a, b) : compareDesc(a, b)));
+    const sorted = [...logs].sort((a, b) => (sortOrder === 'asc' ? -compareInvestmentLogsDesc(a, b) : compareInvestmentLogsDesc(a, b)));
 
     const projected: ProjectedInvestmentHistoryItem[] = [];
     const searchLower = filters.searchQuery?.trim().toLowerCase() || '';
@@ -1937,6 +1953,12 @@ export function projectInvestmentHistory(
                 }
                 : undefined;
 
+        const editDisabledReason = isValuation
+            ? 'Valuation updates are point-in-time snapshots and cannot be edited. Record a new valuation update instead.'
+            : !holdingExists
+                ? 'The parent holding for this event no longer exists.'
+                : undefined;
+
         projected.push({
             log,
             id: log.id || '',
@@ -1963,16 +1985,14 @@ export function projectInvestmentHistory(
             syncBadgeLabel,
             isLatestValueAffectingLog,
             capabilities: {
-                canEdit: !isValuation,
+                canEdit: !isValuation && holdingExists,
                 canEditAccountLink: !isValuation && linkageState !== 'legacy_linked',
                 canEditType: !isValuation && linkageState !== 'legacy_linked',
                 canEditFee: !isValuation && linkageState !== 'legacy_linked',
                 canDelete: true,
                 deleteReversesAccount: !isValuation && linkageState === 'bidirectionally_linked',
                 deleteReversesHoldingValue,
-                ...(isValuation
-                    ? { editDisabledReason: 'Valuation updates are point-in-time snapshots and cannot be edited. Record a new valuation update instead.' }
-                    : {})
+                ...(editDisabledReason ? { editDisabledReason } : {})
             },
             ...(legacyNotice ? { legacyNotice } : {})
         });

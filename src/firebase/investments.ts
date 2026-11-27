@@ -43,6 +43,7 @@ import { db } from './config';
 import { cleanFirestoreData } from './helpers';
 import {
     classifyInvestmentLogLinkage,
+    findLatestValueAffectingLogId,
     planInvestmentHoldingDeleteGuard,
     planInvestmentLogCreate,
     planInvestmentLogDelete,
@@ -427,12 +428,25 @@ export const deleteInvestmentHolding = async (userId: string, holdingId: string)
             throw new Error(guard.reason || 'Cannot delete holding while Home-synced investment events exist.');
         }
 
-        const batch = writeBatch(db);
-        batch.delete(holdingRef);
-        for (const deletableLogId of guard.deletableLogIds) {
-            batch.delete(doc(db, 'users', userId, 'investment_logs', deletableLogId));
+        const BATCH_CHUNK_SIZE = 450;
+        if (guard.deletableLogIds.length === 0) {
+            const batch = writeBatch(db);
+            batch.delete(holdingRef);
+            await batch.commit();
+        } else {
+            for (let i = 0; i < guard.deletableLogIds.length; i += BATCH_CHUNK_SIZE) {
+                const chunk = guard.deletableLogIds.slice(i, i + BATCH_CHUNK_SIZE);
+                const batch = writeBatch(db);
+                for (const deletableLogId of chunk) {
+                    batch.delete(doc(db, 'users', userId, 'investment_logs', deletableLogId));
+                }
+                const isFinalChunk = i + BATCH_CHUNK_SIZE >= guard.deletableLogIds.length;
+                if (isFinalChunk) {
+                    batch.delete(holdingRef);
+                }
+                await batch.commit();
+            }
         }
-        await batch.commit();
     } catch (err) {
         console.error('Error deleting investment holding:', err);
         throw err;
@@ -663,15 +677,24 @@ export const updateInvestmentLog = async (
     try {
         const candidateAccountId = updates.sourceAccountId?.trim();
         if (candidateAccountId) {
-            const childCheckQuery = query(
-                collection(db, 'users', userId, 'accounts'),
-                where('parentAccountId', '==', candidateAccountId)
+            const preSnap = await getDoc(doc(db, 'users', userId, 'investment_logs', logId));
+            const preLog = preSnap.exists() ? hydrateInvestmentLog(preSnap) : null;
+            const isUnchangedLegacyLinked = Boolean(
+                preLog &&
+                classifyInvestmentLogLinkage(preLog) === 'legacy_linked' &&
+                candidateAccountId === (preLog.sourceAccountId || '')
             );
-            const childCheckSnap = await getDocs(childCheckQuery);
-            if (!childCheckSnap.empty) {
-                throw new Error(
-                    'Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.'
+            if (!isUnchangedLegacyLinked) {
+                const childCheckQuery = query(
+                    collection(db, 'users', userId, 'accounts'),
+                    where('parentAccountId', '==', candidateAccountId)
                 );
+                const childCheckSnap = await getDocs(childCheckQuery);
+                if (!childCheckSnap.empty) {
+                    throw new Error(
+                        'Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.'
+                    );
+                }
             }
         }
 
@@ -693,8 +716,14 @@ export const updateInvestmentLog = async (
 
             const oldLinkageState = classifyInvestmentLogLinkage(oldLog);
             const nextSourceAccountId = 'sourceAccountId' in updates
-                ? (updates.sourceAccountId || undefined)
+                ? (updates.sourceAccountId?.trim() || undefined)
                 : oldLog.sourceAccountId;
+
+            if (oldLinkageState === 'legacy_linked' && (nextSourceAccountId || '') !== (oldLog.sourceAccountId || '')) {
+                throw new Error(
+                    'Cannot change or unlink the linked account on a pre-upgrade legacy investment event. Keep the current account to update holding figures, or delete and re-record cleanly.'
+                );
+            }
 
             const accountSnapMap = new Map<string, DocumentSnapshot>();
             const readAccountSnap = async (accId?: string) => {
@@ -706,7 +735,7 @@ export const updateInvestmentLog = async (
             if (oldLinkageState === 'bidirectionally_linked' && oldLog.sourceAccountId) {
                 await readAccountSnap(oldLog.sourceAccountId);
             }
-            if (nextSourceAccountId) {
+            if (oldLinkageState !== 'legacy_linked' && nextSourceAccountId) {
                 await readAccountSnap(nextSourceAccountId);
             }
 
@@ -723,7 +752,9 @@ export const updateInvestmentLog = async (
             }
 
             // Validate merged raw input against fresh account & holding snapshots
-            const newAccSnap = nextSourceAccountId ? accountSnapMap.get(nextSourceAccountId) : undefined;
+            const newAccSnap = oldLinkageState !== 'legacy_linked' && nextSourceAccountId
+                ? accountSnapMap.get(nextSourceAccountId)
+                : undefined;
             const newAccData = newAccSnap ? assertNonCreditLeafAccountSnap(newAccSnap) : undefined;
             const oldAccData = oldLog.sourceAccountId
                 ? (accountSnapMap.get(oldLog.sourceAccountId)?.data() as Account | undefined)
@@ -867,22 +898,7 @@ export const deleteInvestmentLog = async (
             const logsSnap = await getDocs(logsQuery);
             const hLogs: InvestmentLog[] = [];
             logsSnap.forEach(d => hLogs.push(hydrateInvestmentLog(d)));
-            const valueAffecting = hLogs
-                .filter(
-                    l =>
-                        l.type === 'contribution' ||
-                        l.type === 'withdrawal' ||
-                        l.type === 'valuation_update' ||
-                        (l.type === 'dividend' && l.reinvestIntoValue === true)
-                )
-                .sort((a, b) => {
-                    const diff = b.date.getTime() - a.date.getTime();
-                    if (diff !== 0) return diff;
-                    const createdDiff = (b.createdAt?.getTime() ?? b.date.getTime()) - (a.createdAt?.getTime() ?? a.date.getTime());
-                    if (createdDiff !== 0) return createdDiff;
-                    return (b.id || '').localeCompare(a.id || '');
-                });
-            isLatestValueAffectingLog = valueAffecting[0]?.id === logId;
+            isLatestValueAffectingLog = findLatestValueAffectingLogId(hLogs) === logId;
         }
 
         return await runTransaction(db, async (txn) => {
