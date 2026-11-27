@@ -40,3 +40,12 @@ export type {
     PreparedDebtSettlementReversal,
     PreparedDebtSettlementUpdate
 } from './debtSettlements';
+
+export {
+    prepareInvestmentReversalInTx,
+    applyInvestmentReversalInTx
+} from './investments';
+export type {
+    InvestmentLogMutationResult,
+    PreparedInvestmentReversal
+} from './investments';

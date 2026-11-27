@@ -1,0 +1,1227 @@
+/**
+ * @purpose TDD unit & invariant tests for the AGE-47 deep investment ledger seam,
+ *          covering all 6 Migration Tier M1 Named Legacy States (L1–L6) across Read/Edit/Delete/Duplicate,
+ *          bidirectional create/edit/delete conservation, 8-decimal satoshi precision, stale-tab defenses,
+ *          Home SOA projection, structural edit locks, duplicate FK sanitization, holding delete guards,
+ *          and extended buildAccountSelectOptions hierarchy keys.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+    roundCurrency2,
+    roundQuantity8,
+    formatQuantity8,
+    computeImpliedUnitPrice,
+    classifyInvestmentLogLinkage,
+    isInvestmentLinkedTransaction,
+    isLegacyHomeInvestmentTransaction,
+    isInvestmentProtectedTransaction,
+    formatInvestmentTransactionDetails,
+    validateInvestmentLogInput,
+    planInvestmentLogCreate,
+    planInvestmentLogEdit,
+    planInvestmentLogDelete,
+    planInvestmentHoldingDeleteGuard,
+    assertSafeInvestmentTransactionUpdate,
+    projectInvestmentHistory,
+    formatInvestmentLogNetPreview
+} from '../src/utils/investmentLedger.ts';
+import { projectSoaLedgerRow } from '../src/utils/ledgerProjection.ts';
+import {
+    sanitizeDuplicateTransactionDraft,
+    validateDraftRow
+} from '../src/utils/validators.ts';
+import { buildAccountSelectOptions } from '../src/utils/accountHierarchy.ts';
+
+const BASE_ACCOUNTS = [
+    { id: 'acc_bpi_grp', userId: 'u1', name: 'BPI', type: 'bank', balance: 0 },
+    { id: 'acc_bpi', userId: 'u1', name: 'BPI Personal', type: 'bank', balance: 100000, parentAccountId: 'acc_bpi_grp' },
+    { id: 'acc_bpi_cc', userId: 'u1', name: 'BPI Amore', type: 'credit', balance: 5000, parentAccountId: 'acc_bpi_grp' },
+    { id: 'acc_gcash', userId: 'u1', name: 'GCash', type: 'wallet', balance: 25000 }
+];
+
+const BASE_CATEGORIES = [
+    { id: 'cat_tx_fees', userId: 'u1', name: 'Transaction Fees', type: 'expense' },
+    { id: 'cat_bank_fees', userId: 'u1', name: 'Bank Charges', type: 'expense' },
+    { id: 'cat_food', userId: 'u1', name: 'Food & Dining', type: 'expense' }
+];
+
+test('T1. Named Legacy State L1 (holding_only): Read, Edit (unlinked & upgrade to linked), and Delete', () => {
+    const holding = {
+        id: 'h_mp2',
+        userId: 'u1',
+        name: 'Pag-IBIG MP2',
+        categoryId: 'cat_inv_1',
+        categoryName: 'Savings',
+        institution: 'Pag-IBIG Fund',
+        totalInvested: 15000,
+        currentValue: 18000
+    };
+
+    const oldLog = {
+        id: 'l_only_1',
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 5000,
+        sourceAccountId: undefined,
+        transactionId: undefined,
+        date: new Date('2026-10-01T10:00:00Z'),
+        createdAt: new Date('2026-10-01T10:00:00Z')
+    };
+
+    // Read
+    const history = projectInvestmentHistory([oldLog], [holding]);
+    assert.strictEqual(history.length, 1);
+    assert.strictEqual(history[0].linkageState, 'holding_only');
+    assert.strictEqual(history[0].syncBadgeLabel, 'Holding Only');
+    assert.strictEqual(history[0].capabilities.canEdit, true);
+    assert.strictEqual(history[0].capabilities.canEditAccountLink, true);
+    assert.strictEqual(history[0].capabilities.deleteReversesAccount, false);
+    assert.strictEqual(history[0].legacyNotice, undefined);
+
+    // Edit still unlinked -> amount 5000 -> 6500
+    const editUnlinkedVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 6500,
+        date: '2026-10-01',
+        note: 'Topped up'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES, currentHolding: holding, previousLog: oldLog });
+    assert.strictEqual(editUnlinkedVal.isValid, true);
+
+    const editUnlinkedPlan = planInvestmentLogEdit(oldLog, editUnlinkedVal.sanitizedData, holding);
+    assert.strictEqual(editUnlinkedPlan.previousLinkageState, 'holding_only');
+    assert.strictEqual(editUnlinkedPlan.nextLinkageState, 'holding_only');
+    assert.strictEqual(editUnlinkedPlan.holdingUpdate.totalInvested, 16500);
+    assert.strictEqual(editUnlinkedPlan.holdingUpdate.currentValue, 19500);
+    assert.deepStrictEqual(editUnlinkedPlan.accountDeltas, []);
+    assert.deepStrictEqual(editUnlinkedPlan.txMutations, []);
+
+    // Edit upgrading holding_only -> bidirectionally_linked with fee 50
+    const editUpgradeVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 6500,
+        fee: 50,
+        sourceAccountId: 'acc_bpi',
+        date: '2026-10-01'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES, currentHolding: holding, previousLog: oldLog });
+    assert.strictEqual(editUpgradeVal.isValid, true);
+
+    const upgradePlan = planInvestmentLogEdit(oldLog, editUpgradeVal.sanitizedData, holding, {
+        newAccountType: 'bank',
+        nextPrincipalTxId: 'tx_p_up',
+        nextFeeTxId: 'tx_f_up'
+    });
+    assert.strictEqual(upgradePlan.nextLinkageState, 'bidirectionally_linked');
+    assert.deepStrictEqual(upgradePlan.accountDeltas, [{ accountId: 'acc_bpi', accountName: 'BPI Personal', delta: -6550 }]);
+    assert.strictEqual(upgradePlan.txMutations.length, 2);
+    assert.strictEqual(upgradePlan.txMutations[0].action, 'create');
+    assert.strictEqual(upgradePlan.txMutations[0].txId, 'tx_p_up');
+    assert.strictEqual(upgradePlan.txMutations[0].payload.investmentLogId, 'l_only_1');
+    assert.strictEqual(upgradePlan.txMutations[1].action, 'create');
+    assert.strictEqual(upgradePlan.txMutations[1].txId, 'tx_f_up');
+    assert.strictEqual(upgradePlan.logUpdates.transactionId, 'tx_p_up');
+    assert.strictEqual(upgradePlan.logUpdates.feeTransactionId, 'tx_f_up');
+
+    // Delete holding_only
+    const delPlan = planInvestmentLogDelete(oldLog, holding);
+    assert.strictEqual(delPlan.linkageState, 'holding_only');
+    assert.strictEqual(delPlan.holdingUpdate.hasChanges, true);
+    assert.strictEqual(delPlan.holdingUpdate.totalInvested, 10000);
+    assert.strictEqual(delPlan.holdingUpdate.currentValue, 13000);
+    assert.strictEqual(delPlan.accountDelta, undefined);
+    assert.deepStrictEqual(delPlan.deleteTransactionIds, []);
+});
+
+test('T2. Named Legacy State L2 (legacy_linked): Read capabilities & guarded Edit (never touches Account or Home tx)', () => {
+    const holding = {
+        id: 'h_mp2',
+        userId: 'u1',
+        name: 'Pag-IBIG MP2',
+        categoryId: 'cat_inv_1',
+        categoryName: 'Savings',
+        institution: 'Pag-IBIG Fund',
+        totalInvested: 20000,
+        currentValue: 22000
+    };
+
+    const legacyLog = {
+        id: 'l_leg',
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 10000,
+        fee: 50,
+        feeCategory: 'Transaction Fees',
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        transactionId: undefined,
+        date: new Date('2026-09-15T10:00:00Z'),
+        createdAt: new Date('2026-09-15T10:00:00Z')
+    };
+
+    assert.strictEqual(classifyInvestmentLogLinkage(legacyLog), 'legacy_linked');
+
+    // Read
+    const history = projectInvestmentHistory([legacyLog], [holding]);
+    assert.strictEqual(history[0].linkageState, 'legacy_linked');
+    assert.strictEqual(history[0].syncBadgeLabel, 'Legacy Sync');
+    assert.strictEqual(history[0].capabilities.canEdit, true);
+    assert.strictEqual(history[0].capabilities.canEditAccountLink, false);
+    assert.strictEqual(history[0].capabilities.canEditType, false);
+    assert.strictEqual(history[0].capabilities.canEditFee, false);
+    assert.strictEqual(history[0].capabilities.deleteReversesAccount, false);
+    assert.strictEqual(history[0].legacyNotice?.code, 'LEGACY_LINKED_LOG');
+
+    // Allowed edit: amount 10000 -> 12000 keeping account/type/fee identical
+    const validEdit = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 12000,
+        fee: 50,
+        sourceAccountId: 'acc_bpi',
+        date: '2026-09-15',
+        note: 'Corrected amount'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES, currentHolding: holding, previousLog: legacyLog });
+    assert.strictEqual(validEdit.isValid, true);
+
+    const editPlan = planInvestmentLogEdit(legacyLog, validEdit.sanitizedData, holding);
+    assert.strictEqual(editPlan.previousLinkageState, 'legacy_linked');
+    assert.strictEqual(editPlan.nextLinkageState, 'legacy_linked');
+    assert.strictEqual(editPlan.holdingUpdate.totalInvested, 22000);
+    assert.strictEqual(editPlan.holdingUpdate.currentValue, 24000);
+    assert.deepStrictEqual(editPlan.accountDeltas, []);
+    assert.deepStrictEqual(editPlan.txMutations, []);
+    assert.strictEqual(editPlan.legacyNotice?.code, 'LEGACY_LINKED_EDIT');
+
+    // Blocked edits: account change, type change, fee change
+    const swapAccVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 10000,
+        fee: 50,
+        sourceAccountId: 'acc_gcash',
+        date: '2026-09-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
+    assert.throws(
+        () => planInvestmentLogEdit(legacyLog, swapAccVal.sanitizedData, holding),
+        /pre-upgrade legacy investment event/i
+    );
+
+    const changeTypeVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'withdrawal',
+        amount: 10000,
+        fee: 50,
+        sourceAccountId: 'acc_bpi',
+        date: '2026-09-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
+    assert.throws(
+        () => planInvestmentLogEdit(legacyLog, changeTypeVal.sanitizedData, holding),
+        /event type on a pre-upgrade legacy/i
+    );
+
+    const changeFeeVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 10000,
+        fee: 100,
+        sourceAccountId: 'acc_bpi',
+        date: '2026-09-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
+    assert.throws(
+        () => planInvestmentLogEdit(legacyLog, changeFeeVal.sanitizedData, holding),
+        /transaction fee on a pre-upgrade legacy/i
+    );
+});
+
+test('T3. Named Legacy State L2 (legacy_linked): Delete reverses Holding + Log ONLY (zero Account or Home tx writes)', () => {
+    const holding = {
+        totalInvested: 20000,
+        currentValue: 22000
+    };
+    const legacyLog = {
+        id: 'l_leg',
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 10000,
+        fee: 50,
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        transactionId: undefined,
+        date: new Date('2026-09-15T10:00:00Z')
+    };
+
+    const delPlan = planInvestmentLogDelete(legacyLog, holding, { accountType: 'bank' });
+    assert.strictEqual(delPlan.linkageState, 'legacy_linked');
+    assert.strictEqual(delPlan.holdingUpdate.hasChanges, true);
+    assert.strictEqual(delPlan.holdingUpdate.totalInvested, 10000);
+    assert.strictEqual(delPlan.holdingUpdate.currentValue, 12000);
+    assert.strictEqual(delPlan.accountDelta, undefined);
+    assert.deepStrictEqual(delPlan.deleteTransactionIds, []);
+    assert.strictEqual(delPlan.legacyNotice?.code, 'LEGACY_LINKED_DELETE');
+});
+
+test('T4. Named Legacy State L4 (legacy_home_investment_tx): Read projection, Edit structural lock, and Duplicate sanitization', () => {
+    const legacyTx = {
+        id: 'tx_leg',
+        userId: 'u1',
+        type: 'expense',
+        amount: 9050,
+        category: 'Investments',
+        account: 'BPI Personal',
+        accountId: 'acc_bpi',
+        note: 'Investment contribution to Bitcoin',
+        date: new Date('2026-10-10T10:00:00Z')
+    };
+
+    assert.strictEqual(isInvestmentLinkedTransaction(legacyTx), false);
+    assert.strictEqual(isLegacyHomeInvestmentTransaction(legacyTx), true);
+    assert.strictEqual(isInvestmentProtectedTransaction(legacyTx), true);
+
+    const row = projectSoaLedgerRow(legacyTx, 0, BASE_CATEGORIES);
+    assert.strictEqual(row.name, 'Investments');
+    assert.strictEqual(row.transactionDetails, '—');
+    assert.strictEqual(row.badges.investmentBadgeLabel, 'Investment');
+
+    // Structural mutations rejected
+    assert.throws(
+        () => assertSafeInvestmentTransactionUpdate(legacyTx, { amount: 9100 }),
+        /amount/i
+    );
+    assert.throws(
+        () => assertSafeInvestmentTransactionUpdate(legacyTx, { accountId: 'acc_gcash' }),
+        /account/i
+    );
+    assert.throws(
+        () => assertSafeInvestmentTransactionUpdate(legacyTx, { category: 'Food & Dining' }),
+        /category/i
+    );
+    assert.throws(
+        () => assertSafeInvestmentTransactionUpdate(legacyTx, { type: 'income' }),
+        /type/i
+    );
+    assert.throws(
+        () => assertSafeInvestmentTransactionUpdate(legacyTx, { date: new Date('2026-10-11T10:00:00Z') }),
+        /date/i
+    );
+
+    // Safe metadata updates permitted
+    assert.doesNotThrow(() =>
+        assertSafeInvestmentTransactionUpdate(legacyTx, {
+            note: 'Edited note',
+            transactionDetails: 'BTC DCA'
+        })
+    );
+
+    // Duplicate resets category & strips investment fields
+    const dup = sanitizeDuplicateTransactionDraft(legacyTx);
+    assert.strictEqual(dup.id, undefined);
+    assert.strictEqual(dup.category, '');
+    assert.strictEqual(dup.categoryId, undefined);
+    assert.strictEqual(dup.investmentLogId, undefined);
+    assert.strictEqual(dup.investmentHoldingId, undefined);
+    assert.strictEqual(dup.investmentHoldingName, undefined);
+    assert.strictEqual(dup.investmentEventType, undefined);
+    assert.strictEqual(dup.investmentLegRole, undefined);
+    assert.strictEqual(dup.investmentQuantityDelta, undefined);
+});
+
+test('T5. Named Legacy State L5 (legacy_valuation_update): Read capabilities, Edit block, and Audit-only Delete', () => {
+    const holding = {
+        id: 'h_mp2',
+        userId: 'u1',
+        name: 'Pag-IBIG MP2',
+        categoryId: 'c1',
+        categoryName: 'Savings',
+        institution: 'Pag-IBIG',
+        totalInvested: 45000,
+        currentValue: 50000
+    };
+    const legacyVal = {
+        id: 'l_val_old',
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'valuation_update',
+        amount: 50000,
+        previousCurrentValue: undefined,
+        date: new Date('2026-10-20T10:00:00Z')
+    };
+
+    const history = projectInvestmentHistory([legacyVal], [holding]);
+    assert.strictEqual(history[0].syncBadgeLabel, 'Valuation');
+    assert.strictEqual(history[0].capabilities.canEdit, false);
+    assert.strictEqual(history[0].capabilities.canDelete, true);
+    assert.strictEqual(history[0].capabilities.deleteReversesHoldingValue, false);
+
+    assert.throws(
+        () => planInvestmentLogEdit(legacyVal, {
+            userId: 'u1',
+            holdingId: 'h_mp2',
+            holdingName: 'Pag-IBIG MP2',
+            type: 'contribution',
+            amount: 50000,
+            fee: 0,
+            reinvestIntoValue: false,
+            date: new Date('2026-10-20T10:00:00Z')
+        }, holding),
+        /valuation updates cannot be edited/i
+    );
+
+    const delPlan = planInvestmentLogDelete(legacyVal, holding, { isLatestValueAffectingLog: true });
+    assert.strictEqual(delPlan.holdingUpdate.hasChanges, false);
+    assert.strictEqual(delPlan.affectsHoldingValue, false);
+    assert.strictEqual(delPlan.legacyNotice?.code, 'VALUATION_AUDIT_ONLY_DELETE');
+});
+
+test('T6. Modern Valuation Update (with previousCurrentValue): Reverses ONLY when strictly latest and currentValue matches', () => {
+    const modernVal = {
+        id: 'l_val_new',
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'valuation_update',
+        amount: 55000,
+        previousCurrentValue: 48000,
+        date: new Date('2026-11-01T10:00:00Z')
+    };
+
+    // Case A: Latest and matches holding.currentValue === 55000 -> reverses to 48000
+    const revPlan = planInvestmentLogDelete(modernVal, { totalInvested: 40000, currentValue: 55000 }, {
+        isLatestValueAffectingLog: true
+    });
+    assert.strictEqual(revPlan.holdingUpdate.hasChanges, true);
+    assert.strictEqual(revPlan.holdingUpdate.currentValue, 48000);
+    assert.strictEqual(revPlan.affectsHoldingValue, true);
+    assert.strictEqual(revPlan.legacyNotice, undefined);
+
+    // Case B1: Not latest (superseded by another log)
+    const supersededPlan = planInvestmentLogDelete(modernVal, { totalInvested: 40000, currentValue: 55000 }, {
+        isLatestValueAffectingLog: false
+    });
+    assert.strictEqual(supersededPlan.holdingUpdate.hasChanges, false);
+    assert.strictEqual(supersededPlan.affectsHoldingValue, false);
+    assert.strictEqual(supersededPlan.legacyNotice?.code, 'VALUATION_AUDIT_ONLY_DELETE');
+
+    // Case B2: Latest flag true, but holding.currentValue drifted (e.g. 60000 after later manual edit)
+    const driftedPlan = planInvestmentLogDelete(modernVal, { totalInvested: 40000, currentValue: 60000 }, {
+        isLatestValueAffectingLog: true
+    });
+    assert.strictEqual(driftedPlan.holdingUpdate.hasChanges, false);
+    assert.strictEqual(driftedPlan.affectsHoldingValue, false);
+    assert.strictEqual(driftedPlan.legacyNotice?.code, 'VALUATION_AUDIT_ONLY_DELETE');
+});
+
+test('T7. Named Legacy State L6 (legacy_holding_no_quantity): Omits quantity when blank, initializes cleanly, blocks withdrawal', () => {
+    const holdingNoQty = {
+        id: 'h_mp2',
+        userId: 'u1',
+        name: 'Pag-IBIG MP2',
+        totalInvested: 50000,
+        currentValue: 52000,
+        quantity: undefined
+    };
+
+    // Contribution without quantityDelta leaves holdingUpdate.quantity undefined (never writes 0)
+    const noQtyVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 5000,
+        date: '2026-11-10'
+    }, { currentHolding: holdingNoQty });
+    assert.strictEqual(noQtyVal.isValid, true);
+    const noQtyPlan = planInvestmentLogCreate(noQtyVal.sanitizedData, holdingNoQty, { logId: 'l1' });
+    assert.strictEqual(noQtyPlan.holdingUpdate.quantity, undefined);
+    assert.strictEqual('quantity' in noQtyPlan.holdingUpdate, false);
+
+    // Contribution WITH quantityDelta initializes holding.quantity and derives unitPrice
+    const withQtyVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'contribution',
+        amount: 50000,
+        quantityDelta: '0.0025',
+        date: '2026-11-10'
+    }, { currentHolding: holdingNoQty });
+    assert.strictEqual(withQtyVal.isValid, true);
+    const withQtyPlan = planInvestmentLogCreate(withQtyVal.sanitizedData, holdingNoQty, { logId: 'l2' });
+    assert.strictEqual(withQtyPlan.holdingUpdate.quantity, 0.0025);
+    assert.strictEqual(withQtyPlan.logPayload.unitPrice, 20000000);
+
+    // Withdrawal with quantityDelta on undefined quantity is rejected (0 available)
+    const wdrQtyVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_mp2',
+        holdingName: 'Pag-IBIG MP2',
+        type: 'withdrawal',
+        amount: 5000,
+        quantityDelta: '0.001',
+        date: '2026-11-10'
+    }, { currentHolding: holdingNoQty });
+    assert.strictEqual(wdrQtyVal.isValid, false);
+    assert.match(wdrQtyVal.errors.quantityDelta, /exceeds available holding units \(0\)/i);
+});
+
+test('T8. 8-Decimal Satoshi Precision & Zero Scientific Notation across Create -> Edit -> Delete', () => {
+    assert.strictEqual(roundCurrency2(10.005), 10.01);
+    assert.strictEqual(roundCurrency2(-0), 0);
+    assert.strictEqual(roundQuantity8(0.08045093 + 0.0001 - 0.0001), 0.08045093);
+    assert.strictEqual(formatQuantity8(1e-7), '0.0000001');
+    assert.strictEqual(formatQuantity8(1e-8), '0.00000001');
+    assert.strictEqual(formatQuantity8(1000), '1000');
+    assert.strictEqual(formatQuantity8(0.5000), '0.5');
+    assert.strictEqual(formatQuantity8(null), '0');
+    assert.strictEqual(computeImpliedUnitPrice(10000, 0.0025), 4000000);
+    assert.strictEqual(computeImpliedUnitPrice(10000, undefined), undefined);
+
+    // Full Create -> Edit -> Delete cycle starting from 0.08045093 BTC
+    let holding = { totalInvested: 300000, currentValue: 350000, quantity: 0.08045093, symbol: 'BTC', name: 'Bitcoin' };
+
+    const cVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 1000,
+        quantityDelta: '0.0001',
+        date: '2026-11-12'
+    }, { currentHolding: holding });
+    const cPlan = planInvestmentLogCreate(cVal.sanitizedData, holding, { logId: 'l_btc_1' });
+    assert.strictEqual(cPlan.holdingUpdate.quantity, 0.08055093);
+
+    const createdLog = { id: 'l_btc_1', ...cPlan.logPayload };
+    holding = { ...holding, ...cPlan.holdingUpdate };
+
+    const eVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 2000,
+        quantityDelta: '0.0002',
+        date: '2026-11-12'
+    }, { currentHolding: holding, previousLog: createdLog });
+    const ePlan = planInvestmentLogEdit(createdLog, eVal.sanitizedData, holding);
+    assert.strictEqual(ePlan.holdingUpdate.quantity, 0.08065093);
+
+    const editedLog = { ...createdLog, ...ePlan.logUpdates };
+    holding = { ...holding, ...ePlan.holdingUpdate };
+
+    const dPlan = planInvestmentLogDelete(editedLog, holding);
+    assert.strictEqual(dPlan.holdingUpdate.quantity, 0.08045093);
+});
+
+test('T9. Bidirectional Create Plan (L3) with Units, Fee, Pre-allocated FKs, and Rich Home SOA Fields', () => {
+    const holding = {
+        id: 'h_btc',
+        name: 'Bitcoin',
+        symbol: 'BTC',
+        totalInvested: 100000,
+        currentValue: 120000,
+        quantity: 0.025
+    };
+    const val = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 10000,
+        fee: 50,
+        feeCategory: 'Transaction Fees',
+        quantityDelta: '0.0025',
+        sourceAccountId: 'acc_bpi',
+        date: '2026-11-15',
+        note: 'Weekly stack'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES, currentHolding: holding });
+    assert.strictEqual(val.isValid, true);
+
+    const plan = planInvestmentLogCreate(val.sanitizedData, holding, {
+        logId: 'log_1',
+        principalTxId: 'tx_p1',
+        feeTxId: 'tx_f1'
+    });
+
+    assert.strictEqual(plan.linkageState, 'bidirectionally_linked');
+    assert.strictEqual(plan.logPayload.transactionId, 'tx_p1');
+    assert.strictEqual(plan.logPayload.feeTransactionId, 'tx_f1');
+    assert.strictEqual(plan.logPayload.unitPrice, 4000000);
+    assert.strictEqual(plan.logPayload.quantityDelta, 0.0025);
+    assert.strictEqual(plan.holdingUpdate.totalInvested, 110000);
+    assert.strictEqual(plan.holdingUpdate.currentValue, 130000);
+    assert.strictEqual(plan.holdingUpdate.quantity, 0.0275);
+    assert.strictEqual(plan.accountDelta.netBalanceDelta, -10050);
+
+    assert.ok(plan.principalTransaction);
+    assert.strictEqual(plan.principalTransaction.id, 'tx_p1');
+    assert.strictEqual(plan.principalTransaction.merchant, 'Bitcoin');
+    assert.strictEqual(plan.principalTransaction.transactionDetails, 'Contribution · +0.0025 BTC');
+    assert.strictEqual(plan.principalTransaction.category, 'Investments');
+    assert.strictEqual(plan.principalTransaction.investmentLogId, 'log_1');
+    assert.strictEqual(plan.principalTransaction.investmentHoldingId, 'h_btc');
+    assert.strictEqual(plan.principalTransaction.investmentHoldingName, 'Bitcoin');
+    assert.strictEqual(plan.principalTransaction.investmentEventType, 'contribution');
+    assert.strictEqual(plan.principalTransaction.investmentLegRole, 'principal');
+    assert.strictEqual(plan.principalTransaction.investmentQuantityDelta, 0.0025);
+
+    assert.ok(plan.feeTransaction);
+    assert.strictEqual(plan.feeTransaction.id, 'tx_f1');
+    assert.strictEqual(plan.feeTransaction.merchant, 'Bitcoin');
+    assert.strictEqual(plan.feeTransaction.transactionDetails, 'Fee · Bitcoin');
+    assert.strictEqual(plan.feeTransaction.category, 'Transaction Fees');
+    assert.strictEqual(plan.feeTransaction.investmentLogId, 'log_1');
+    assert.strictEqual(plan.feeTransaction.investmentLegRole, 'fee');
+    assert.strictEqual(plan.feeTransaction.investmentQuantityDelta, undefined);
+
+    assert.strictEqual(
+        formatInvestmentTransactionDetails({ type: 'dividend', holdingName: 'Bitcoin', legRole: 'principal' }),
+        'Dividend'
+    );
+});
+
+test('T10. Dividend Modes: Linked Cash Payout vs Unlinked DRIP/Staking (reinvestIntoValue)', () => {
+    const holding = { name: 'Bitcoin', symbol: 'BTC', totalInvested: 100000, currentValue: 120000, quantity: 0.03 };
+
+    // (a) Linked cash dividend (reinvestIntoValue: false, amount 1000, fee 50, quantityDelta 0)
+    const cashDivVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'dividend',
+        amount: 1000,
+        fee: 50,
+        quantityDelta: 0,
+        reinvestIntoValue: false,
+        sourceAccountId: 'acc_bpi',
+        date: '2026-11-16'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES, currentHolding: holding });
+    assert.strictEqual(cashDivVal.isValid, true);
+    const cashDivPlan = planInvestmentLogCreate(cashDivVal.sanitizedData, holding, {
+        logId: 'l_div_1',
+        principalTxId: 'tx_div_p',
+        feeTxId: 'tx_div_f'
+    });
+    assert.strictEqual(cashDivPlan.holdingUpdate.hasChanges, false);
+    assert.strictEqual(cashDivPlan.accountDelta.netBalanceDelta, 950);
+
+    // (b) Linked dividend with reinvestIntoValue: true is REJECTED
+    const badReinvest = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'dividend',
+        amount: 1000,
+        reinvestIntoValue: true,
+        sourceAccountId: 'acc_bpi',
+        date: '2026-11-16'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES, currentHolding: holding });
+    assert.strictEqual(badReinvest.isValid, false);
+    assert.ok(badReinvest.errors.reinvestIntoValue);
+
+    // (c) Unlinked DRIP/staking dividend with reinvestIntoValue: true and quantityDelta: '0.00025'
+    const dripVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'dividend',
+        amount: 1200,
+        quantityDelta: '0.00025',
+        reinvestIntoValue: true,
+        sourceAccountId: '',
+        date: '2026-11-16'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES, currentHolding: holding });
+    assert.strictEqual(dripVal.isValid, true);
+    const dripPlan = planInvestmentLogCreate(dripVal.sanitizedData, holding, { logId: 'l_drip_1' });
+    assert.strictEqual(dripPlan.holdingUpdate.hasChanges, true);
+    assert.strictEqual(dripPlan.holdingUpdate.totalInvested, 100000);
+    assert.strictEqual(dripPlan.holdingUpdate.currentValue, 121200);
+    assert.strictEqual(dripPlan.holdingUpdate.quantity, 0.03025);
+    assert.deepStrictEqual(dripPlan.ledgerTransactions, []);
+
+    const preview = formatInvestmentLogNetPreview({
+        type: 'dividend',
+        amount: 1200,
+        quantityDelta: '0.00025',
+        holdingSymbol: 'BTC',
+        reinvestIntoValue: true
+    });
+    assert.strictEqual(preview.summaryText, 'Reinvested dividend (+Holding Value, no bank sync)');
+    assert.strictEqual(preview.quantityDelta, 0.00025);
+    assert.strictEqual(preview.impliedUnitPrice, 4800000);
+    assert.ok(preview.unitPreviewText?.includes('+0.00025 BTC'));
+});
+
+test('T11. Edit Conservation: Fee 0 <-> >0 Toggle creates/deletes fee Transaction cleanly', () => {
+    const holding = { name: 'Bitcoin', symbol: 'BTC', totalInvested: 100000, currentValue: 100000, quantity: 0.025 };
+
+    // (a) fee 0 -> 50
+    const oldLogNoFee = {
+        id: 'l_e1',
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 10000,
+        fee: 0,
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        transactionId: 'tx_p1',
+        date: new Date('2026-11-15T10:00:00Z')
+    };
+    const addFeeVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 10000,
+        fee: 50,
+        feeCategory: 'Transaction Fees',
+        sourceAccountId: 'acc_bpi',
+        date: '2026-11-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
+    const addFeePlan = planInvestmentLogEdit(oldLogNoFee, addFeeVal.sanitizedData, holding, {
+        oldAccountType: 'bank',
+        newAccountType: 'bank',
+        existingPrincipalTxExists: true,
+        nextFeeTxId: 'tx_f_new'
+    });
+    assert.deepStrictEqual(addFeePlan.accountDeltas, [{ accountId: 'acc_bpi', accountName: 'BPI Personal', delta: -50 }]);
+    assert.strictEqual(addFeePlan.logUpdates.feeTransactionId, 'tx_f_new');
+    assert.strictEqual(addFeePlan.txMutations.length, 2);
+    assert.strictEqual(addFeePlan.txMutations[0].action, 'update');
+    assert.strictEqual(addFeePlan.txMutations[1].action, 'create');
+    assert.strictEqual(addFeePlan.txMutations[1].txId, 'tx_f_new');
+
+    // (b) fee 50 -> 0
+    const oldLogWithFee = {
+        ...oldLogNoFee,
+        fee: 50,
+        feeCategory: 'Transaction Fees',
+        feeCategoryId: 'cat_tx_fees',
+        feeTransactionId: 'tx_f_new'
+    };
+    const removeFeeVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 10000,
+        fee: 0,
+        sourceAccountId: 'acc_bpi',
+        date: '2026-11-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
+    const removeFeePlan = planInvestmentLogEdit(oldLogWithFee, removeFeeVal.sanitizedData, holding, {
+        oldAccountType: 'bank',
+        newAccountType: 'bank',
+        existingPrincipalTxExists: true,
+        existingFeeTxExists: true
+    });
+    assert.deepStrictEqual(removeFeePlan.accountDeltas, [{ accountId: 'acc_bpi', accountName: 'BPI Personal', delta: 50 }]);
+    assert.strictEqual(removeFeePlan.txMutations.length, 2);
+    assert.strictEqual(removeFeePlan.txMutations[0].action, 'update');
+    assert.strictEqual(removeFeePlan.txMutations[1].action, 'delete');
+    assert.strictEqual(removeFeePlan.txMutations[1].txId, 'tx_f_new');
+    assert.ok(removeFeePlan.logClearFields.includes('feeTransactionId'));
+    assert.ok(removeFeePlan.logClearFields.includes('feeCategory'));
+    assert.ok(removeFeePlan.logClearFields.includes('feeCategoryId'));
+});
+
+test('T12. Edit Conservation: Account Swap (A -> B) and Linked -> Unlinked', () => {
+    const holding = { name: 'Bitcoin', symbol: 'BTC', totalInvested: 50000, currentValue: 50000 };
+    const oldLog = {
+        id: 'l_swap',
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 9050,
+        fee: 50,
+        feeCategory: 'Transaction Fees',
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        transactionId: 'tx_p1',
+        feeTransactionId: 'tx_f1',
+        date: new Date('2026-11-15T10:00:00Z')
+    };
+
+    // (a) Swap acc_bpi (9050 + 50) -> acc_gcash (10000 + 0)
+    const swapVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 10000,
+        fee: 0,
+        sourceAccountId: 'acc_gcash',
+        date: '2026-11-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
+    const swapPlan = planInvestmentLogEdit(oldLog, swapVal.sanitizedData, holding, {
+        oldAccountType: 'bank',
+        newAccountType: 'wallet',
+        existingPrincipalTxExists: true,
+        existingFeeTxExists: true
+    });
+    assert.deepStrictEqual(swapPlan.accountDeltas, [
+        { accountId: 'acc_bpi', accountName: 'BPI Personal', delta: 9100 },
+        { accountId: 'acc_gcash', accountName: 'GCash', delta: -10000 }
+    ]);
+    assert.strictEqual(swapPlan.txMutations[0].action, 'update');
+    assert.strictEqual(swapPlan.txMutations[0].payload.accountId, 'acc_gcash');
+    assert.strictEqual(swapPlan.txMutations[1].action, 'delete');
+    assert.strictEqual(swapPlan.txMutations[1].txId, 'tx_f1');
+
+    // (b) Linked -> Unlinked
+    const unlinkVal = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 9050,
+        fee: 0,
+        sourceAccountId: '',
+        date: '2026-11-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
+    const unlinkPlan = planInvestmentLogEdit(oldLog, unlinkVal.sanitizedData, holding, {
+        oldAccountType: 'bank',
+        existingPrincipalTxExists: true,
+        existingFeeTxExists: true
+    });
+    assert.strictEqual(unlinkPlan.nextLinkageState, 'holding_only');
+    assert.deepStrictEqual(unlinkPlan.accountDeltas, [{ accountId: 'acc_bpi', accountName: 'BPI Personal', delta: 9100 }]);
+    assert.deepStrictEqual(
+        unlinkPlan.txMutations.map(m => m.action),
+        ['delete', 'delete']
+    );
+    for (const f of ['sourceAccountId', 'sourceAccountName', 'transactionId', 'feeTransactionId']) {
+        assert.ok(unlinkPlan.logClearFields.includes(f), `Expected ${f} in logClearFields`);
+    }
+});
+
+test('T13. Edit Conservation: Event Type Change (contribution -> withdrawal)', () => {
+    const holding = { name: 'Bitcoin', symbol: 'BTC', totalInvested: 15000, currentValue: 15000, quantity: 0.05 };
+    const oldLog = {
+        id: 'l_flip',
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 5000,
+        fee: 0,
+        quantityDelta: 0.01,
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        transactionId: 'tx_p1',
+        date: new Date('2026-11-15T10:00:00Z')
+    };
+
+    const val = validateInvestmentLogInput({
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'withdrawal',
+        amount: 2000,
+        quantityDelta: '0.005',
+        sourceAccountId: 'acc_bpi',
+        date: '2026-11-15'
+    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES, currentHolding: holding, previousLog: oldLog });
+    assert.strictEqual(val.isValid, true);
+
+    const plan = planInvestmentLogEdit(oldLog, val.sanitizedData, holding, {
+        oldAccountType: 'bank',
+        newAccountType: 'bank',
+        existingPrincipalTxExists: true
+    });
+    assert.strictEqual(plan.holdingUpdate.totalInvested, 10000);
+    assert.strictEqual(plan.holdingUpdate.currentValue, 8000);
+    assert.strictEqual(plan.holdingUpdate.quantity, 0.035);
+    assert.deepStrictEqual(plan.accountDeltas, [{ accountId: 'acc_bpi', accountName: 'BPI Personal', delta: 7000 }]);
+    assert.strictEqual(plan.txMutations[0].action, 'update');
+    assert.strictEqual(plan.txMutations[0].payload.type, 'income');
+    assert.strictEqual(plan.txMutations[0].payload.investmentEventType, 'withdrawal');
+    assert.strictEqual(plan.txMutations[0].payload.investmentQuantityDelta, -0.005);
+});
+
+test('T14. Bidirectional Delete Conservation & Consumed-Units Guard', () => {
+    const log = {
+        id: 'l_del',
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 9050,
+        fee: 50,
+        quantityDelta: 0.0025,
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        transactionId: 'tx_p1',
+        feeTransactionId: 'tx_f1',
+        date: new Date('2026-11-15T10:00:00Z')
+    };
+
+    // (a) Full reversal
+    const delPlan = planInvestmentLogDelete(log, {
+        totalInvested: 20000,
+        currentValue: 25000,
+        quantity: 0.01
+    }, { accountType: 'bank' });
+    assert.strictEqual(delPlan.holdingUpdate.totalInvested, 10950);
+    assert.strictEqual(delPlan.holdingUpdate.currentValue, 15950);
+    assert.strictEqual(delPlan.holdingUpdate.quantity, 0.0075);
+    assert.deepStrictEqual(delPlan.accountDelta, { accountId: 'acc_bpi', accountName: 'BPI Personal', delta: 9100 });
+    assert.deepStrictEqual(delPlan.deleteTransactionIds, ['tx_p1', 'tx_f1']);
+
+    // (b) Consumed-units guard
+    assert.throws(
+        () => planInvestmentLogDelete(log, { totalInvested: 20000, currentValue: 25000, quantity: 0.001 }, { accountType: 'bank' }),
+        /reduce holding quantity below 0/i
+    );
+});
+
+test('T15. Stale-Tab Double-Refund Defense (per-leg principalTxExists / feeTxExists gating)', () => {
+    const log = {
+        id: 'l_stale',
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'contribution',
+        amount: 9050,
+        fee: 50,
+        sourceAccountId: 'acc_bpi',
+        sourceAccountName: 'BPI Personal',
+        transactionId: 'tx_p1',
+        feeTransactionId: 'tx_f1',
+        date: new Date('2026-11-15T10:00:00Z')
+    };
+    const holding = { totalInvested: 20000, currentValue: 20000 };
+
+    // Principal tx already deleted by stale tab -> only refund fee (+50)
+    const partialPlan = planInvestmentLogDelete(log, holding, {
+        accountType: 'bank',
+        principalTxExists: false,
+        feeTxExists: true
+    });
+    assert.deepStrictEqual(partialPlan.accountDelta, { accountId: 'acc_bpi', accountName: 'BPI Personal', delta: 50 });
+    assert.deepStrictEqual(partialPlan.deleteTransactionIds, ['tx_f1']);
+
+    // Both txs already deleted -> zero account refund
+    const nonePlan = planInvestmentLogDelete(log, holding, {
+        accountType: 'bank',
+        principalTxExists: false,
+        feeTxExists: false
+    });
+    assert.strictEqual(nonePlan.accountDelta, undefined);
+    assert.deepStrictEqual(nonePlan.deleteTransactionIds, []);
+});
+
+test('T16. Guarded Holding Deletion (planInvestmentHoldingDeleteGuard)', () => {
+    const holding = { id: 'h_btc', name: 'Bitcoin' };
+
+    const blocked = planInvestmentHoldingDeleteGuard(holding, [
+        { id: 'l1', holdingId: 'h_btc', sourceAccountId: undefined, transactionId: undefined },
+        { id: 'l2', holdingId: 'h_btc', sourceAccountId: 'acc_bpi', transactionId: 'tx_p1' },
+        { id: 'l_other', holdingId: 'h_eth', sourceAccountId: 'acc_bpi', transactionId: 'tx_p2' }
+    ]);
+    assert.strictEqual(blocked.canDelete, false);
+    assert.strictEqual(blocked.linkedLogCount, 1);
+    assert.deepStrictEqual(blocked.deletableLogIds, []);
+    assert.match(blocked.reason || '', /1 Home-synced investment event/);
+
+    const allowed = planInvestmentHoldingDeleteGuard(holding, [
+        { id: 'l1', holdingId: 'h_btc', sourceAccountId: undefined, transactionId: undefined },
+        { id: 'l2', holdingId: 'h_btc', sourceAccountId: undefined, transactionId: undefined },
+        { id: 'l3', holdingId: 'h_btc', sourceAccountId: 'acc_bpi', transactionId: undefined }
+    ]);
+    assert.strictEqual(allowed.canDelete, true);
+    assert.strictEqual(allowed.linkedLogCount, 0);
+    assert.deepStrictEqual(allowed.deletableLogIds, ['l1', 'l2', 'l3']);
+});
+
+test('T17. Rich Home SOA Projection (projectSoaLedgerRow) & Home Edit Lock (validateDraftRow)', () => {
+    const principalTx = {
+        id: 'tx_p1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 10000,
+        category: 'Investments',
+        account: 'BPI Personal',
+        accountId: 'acc_bpi',
+        merchant: 'Bitcoin',
+        transactionDetails: 'Contribution · +0.0025 BTC',
+        note: 'DCA stack',
+        date: new Date('2026-11-15T10:00:00Z'),
+        investmentLogId: 'log_1',
+        investmentHoldingId: 'h_btc',
+        investmentHoldingName: 'Bitcoin',
+        investmentEventType: 'contribution',
+        investmentLegRole: 'principal',
+        investmentQuantityDelta: 0.0025
+    };
+    const feeTx = {
+        id: 'tx_f1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 50,
+        category: 'Transaction Fees',
+        categoryId: 'cat_tx_fees',
+        account: 'BPI Personal',
+        accountId: 'acc_bpi',
+        merchant: 'Bitcoin',
+        transactionDetails: 'Fee · Bitcoin',
+        date: new Date('2026-11-15T10:00:00Z'),
+        investmentLogId: 'log_1',
+        investmentHoldingId: 'h_btc',
+        investmentHoldingName: 'Bitcoin',
+        investmentEventType: 'contribution',
+        investmentLegRole: 'fee'
+    };
+    const legacyTx = {
+        id: 'tx_leg',
+        userId: 'u1',
+        type: 'expense',
+        amount: 5000,
+        category: 'Investments',
+        account: 'BPI Personal',
+        accountId: 'acc_bpi',
+        date: new Date('2026-09-01T10:00:00Z')
+    };
+
+    const pRow = projectSoaLedgerRow(principalTx, 0, BASE_CATEGORIES);
+    assert.strictEqual(pRow.name, 'Bitcoin');
+    assert.strictEqual(pRow.transactionDetails, 'Contribution · +0.0025 BTC');
+    assert.strictEqual(pRow.badges.investmentBadgeLabel, 'Contribution');
+
+    const fRow = projectSoaLedgerRow(feeTx, 1, BASE_CATEGORIES);
+    assert.strictEqual(fRow.name, 'Bitcoin');
+    assert.strictEqual(fRow.transactionDetails, 'Fee · Bitcoin');
+    assert.strictEqual(fRow.badges.investmentBadgeLabel, 'Inv. Fee');
+
+    const lRow = projectSoaLedgerRow(legacyTx, 2, BASE_CATEGORIES);
+    assert.strictEqual(lRow.name, 'Investments');
+    assert.strictEqual(lRow.transactionDetails, '—');
+    assert.strictEqual(lRow.badges.investmentBadgeLabel, 'Investment');
+
+    // validateDraftRow in Edit Mode preserves structural fields and FKs while updating note/details
+    const draftRes = validateDraftRow({
+        rowId: 'r1',
+        type: 'income', // attempted tamper
+        amount: '99999', // attempted tamper
+        category: 'Food & Dining', // attempted tamper
+        categoryId: 'cat_food',
+        account: 'GCash', // attempted tamper
+        accountId: 'acc_gcash',
+        toAccount: '',
+        toAccountId: '',
+        merchant: 'Tampered',
+        transactionDetails: 'Updated Details',
+        transactionDetailsTouched: true,
+        note: 'Verified note',
+        date: '2026-12-01', // attempted tamper
+        errors: {}
+    }, {
+        userId: 'u1',
+        accounts: BASE_ACCOUNTS,
+        categories: BASE_CATEGORIES,
+        contacts: [],
+        debtRecords: [],
+        isEditMode: true,
+        isRepaymentEdit: false,
+        originalTransaction: principalTx
+    });
+
+    assert.strictEqual(draftRes.isValid, true);
+    assert.ok(draftRes.sanitizedData);
+    assert.strictEqual(draftRes.sanitizedData.type, 'expense');
+    assert.strictEqual(draftRes.sanitizedData.amount, 10000);
+    assert.strictEqual(draftRes.sanitizedData.category, 'Investments');
+    assert.strictEqual(draftRes.sanitizedData.accountId, 'acc_bpi');
+    assert.strictEqual(draftRes.sanitizedData.merchant, 'Bitcoin');
+    assert.strictEqual(draftRes.sanitizedData.date.toISOString(), principalTx.date.toISOString());
+    assert.strictEqual(draftRes.sanitizedData.investmentLogId, 'log_1');
+    assert.strictEqual(draftRes.sanitizedData.investmentLegRole, 'principal');
+    assert.strictEqual(draftRes.sanitizedData.investmentQuantityDelta, 0.0025);
+    assert.strictEqual(draftRes.sanitizedData.note, 'Verified note');
+    assert.strictEqual(draftRes.sanitizedData.transactionDetails, 'Updated Details');
+});
+
+test('T18. Duplicate Sanitization (sanitizeDuplicateTransactionDraft) strips all 6 investment* FKs and resets category', () => {
+    const principalTx = {
+        id: 'tx_p1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 10000,
+        category: 'Investments',
+        account: 'BPI Personal',
+        accountId: 'acc_bpi',
+        merchant: 'Bitcoin',
+        transactionDetails: 'Contribution · +0.0025 BTC',
+        note: 'DCA',
+        date: new Date('2026-11-15T10:00:00Z'),
+        investmentLogId: 'log_1',
+        investmentHoldingId: 'h_btc',
+        investmentHoldingName: 'Bitcoin',
+        investmentEventType: 'contribution',
+        investmentLegRole: 'principal',
+        investmentQuantityDelta: 0.0025
+    };
+    const feeTx = {
+        id: 'tx_f1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 50,
+        category: 'Transaction Fees',
+        categoryId: 'cat_tx_fees',
+        account: 'BPI Personal',
+        accountId: 'acc_bpi',
+        merchant: 'Bitcoin',
+        transactionDetails: 'Fee · Bitcoin',
+        date: new Date('2026-11-15T10:00:00Z'),
+        investmentLogId: 'log_1',
+        investmentHoldingId: 'h_btc',
+        investmentHoldingName: 'Bitcoin',
+        investmentEventType: 'contribution',
+        investmentLegRole: 'fee'
+    };
+
+    for (const tx of [principalTx, feeTx]) {
+        const dup = sanitizeDuplicateTransactionDraft(tx);
+        assert.strictEqual(dup.id, undefined);
+        assert.strictEqual(dup.category, '');
+        assert.strictEqual(dup.categoryId, undefined);
+        assert.strictEqual(dup.investmentLogId, undefined);
+        assert.strictEqual(dup.investmentHoldingId, undefined);
+        assert.strictEqual(dup.investmentHoldingName, undefined);
+        assert.strictEqual(dup.investmentEventType, undefined);
+        assert.strictEqual(dup.investmentLegRole, undefined);
+        assert.strictEqual(dup.investmentQuantityDelta, undefined);
+    }
+});
+
+test('T19. Portfolio & Per-Holding History Projection + buildAccountSelectOptions Extensions', () => {
+    const holdings = [
+        {
+            id: 'h_btc',
+            userId: 'u1',
+            name: 'Bitcoin',
+            symbol: 'BTC',
+            categoryId: 'c_crypto',
+            categoryName: 'Crypto',
+            institution: 'Coins.ph',
+            totalInvested: 100000,
+            currentValue: 130000
+        }
+    ];
+    const logs = [
+        {
+            id: 'l_val_old',
+            userId: 'u1',
+            holdingId: 'h_btc',
+            holdingName: 'Bitcoin',
+            type: 'valuation_update',
+            amount: 110000,
+            previousCurrentValue: 100000,
+            date: new Date('2026-10-01T10:00:00Z')
+        },
+        {
+            id: 'l_val_latest',
+            userId: 'u1',
+            holdingId: 'h_btc',
+            holdingName: 'Bitcoin',
+            type: 'valuation_update',
+            amount: 130000,
+            previousCurrentValue: 120000,
+            date: new Date('2026-11-10T10:00:00Z')
+        },
+        {
+            id: 'l_contrib',
+            userId: 'u1',
+            holdingId: 'h_btc',
+            holdingName: 'Bitcoin',
+            type: 'contribution',
+            amount: 10000,
+            fee: 50,
+            quantityDelta: 0.0025,
+            sourceAccountId: 'acc_bpi',
+            sourceAccountName: 'BPI Personal',
+            transactionId: 'tx_p1',
+            date: new Date('2026-11-01T10:00:00Z')
+        },
+        {
+            id: 'l_orphan',
+            userId: 'u1',
+            holdingId: 'h_deleted',
+            holdingName: 'Old Stock',
+            type: 'dividend',
+            amount: 500,
+            date: new Date('2026-10-15T10:00:00Z')
+        }
+    ];
+
+    // Filtering ONLY valuation_update preserves l_val_latest as isLatestValueAffectingLog (l_val_old is false)
+    const valOnly = projectInvestmentHistory(logs, holdings, {
+        holdingId: 'h_btc',
+        eventTypes: ['valuation_update']
+    });
+    assert.strictEqual(valOnly.length, 2);
+    assert.strictEqual(valOnly[0].id, 'l_val_latest');
+    assert.strictEqual(valOnly[0].isLatestValueAffectingLog, true);
+    assert.strictEqual(valOnly[0].capabilities.deleteReversesHoldingValue, true);
+    assert.strictEqual(valOnly[1].id, 'l_val_old');
+    assert.strictEqual(valOnly[1].isLatestValueAffectingLog, false);
+    assert.strictEqual(valOnly[1].capabilities.deleteReversesHoldingValue, false);
+
+    // Search + linkage filter
+    const syncedContribs = projectInvestmentHistory(logs, holdings, {
+        linkageStates: ['bidirectionally_linked'],
+        searchQuery: 'bpi'
+    });
+    assert.strictEqual(syncedContribs.length, 1);
+    assert.strictEqual(syncedContribs[0].impliedUnitPrice, 4000000);
+    assert.strictEqual(syncedContribs[0].netCashAmount, -10050);
+    assert.strictEqual(syncedContribs[0].quantityFormatted, '+0.0025');
+
+    // Orphan holding flag
+    const orphanItems = projectInvestmentHistory(logs, holdings, { holdingId: 'h_deleted' });
+    assert.strictEqual(orphanItems.length, 1);
+    assert.strictEqual(orphanItems[0].holdingExists, false);
+
+    // buildAccountSelectOptions extensions: non-credit + showBalances + prependOptions + unique group keys
+    const nonCreditOpts = buildAccountSelectOptions(BASE_ACCOUNTS, {
+        includeCredit: false,
+        showBalances: true,
+        showSectionHeaders: false,
+        prependOptions: [{ id: '', label: '-- No Account Sync --', sublabel: 'No bank sync' }]
+    });
+    assert.strictEqual(nonCreditOpts[0].id, '');
+    assert.strictEqual(nonCreditOpts[0].label, '-- No Account Sync --');
+    assert.strictEqual(nonCreditOpts.some(o => o.id === 'acc_bpi_cc'), false);
+    assert.strictEqual(nonCreditOpts.some(o => o.id === 'header-liquid' || o.id === 'header-liabilities'), false);
+    const bpiPersonalOpt = nonCreditOpts.find(o => o.id === 'acc_bpi');
+    assert.ok(bpiPersonalOpt?.sublabel?.includes('BANK •'));
+
+    // Cross-type group key uniqueness (both asset & credit children under acc_bpi_grp)
+    const fullOpts = buildAccountSelectOptions(BASE_ACCOUNTS);
+    const groupIds = fullOpts.filter(o => o.id.startsWith('account-group-')).map(o => o.id);
+    assert.deepStrictEqual(groupIds, ['account-group-asset-acc_bpi_grp', 'account-group-liability-acc_bpi_grp']);
+});

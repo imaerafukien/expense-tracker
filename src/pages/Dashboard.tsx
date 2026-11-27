@@ -149,6 +149,7 @@ export default function Dashboard() {
             if (!trimmedQuery) return true;
             return (
                 (tx.merchant && tx.merchant.toLowerCase().includes(q)) ||
+                (tx.investmentHoldingName && tx.investmentHoldingName.toLowerCase().includes(q)) ||
                 (tx.transactionDetails && tx.transactionDetails.toLowerCase().includes(q)) ||
                 (tx.note && tx.note.toLowerCase().includes(q)) ||
                 (tx.account && tx.account.toLowerCase().includes(q)) ||

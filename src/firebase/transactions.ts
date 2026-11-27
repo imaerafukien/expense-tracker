@@ -50,6 +50,12 @@ import {
 } from './debtSettlements';
 import { prepareEscrowReversalInTx, applyEscrowReversalInTx } from './subscriptionPools';
 import {
+    prepareInvestmentReversalInTx,
+    applyInvestmentReversalInTx,
+    type PreparedInvestmentReversal
+} from './investments';
+import { assertSafeInvestmentTransactionUpdate } from '../utils/investmentLedger.ts';
+import {
     planSplitDebtReconciliation,
     type ExistingSplitDebtSnapshot
 } from '../utils/splitDebtReconciliation.ts';
@@ -123,6 +129,14 @@ export interface Transaction {
     escrowEntryType?: 'deposit' | 'bill_drawdown' | 'refund';
     escrowDrawdownAmount?: number;
     escrowShortfallAmount?: number;
+
+    // Linked Investment Sub-Ledger Metadata (AGE-47)
+    investmentLogId?: string;
+    investmentHoldingId?: string;
+    investmentHoldingName?: string;
+    investmentEventType?: 'contribution' | 'withdrawal' | 'dividend';
+    investmentLegRole?: 'principal' | 'fee';
+    investmentQuantityDelta?: number;
     createdAt?: Date;
 }
 
@@ -566,6 +580,7 @@ export async function updateTransaction(
             }
 
             const oldTx = txSnap.data() as Transaction;
+            assertSafeInvestmentTransactionUpdate(oldTx, updates);
             const isRepayment = isDebtRepaymentTransaction(oldTx);
             let preparedSettlementUpdate: PreparedDebtSettlementUpdate | null = null;
 
@@ -1006,6 +1021,8 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             const data = snap.data() as Transaction;
             const isRepayment = isDebtRepaymentTransaction(data);
             let preparedSettlementReversal: PreparedDebtSettlementReversal | null = null;
+            const preparedInvestmentReversal: PreparedInvestmentReversal | null =
+                await prepareInvestmentReversalInTx(txn, userId, transactionId, data);
 
             if (isRepayment && data.debtRecordId) {
                 preparedSettlementReversal = await prepareDebtPaymentReversalInTx(txn, userId, {
@@ -1029,7 +1046,7 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             }
 
             const accountSnaps = new Map<string, DocumentSnapshot>();
-            if (!preparedSettlementReversal) {
+            if (!preparedSettlementReversal && !preparedInvestmentReversal) {
                 for (const accId of accountIds) {
                     const accRef = doc(db, 'users', userId, 'accounts', accId);
                     accountSnaps.set(accId, await txn.get(accRef));
@@ -1099,7 +1116,9 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             // Phase 2: Writes
             applyEscrowReversalInTx(txn, escrowReversal);
 
-            if (preparedSettlementReversal) {
+            if (preparedInvestmentReversal) {
+                applyInvestmentReversalInTx(txn, preparedInvestmentReversal);
+            } else if (preparedSettlementReversal) {
                 applyDebtPaymentReversalInTx(txn, preparedSettlementReversal);
             } else {
                 txn.delete(docRef);

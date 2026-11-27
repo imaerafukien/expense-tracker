@@ -405,6 +405,12 @@
     border-color: rgba(56, 189, 248, 0.3);
 }
 
+.itemized-chip.investment-chip {
+    background: rgba(16, 185, 129, 0.14);
+    color: #6ee7b7;
+    border-color: rgba(16, 185, 129, 0.32);
+}
+
 /* Badges */
 .account-badge {
     display: inline-block;

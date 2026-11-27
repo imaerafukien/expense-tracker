@@ -94,14 +94,20 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
         setSortAnnouncement(`Sorted by ${label}, descending, ${transactions.length} rows`);
     };
 
-    const handleDelete = async (txId: string) => {
+    const handleDelete = async (tx: Transaction) => {
+        if (!tx.id) return;
         setDeleteError(null);
-        if (!window.confirm('Delete this transaction from ledger?')) return;
+        const confirmMessage = tx.investmentLogId
+            ? 'Delete this investment event? This will atomically reverse your investment holding, linked account balance, and any paired fee transaction.'
+            : tx.category === 'Investments'
+                ? 'Delete this legacy investment transaction? This will reverse your account balance only — your investment holding in /investments will NOT be modified automatically.'
+                : 'Delete this transaction from ledger?';
+        if (!window.confirm(confirmMessage)) return;
         if (!onDeleteTransaction) return;
 
-        setDeletingId(txId);
+        setDeletingId(tx.id);
         try {
-            await onDeleteTransaction(txId);
+            await onDeleteTransaction(tx.id);
             setActiveMenuId(null);
         } catch (err) {
             console.error('Failed to delete transaction:', err);
@@ -329,6 +335,14 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                         {row.badges.escrowBadgeLabel}
                                                     </span>
                                                 )}
+                                                {row.badges.investmentBadgeLabel && (
+                                                    <span
+                                                        className="itemized-chip investment-chip"
+                                                        title={tx.investmentHoldingName ? `Investment: ${tx.investmentHoldingName}` : 'Investment Event'}
+                                                    >
+                                                        {row.badges.investmentBadgeLabel}
+                                                    </span>
+                                                )}
                                             </div>
                                         </td>
 
@@ -473,7 +487,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                                 <button
                                                                     type="button"
                                                                     className="dropdown-item delete-item"
-                                                                    onClick={() => handleDelete(tx.id!)}
+                                                                    onClick={() => handleDelete(tx)}
                                                                 >
                                                                     <Trash2 size={12} aria-hidden="true" />
                                                                     <span>Delete Row</span>

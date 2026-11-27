@@ -685,3 +685,44 @@ test('19. Modal CSS Containment Regression: .inv-modal-overlay owns overflow-y: 
         'Responsive mobile/tablet overlay must include bottom clearance above MobileBottomNav'
     );
 });
+
+test('20. 8-Decimal Proportional Share Default & DRIP Reinvested Dividend Non-Double-Count in XIRR', () => {
+    const shares = calculateProportionalShares(0.08045093, 100000, 50000);
+    assert.strictEqual(shares, 0.04022547);
+
+    const holding = {
+        id: 'h_drip',
+        userId: 'u1',
+        name: 'Staked ETH',
+        categoryId: 'c1',
+        categoryName: 'Crypto',
+        institution: 'Lido',
+        totalInvested: 100000,
+        currentValue: 115000,
+        createdAt: new Date('2025-01-01T00:00:00Z')
+    };
+
+    const reinvestLogs = [
+        {
+            id: 'l_drip',
+            userId: 'u1',
+            holdingId: 'h_drip',
+            holdingName: 'Staked ETH',
+            type: 'dividend',
+            amount: 15000,
+            reinvestIntoValue: true,
+            date: new Date('2025-07-01T00:00:00Z')
+        }
+    ];
+
+    const plainHolding = { ...holding };
+    const evalDate = new Date('2026-01-01T00:00:00Z');
+    const dripMetrics = calculateHoldingMetrics(holding, reinvestLogs, evalDate);
+    const noDivMetrics = calculateHoldingMetrics(plainHolding, [], evalDate);
+
+    // Reinvested dividend stays in totalDividends & yield, but does NOT double-count in XIRR (15% return, not ~31%)
+    assert.strictEqual(dripMetrics.totalDividends, 15000);
+    assert.ok(dripMetrics.trailing12mDividendYield > 12);
+    assert.strictEqual(dripMetrics.annualizedXirrPct, noDivMetrics.annualizedXirrPct);
+    assert.ok(dripMetrics.annualizedXirrPct !== null && dripMetrics.annualizedXirrPct > 14 && dripMetrics.annualizedXirrPct < 16);
+});

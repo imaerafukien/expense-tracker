@@ -436,6 +436,12 @@
     box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.25);
 }
 
+.batch-date-input:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+    background: rgba(255, 255, 255, 0.02);
+}
+
 .batch-date-input::-webkit-calendar-picker-indicator {
     filter: invert(0.8);
     cursor: pointer;

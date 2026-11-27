@@ -25,6 +25,7 @@ import type {
 } from '../types/accounting';
 import type { Transaction } from '../firebase/transactions';
 import { isDebtRepaymentTransaction, calculateDebtSettlementEdit } from '../firebase/helpers.ts';
+import { isInvestmentProtectedTransaction } from './investmentLedger.ts';
 import { formatLocalDateToInput } from './formatters.ts';
 import { resolveCategoryHierarchyPath } from './categoryTree.ts';
 
@@ -883,6 +884,7 @@ export function sanitizeDuplicateTransactionDraft(
 ): Partial<Transaction> {
     const isRepayment = isDebtRepaymentTransaction(tx);
     const isEscrow = tx.category === 'Subscription Escrow' || Boolean(tx.escrowEntryType);
+    const isInvestment = Boolean(tx.investmentLogId || tx.investmentHoldingId || tx.category === 'Investments');
 
     const clonedSplits: CategorySplit[] | undefined = tx.categorySplits
         ? tx.categorySplits.map((split) => ({
@@ -917,8 +919,8 @@ export function sanitizeDuplicateTransactionDraft(
         userId: tx.userId,
         type: tx.type,
         amount: tx.amount,
-        category: (isRepayment || isEscrow) ? '' : tx.category,
-        categoryId: (isRepayment || isEscrow) ? undefined : tx.categoryId,
+        category: (isRepayment || isEscrow || isInvestment) ? '' : tx.category,
+        categoryId: (isRepayment || isEscrow || isInvestment) ? undefined : tx.categoryId,
         account: tx.account,
         accountId: tx.accountId,
         toAccount: tx.toAccount,
@@ -1249,6 +1251,43 @@ export function validateDraftRow(
     const cleanMerchant = sanitizeText(row.merchant, 100) || undefined;
     const cleanTransactionDetails = sanitizeText(row.transactionDetails, 255) || undefined;
     const cleanNote = sanitizeText(row.note, 255) || undefined;
+
+    // -------------------------------------------------------------------------
+    // PROTECTED INVESTMENT TRANSACTION EDIT LOCK (AGE-47)
+    // -------------------------------------------------------------------------
+    if (context.isEditMode && context.originalTransaction && isInvestmentProtectedTransaction(context.originalTransaction)) {
+        const orig = context.originalTransaction;
+        const rawDate = orig.date as unknown;
+        const origDate = rawDate instanceof Date
+            ? rawDate
+            : (rawDate && typeof (rawDate as { toDate?: unknown }).toDate === 'function'
+                ? (rawDate as { toDate: () => Date }).toDate()
+                : new Date(rawDate as string | number));
+        return {
+            isValid: true,
+            errors: {},
+            sanitizedData: {
+                userId: orig.userId || context.userId,
+                type: orig.type,
+                amount: orig.amount,
+                category: orig.category,
+                ...(orig.categoryId !== undefined ? { categoryId: orig.categoryId } : {}),
+                account: orig.account,
+                ...(orig.accountId !== undefined ? { accountId: orig.accountId } : {}),
+                ...(orig.merchant !== undefined ? { merchant: orig.merchant } : {}),
+                transactionDetails: cleanTransactionDetails,
+                note: cleanNote,
+                date: origDate,
+                ...(orig.investmentLogId !== undefined ? { investmentLogId: orig.investmentLogId } : {}),
+                ...(orig.investmentHoldingId !== undefined ? { investmentHoldingId: orig.investmentHoldingId } : {}),
+                ...(orig.investmentHoldingName !== undefined ? { investmentHoldingName: orig.investmentHoldingName } : {}),
+                ...(orig.investmentEventType !== undefined ? { investmentEventType: orig.investmentEventType } : {}),
+                ...(orig.investmentLegRole !== undefined ? { investmentLegRole: orig.investmentLegRole } : {}),
+                ...(orig.investmentQuantityDelta !== undefined ? { investmentQuantityDelta: orig.investmentQuantityDelta } : {})
+            }
+        };
+    }
+
     const hadOriginalSplits = Boolean(
         context.isEditMode &&
         context.originalTransaction?.categorySplits &&
