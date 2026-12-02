@@ -1933,6 +1933,17 @@ test('T27. PR 2 Responsive CSS Cascade Order & Test 19 Containment Regression', 
         assert.doesNotMatch(block[1], /overflow-y:\s*auto/, 'Modal content/wide must never use overflow-y: auto');
     }
 
+    const wideModalMatch = cssContent.match(/\.inv-modal-content\.inv-modal-wide\s*\{([^}]+)\}/);
+    assert.ok(wideModalMatch, 'Expected .inv-modal-content.inv-modal-wide rule');
+    const wideWidthMatch = wideModalMatch[1].match(
+        /max-width:\s*min\((\d+)px,\s*calc\(100vw\s*-\s*[^)]+\)\)/
+    );
+    assert.ok(wideWidthMatch, '.inv-modal-wide must use responsive min(<px>, calc(100vw - ...)) width');
+    assert.ok(Number(wideWidthMatch[1]) >= 1040, `.inv-modal-wide max-width must be >= 1040px (got ${wideWidthMatch[1]}px)`);
+    assert.match(wideModalMatch[1], /overflow:\s*visible/);
+    assert.match(wideModalMatch[1], /max-height:\s*none/);
+    assert.match(wideModalMatch[1], /margin:\s*auto/);
+
     const media768Idx = cssContent.search(/@media\s*\(max-width:\s*768px\)/);
     const media540Idx = cssContent.search(/@media\s*\(max-width:\s*540px\)/);
     assert.ok(media768Idx > 0, '@media (max-width: 768px) must exist');
@@ -1940,6 +1951,12 @@ test('T27. PR 2 Responsive CSS Cascade Order & Test 19 Containment Regression', 
 
     // P1-1 Cascade Order Gate: @media (max-width: 768px) MUST appear strictly AFTER all base rules it overrides
     const preMediaCss = cssContent.slice(0, media768Idx);
+    assert.match(preMediaCss, /\.inv-history-subline\s*\{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere/s);
+    assert.match(preMediaCss, /\.inv-history-note-text\s*\{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere/s);
+    assert.match(
+        preMediaCss,
+        /\.inv-modal-wide\s+\.inv-history-table\s+th,\s*\.inv-modal-wide\s+\.inv-history-table\s+td\s*\{[^}]*padding-left:\s*0\.5rem/s
+    );
     for (const overriddenSelector of [
         '.inv-history-table-wrapper',
         '.inv-history-card-list',
