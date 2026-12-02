@@ -26,6 +26,12 @@ import type {
 import type { Transaction } from '../firebase/transactions';
 import { isDebtRepaymentTransaction, calculateDebtSettlementEdit } from '../firebase/helpers.ts';
 import { isInvestmentProtectedTransaction } from './investmentLedger.ts';
+import {
+    DEFAULT_TRANSFER_FEE_CATEGORY,
+    isTransferFeeLeg,
+    resolveTransferFeeCategory,
+    validateTransferFeeInput
+} from './transferFeeLedger.ts';
 import { formatLocalDateToInput } from './formatters.ts';
 import { resolveCategoryHierarchyPath } from './categoryTree.ts';
 
@@ -638,6 +644,10 @@ export interface TransactionRow {
     errors: Record<string, string>;
     isSplitExpanded?: boolean;
     splits?: SplitRowState[];
+    feeAmount?: string;
+    feeCategory?: string;
+    feeCategoryId?: string;
+    isFeeExpanded?: boolean;
 }
 
 /**
@@ -813,7 +823,11 @@ export function createEmptyDraftRow(
         date: defaultDate,
         errors: {},
         isSplitExpanded: false,
-        splits: []
+        splits: [],
+        feeAmount: '',
+        feeCategory: DEFAULT_TRANSFER_FEE_CATEGORY,
+        feeCategoryId: '',
+        isFeeExpanded: false
     };
 }
 
@@ -833,6 +847,7 @@ export function isDraftRowUntouched(row: TransactionRow): boolean {
         !row.note.trim() &&
         !row.contactId &&
         !row.debtRecordId &&
+        !(row.feeAmount || '').trim() &&
         (!row.splits || row.splits.length === 0)
     );
 }
@@ -885,6 +900,8 @@ export function sanitizeDuplicateTransactionDraft(
     const isRepayment = isDebtRepaymentTransaction(tx);
     const isEscrow = tx.category === 'Subscription Escrow' || Boolean(tx.escrowEntryType);
     const isInvestment = Boolean(tx.investmentLogId || tx.investmentHoldingId || tx.category === 'Investments');
+    const isFeeLeg = isTransferFeeLeg(tx);
+    const hasTransferFee = !isFeeLeg && tx.type === 'transfer' && typeof tx.feeAmount === 'number' && tx.feeAmount > 0;
 
     const clonedSplits: CategorySplit[] | undefined = tx.categorySplits
         ? tx.categorySplits.map((split) => ({
@@ -933,7 +950,14 @@ export function sanitizeDuplicateTransactionDraft(
         categorySplits: clonedSplits,
         contactId: isRepayment ? undefined : tx.contactId,
         contactName: isRepayment ? undefined : tx.contactName,
-        debtType: isRepayment ? undefined : tx.debtType
+        debtType: isRepayment ? undefined : tx.debtType,
+        ...(hasTransferFee
+            ? {
+                feeAmount: tx.feeAmount,
+                feeCategory: tx.feeCategory || DEFAULT_TRANSFER_FEE_CATEGORY,
+                ...(tx.feeCategoryId ? { feeCategoryId: tx.feeCategoryId } : {})
+            }
+            : {})
     };
 
     return draft;
@@ -987,13 +1011,22 @@ export function findMatchingCategory(
  */
 export function hydrateTransactionDraftRows(params: {
     transactionToEdit?: Transaction | null;
+    linkedFeeTransaction?: Transaction | null;
     initialDraft?: Partial<Transaction> | null;
     accounts: AccountRefLike[];
     categories: CategoryRefLike[];
     defaultLeaf?: AccountRefLike;
     defaultDate?: string;
 }): TransactionRow[] {
-    const { transactionToEdit, initialDraft, accounts, categories, defaultLeaf, defaultDate } = params;
+    const {
+        transactionToEdit,
+        linkedFeeTransaction,
+        initialDraft,
+        accounts,
+        categories,
+        defaultLeaf,
+        defaultDate
+    } = params;
     const baseDate = defaultDate || formatLocalDateToInput();
     const sourceTx = transactionToEdit || initialDraft;
 
@@ -1061,6 +1094,36 @@ export function hydrateTransactionDraftRows(params: {
         mode = sourceTx.type || 'expense';
     }
 
+    const defaultFeeResolved = resolveTransferFeeCategory(DEFAULT_TRANSFER_FEE_CATEGORY, undefined, categories);
+    let hydratedFeeAmount = '';
+    let hydratedFeeCategory = defaultFeeResolved.feeCategory;
+    let hydratedFeeCategoryId = defaultFeeResolved.feeCategoryId || '';
+    let hydratedIsFeeExpanded = false;
+
+    if (transactionToEdit && transactionToEdit.id) {
+        if (transactionToEdit.type === 'transfer' && !isTransferFeeLeg(transactionToEdit) && linkedFeeTransaction) {
+            const feeCatResolved = resolveTransferFeeCategory(
+                linkedFeeTransaction.category,
+                linkedFeeTransaction.categoryId,
+                categories
+            );
+            hydratedFeeAmount = linkedFeeTransaction.amount != null ? linkedFeeTransaction.amount.toString() : '';
+            hydratedFeeCategory = feeCatResolved.feeCategory;
+            hydratedFeeCategoryId = feeCatResolved.feeCategoryId || '';
+            hydratedIsFeeExpanded = true;
+        }
+    } else if (initialDraft && initialDraft.type === 'transfer' && typeof initialDraft.feeAmount === 'number' && initialDraft.feeAmount > 0) {
+        const feeCatResolved = resolveTransferFeeCategory(
+            initialDraft.feeCategory,
+            initialDraft.feeCategoryId,
+            categories
+        );
+        hydratedFeeAmount = initialDraft.feeAmount.toString();
+        hydratedFeeCategory = feeCatResolved.feeCategory;
+        hydratedFeeCategoryId = feeCatResolved.feeCategoryId || '';
+        hydratedIsFeeExpanded = true;
+    }
+
     return [{
         rowId: sourceTx.id || generateDraftId(),
         type: mode,
@@ -1082,7 +1145,11 @@ export function hydrateTransactionDraftRows(params: {
         date: sourceTx.date ? formatLocalDateToInput(sourceTx.date) : baseDate,
         errors: {},
         isSplitExpanded: initialSplits.length > 0,
-        splits: initialSplits
+        splits: initialSplits,
+        feeAmount: hydratedFeeAmount,
+        feeCategory: hydratedFeeCategory,
+        feeCategoryId: hydratedFeeCategoryId,
+        isFeeExpanded: hydratedIsFeeExpanded
     }];
 }
 
@@ -1115,9 +1182,20 @@ export function transitionDraftRowType(
     let newDebtRecordId = row.debtRecordId;
     let newIsSplitExpanded = row.isSplitExpanded;
     let newSplits = row.splits;
+    let newFeeAmount = row.feeAmount || '';
+    let newFeeCategory = row.feeCategory || DEFAULT_TRANSFER_FEE_CATEGORY;
+    let newFeeCategoryId = row.feeCategoryId || '';
+    let newIsFeeExpanded = Boolean(row.isFeeExpanded);
 
     if (newType !== 'settlement') {
         newDebtRecordId = undefined;
+    }
+
+    if (newType !== 'transfer') {
+        newFeeAmount = '';
+        newFeeCategory = '';
+        newFeeCategoryId = '';
+        newIsFeeExpanded = false;
     }
 
     if (newType === 'transfer') {
@@ -1136,6 +1214,15 @@ export function transitionDraftRowType(
         if (row.type !== 'transfer') {
             newIsSplitExpanded = false;
             newSplits = [];
+            const resolvedFeeCat = resolveTransferFeeCategory(
+                DEFAULT_TRANSFER_FEE_CATEGORY,
+                undefined,
+                categories
+            );
+            newFeeAmount = '';
+            newFeeCategory = resolvedFeeCat.feeCategory;
+            newFeeCategoryId = resolvedFeeCat.feeCategoryId || '';
+            newIsFeeExpanded = false;
         }
     } else if (newType === 'debt') {
         newCategory = 'Debt / Receivable';
@@ -1190,6 +1277,8 @@ export function transitionDraftRowType(
     delete updatedErrors.toAccount;
     delete updatedErrors.splits;
     delete updatedErrors.debtRecordId;
+    delete updatedErrors.feeAmount;
+    delete updatedErrors.feeCategory;
 
     return syncUntouchedTransactionDetails({
         ...row,
@@ -1207,6 +1296,10 @@ export function transitionDraftRowType(
         merchant: newMerchant,
         isSplitExpanded: newIsSplitExpanded,
         splits: newSplits,
+        feeAmount: newFeeAmount,
+        feeCategory: newFeeCategory,
+        feeCategoryId: newFeeCategoryId,
+        isFeeExpanded: newIsFeeExpanded,
         errors: updatedErrors
     });
 }
@@ -1431,9 +1524,38 @@ export function validateDraftRow(
     }
 
     // -------------------------------------------------------------------------
-    // MODE 3: TRANSFER (1-to-1 or 1-to-N Split Transfer #28)
+    // MODE 3: TRANSFER (1-to-1 or 1-to-N Split Transfer #28 + Optional Fee #54)
     // -------------------------------------------------------------------------
     if (row.type === 'transfer') {
+        const feeValidation = validateTransferFeeInput({
+            rawFeeAmount: row.feeAmount,
+            rawFeeCategory: row.feeCategory,
+            rawFeeCategoryId: row.feeCategoryId,
+            categories: context.categories
+        });
+        if (!feeValidation.isValid) {
+            if (feeValidation.errors.feeAmount) {
+                errors.feeAmount = feeValidation.errors.feeAmount;
+            }
+            if (feeValidation.errors.feeCategory) {
+                errors.feeCategory = feeValidation.errors.feeCategory;
+            }
+        }
+
+        const feePayload: Partial<Transaction> = feeValidation.isValid && feeValidation.feeAmount > 0
+            ? {
+                feeAmount: feeValidation.feeAmount,
+                feeCategory: feeValidation.feeCategory,
+                ...(feeValidation.feeCategoryId ? { feeCategoryId: feeValidation.feeCategoryId } : {})
+            }
+            : context.isEditMode
+                ? {
+                    feeAmount: 0,
+                    feeCategory: undefined,
+                    feeCategoryId: undefined
+                }
+                : {};
+
         const hasSplits = Boolean(row.isSplitExpanded && row.splits && row.splits.length > 0);
         let convertedSplits: CategorySplit[] | undefined;
 
@@ -1510,7 +1632,8 @@ export function validateDraftRow(
                     date: dateCheck.parsedDate!,
                     toAccount: undefined,
                     toAccountId: undefined,
-                    categorySplits: convertedSplits
+                    categorySplits: convertedSplits,
+                    ...feePayload
                 }
             };
         }
@@ -1551,7 +1674,8 @@ export function validateDraftRow(
                 transactionDetails: cleanTransactionDetails,
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
-                ...(hadOriginalSplits ? { categorySplits: undefined } : {})
+                ...(hadOriginalSplits ? { categorySplits: undefined } : {}),
+                ...feePayload
             }
         };
     }

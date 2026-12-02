@@ -26,7 +26,8 @@ import {
     runTransaction,
     deleteField,
     type DocumentReference,
-    type DocumentSnapshot
+    type DocumentSnapshot,
+    type Transaction as FirestoreTransaction
 } from 'firebase/firestore';
 import { db } from './config';
 import {
@@ -56,9 +57,41 @@ import {
 } from './investments';
 import { assertSafeInvestmentTransactionUpdate } from '../utils/investmentLedger.ts';
 import {
+    assertSafeTransferFeeTransactionUpdate,
+    isTransferFeeLeg,
+    planTransferFeeCreate,
+    planTransferFeeDelete,
+    planTransferFeeUpdate
+} from '../utils/transferFeeLedger.ts';
+import {
     planSplitDebtReconciliation,
     type ExistingSplitDebtSnapshot
 } from '../utils/splitDebtReconciliation.ts';
+
+/**
+ * @purpose Normalizes a Date or Firestore Timestamp-like value into a Firestore Timestamp for writes.
+ */
+function toFirestoreTimestamp(value: unknown): Timestamp {
+    if (value instanceof Timestamp) {
+        return value;
+    }
+    if (value instanceof Date && !isNaN(value.getTime())) {
+        return Timestamp.fromDate(value);
+    }
+    if (value && typeof value === 'object' && typeof (value as { toDate?: unknown }).toDate === 'function') {
+        const d = (value as { toDate: () => Date }).toDate();
+        if (d instanceof Date && !isNaN(d.getTime())) {
+            return Timestamp.fromDate(d);
+        }
+    }
+    if (typeof value === 'string' || typeof value === 'number') {
+        const d = new Date(value);
+        if (!isNaN(d.getTime())) {
+            return Timestamp.fromDate(d);
+        }
+    }
+    return Timestamp.now();
+}
 
 /**
  * @purpose Verifies that an existing Firestore account snapshot does not represent a parent group header.
@@ -137,6 +170,15 @@ export interface Transaction {
     investmentEventType?: 'contribution' | 'withdrawal' | 'dividend';
     investmentLegRole?: 'principal' | 'fee';
     investmentQuantityDelta?: number;
+
+    // Linked Transfer Fee Metadata (AGE-49 / #54)
+    feeAmount?: number;
+    feeCategory?: string;
+    feeCategoryId?: string;
+    feeTransactionId?: string;
+    transferFeeParentId?: string;
+    transferLegRole?: 'fee';
+
     createdAt?: Date;
 }
 
@@ -160,6 +202,14 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
 
     if (transactions.length > 200) {
         throw new Error(`Batch size of ${transactions.length} exceeds the maximum allowed limit of 200 transactions.`);
+    }
+
+    const plannedTxWrites = transactions.reduce(
+        (sum, tx) => sum + 1 + (tx.type === 'transfer' && (tx.feeAmount ?? 0) > 0 ? 1 : 0),
+        0
+    );
+    if (plannedTxWrites > 450) {
+        throw new Error(`Planned transaction writes (${plannedTxWrites}) exceed the safe Firestore transaction limit of 450.`);
     }
 
     for (const tx of transactions) {
@@ -476,6 +526,14 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                     }
                 }
 
+                const hasTransferFee = tx.type === 'transfer' && (tx.feeAmount ?? 0) > 0;
+                const feeDocRef = hasTransferFee
+                    ? doc(collection(db, 'users', tx.userId, 'transactions'))
+                    : null;
+                const transferFeePlan = feeDocRef
+                    ? planTransferFeeCreate(tx, newDocRef.id, feeDocRef.id)
+                    : null;
+
                 const rawPayload: Record<string, unknown> = {
                     ...tx,
                     ...(clonedSplits ? { categorySplits: clonedSplits } : {}),
@@ -485,6 +543,16 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                     createdAt: Timestamp.now()
                 };
                 delete rawPayload.id;
+                delete rawPayload.feeAmount;
+                delete rawPayload.feeCategory;
+                delete rawPayload.feeCategoryId;
+                delete rawPayload.feeTransactionId;
+                delete rawPayload.transferFeeParentId;
+                delete rawPayload.transferLegRole;
+                if (transferFeePlan?.parentPatch) {
+                    Object.assign(rawPayload, transferFeePlan.parentPatch);
+                }
+
                 txn.set(newDocRef, cleanFirestoreData(rawPayload));
                 createdIds.push(newDocRef.id);
 
@@ -494,6 +562,24 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                     const accInfo = accountSnapshots.get(accKey);
                     if (accInfo && accInfo.exists) {
                         accumulateAccountDelta(accKey, accInfo.ref, delta);
+                    }
+                }
+
+                if (feeDocRef && transferFeePlan?.feeDoc) {
+                    const feePayload: Record<string, unknown> = {
+                        ...transferFeePlan.feeDoc,
+                        date: toFirestoreTimestamp(transferFeePlan.feeDoc.date),
+                        createdAt: Timestamp.now()
+                    };
+                    txn.set(feeDocRef, cleanFirestoreData(feePayload));
+
+                    const feeDeltas = getTransactionAccountDeltas(transferFeePlan.feeDoc, getAccType, false);
+                    for (const [accId, delta] of feeDeltas.entries()) {
+                        const accKey = `${tx.userId}:::${accId}`;
+                        const accInfo = accountSnapshots.get(accKey);
+                        if (accInfo && accInfo.exists) {
+                            accumulateAccountDelta(accKey, accInfo.ref, delta);
+                        }
                     }
                 }
             }
@@ -581,11 +667,22 @@ export async function updateTransaction(
 
             const oldTx = txSnap.data() as Transaction;
             assertSafeInvestmentTransactionUpdate(oldTx, updates);
+            assertSafeTransferFeeTransactionUpdate(oldTx, updates);
             const isRepayment = isDebtRepaymentTransaction(oldTx);
             let preparedSettlementUpdate: PreparedDebtSettlementUpdate | null = null;
 
             if (isRepayment && oldTx.debtRecordId) {
                 preparedSettlementUpdate = await prepareDebtPaymentUpdateInTx(txn, userId, oldTx, updates);
+            }
+
+            let existingFeeRef: DocumentReference | undefined;
+            let existingFeeTx: Transaction | null = null;
+            if (oldTx.feeTransactionId && !isTransferFeeLeg(oldTx)) {
+                existingFeeRef = doc(db, 'users', userId, 'transactions', oldTx.feeTransactionId);
+                const existingFeeSnap = await txn.get(existingFeeRef);
+                if (existingFeeSnap.exists()) {
+                    existingFeeTx = hydrateTransactionData(existingFeeSnap.id, existingFeeSnap.data()) as Transaction;
+                }
             }
 
             // Merged values for new transaction state
@@ -594,10 +691,11 @@ export async function updateTransaction(
             const newAccountId = updates.accountId !== undefined ? updates.accountId : oldTx.accountId;
             const newToAccountId = updates.toAccountId !== undefined ? updates.toAccountId : oldTx.toAccountId;
 
-            // Collect all unique account IDs involved in either old or new transaction (including 1-to-N transfer splits)
+            // Collect all unique account IDs involved in either old or new transaction (including 1-to-N transfer splits and linked fee)
             const accountIds = new Set<string>();
             if (oldTx.accountId) accountIds.add(oldTx.accountId);
             if (oldTx.toAccountId) accountIds.add(oldTx.toAccountId);
+            if (existingFeeTx?.accountId) accountIds.add(existingFeeTx.accountId);
             if (oldTx.categorySplits) {
                 for (const split of oldTx.categorySplits) {
                     if (split.toAccountId) accountIds.add(split.toAccountId);
@@ -764,6 +862,46 @@ export async function updateTransaction(
                 applyDelta(accId, forwardDelta);
             }
 
+            const newFeeDocRef = doc(collection(db, 'users', userId, 'transactions'));
+            const resolvedToAccountName = newToAccountId
+                ? (accountSnaps.get(newToAccountId)?.data()?.name as string | undefined) || updates.toAccount || oldTx.toAccount
+                : (updates.toAccount !== undefined ? updates.toAccount : oldTx.toAccount);
+
+            const feePlan = !isTransferFeeLeg(oldTx)
+                ? planTransferFeeUpdate({
+                    parentTxId: transactionId,
+                    oldTx,
+                    updates,
+                    newType,
+                    mergedParentTx: {
+                        ...oldTx,
+                        ...updates,
+                        type: newType,
+                        amount: newAmount,
+                        account: resolvedAccountName,
+                        accountId: newAccountId,
+                        toAccount: resolvedToAccountName,
+                        toAccountId: newToAccountId,
+                        categorySplits: mergedNewTx.categorySplits
+                    },
+                    existingFeeTx,
+                    newFeeDocId: newFeeDocRef.id
+                })
+                : null;
+
+            if (feePlan?.feeToRevert) {
+                const revFeeDeltas = getTransactionAccountDeltas(feePlan.feeToRevert, getAccType, true);
+                for (const [accId, revDelta] of revFeeDeltas.entries()) {
+                    applyDelta(accId, revDelta);
+                }
+            }
+            if (feePlan?.feeToApply) {
+                const fwdFeeDeltas = getTransactionAccountDeltas(feePlan.feeToApply, getAccType, false);
+                for (const [accId, fwdDelta] of fwdFeeDeltas.entries()) {
+                    applyDelta(accId, fwdDelta);
+                }
+            }
+
             // Accumulate contact balance deltas to avoid duplicate updates per contact
             const contactDeltas = new Map<string, { ref: DocumentReference; delta: number }>();
             const applyContactDelta = (contactId: string, ref: DocumentReference | undefined, delta: number) => {
@@ -810,6 +948,31 @@ export async function updateTransaction(
             }
             if ('merchant' in updates && updates.merchant === undefined) {
                 rawPayload.merchant = deleteField();
+            }
+
+            if (!isTransferFeeLeg(oldTx)) {
+                delete rawPayload.feeAmount;
+                delete rawPayload.feeCategory;
+                delete rawPayload.feeCategoryId;
+                delete rawPayload.feeTransactionId;
+                delete rawPayload.transferFeeParentId;
+                delete rawPayload.transferLegRole;
+
+                if (feePlan?.clearParentFeeFields) {
+                    rawPayload.feeTransactionId = deleteField();
+                    rawPayload.feeAmount = deleteField();
+                    rawPayload.feeCategory = deleteField();
+                    rawPayload.feeCategoryId = deleteField();
+                } else if (feePlan?.parentFeePatch) {
+                    rawPayload.feeTransactionId = feePlan.parentFeePatch.feeTransactionId;
+                    rawPayload.feeAmount = feePlan.parentFeePatch.feeAmount;
+                    rawPayload.feeCategory = feePlan.parentFeePatch.feeCategory;
+                    if (feePlan.parentFeePatch.feeCategoryId) {
+                        rawPayload.feeCategoryId = feePlan.parentFeePatch.feeCategoryId;
+                    } else if (feePlan.deleteFeeCategoryIdField) {
+                        rawPayload.feeCategoryId = deleteField();
+                    }
+                }
             }
 
             if (preparedSettlementUpdate) {
@@ -968,6 +1131,26 @@ export async function updateTransaction(
             const payload = cleanFirestoreData(rawPayload);
             txn.update(txRef, payload);
 
+            if (feePlan?.action === 'create_fee' && feePlan.feeDocToCreate) {
+                const newFeePayload: Record<string, unknown> = {
+                    ...feePlan.feeDocToCreate,
+                    date: toFirestoreTimestamp(feePlan.feeDocToCreate.date),
+                    createdAt: Timestamp.now()
+                };
+                txn.set(newFeeDocRef, cleanFirestoreData(newFeePayload));
+            } else if (feePlan?.action === 'update_fee' && existingFeeRef && feePlan.feeDocPatch) {
+                const feePatchPayload: Record<string, unknown> = {
+                    ...feePlan.feeDocPatch,
+                    ...(feePlan.feeDocPatch.date !== undefined
+                        ? { date: toFirestoreTimestamp(feePlan.feeDocPatch.date) }
+                        : {}),
+                    ...(feePlan.deleteFeeCategoryIdField ? { categoryId: deleteField() } : {})
+                };
+                txn.update(existingFeeRef, cleanFirestoreData(feePatchPayload));
+            } else if (feePlan?.action === 'delete_fee' && existingFeeRef) {
+                txn.delete(existingFeeRef);
+            }
+
             if (preparedSettlementUpdate) {
                 applyDebtPaymentUpdateInTx(txn, preparedSettlementUpdate);
             }
@@ -999,6 +1182,116 @@ export async function updateTransaction(
 }
 
 /**
+ * @purpose Prepared atomic reversal payload for symmetrically deleting a linked transfer + transfer fee pair.
+ */
+export interface PreparedTransferFeeReversal {
+    deleteTransactionRefs: DocumentReference[];
+    accountUpdates: Array<{ ref: DocumentReference; delta: number }>;
+}
+
+/**
+ * @purpose Prepares symmetric atomic deletion and account balance reversal inside an active Firestore transaction
+ *          when deleting either leg of a transfer + fee pair, returning null for legacy L1–L4 transfers without FKs.
+ *
+ * @primitive PreparedTransferFeeReversal (Domain: EXP)
+ * @invariant Executes Firestore reads only; checks sibling existence to avoid double-refunds on stale FKs.
+ * @sideEffects Reads sibling transaction and all touched account snapshots inside `txn`.
+ */
+export const prepareTransferFeeReversalInTx = async (
+    txn: FirestoreTransaction,
+    userId: string,
+    triggeringTxId: string,
+    txData: Transaction
+): Promise<PreparedTransferFeeReversal | null> => {
+    if (!txData.feeTransactionId && !txData.transferFeeParentId) {
+        return null;
+    }
+
+    const siblingTxId = isTransferFeeLeg(txData)
+        ? txData.transferFeeParentId
+        : txData.feeTransactionId;
+
+    let siblingTx: Transaction | null = null;
+    if (siblingTxId && siblingTxId !== triggeringTxId) {
+        const siblingSnap = await txn.get(doc(db, 'users', userId, 'transactions', siblingTxId));
+        if (siblingSnap.exists()) {
+            siblingTx = hydrateTransactionData(siblingSnap.id, siblingSnap.data()) as Transaction;
+        }
+    }
+
+    const accountIds = new Set<string>();
+    const collectAccountIds = (tx: Transaction | null) => {
+        if (!tx) return;
+        if (tx.accountId) accountIds.add(tx.accountId);
+        if (tx.type === 'transfer') {
+            if (tx.toAccountId) accountIds.add(tx.toAccountId);
+            if (tx.categorySplits) {
+                for (const split of tx.categorySplits) {
+                    if (split.toAccountId) accountIds.add(split.toAccountId);
+                }
+            }
+        }
+    };
+    collectAccountIds(txData);
+    collectAccountIds(siblingTx);
+
+    const accountSnaps = new Map<string, DocumentSnapshot>();
+    for (const accId of accountIds) {
+        const accRef = doc(db, 'users', userId, 'accounts', accId);
+        accountSnaps.set(accId, await txn.get(accRef));
+    }
+
+    const deletePlan = planTransferFeeDelete({
+        triggeringTxId,
+        triggeringTx: txData,
+        siblingTxId,
+        siblingTx,
+        getAccountType: (accId) => accountSnaps.get(accId)?.data()?.type as Account['type'] | undefined
+    });
+
+    const deleteTransactionRefs = deletePlan.deleteTransactionIds.map((id) =>
+        doc(db, 'users', userId, 'transactions', id)
+    );
+
+    const accountUpdates: Array<{ ref: DocumentReference; delta: number }> = [];
+    for (const [accId, delta] of deletePlan.accountDeltas.entries()) {
+        const snap = accountSnaps.get(accId);
+        if (delta !== 0 && snap?.exists()) {
+            accountUpdates.push({ ref: snap.ref, delta });
+        }
+    }
+
+    return {
+        deleteTransactionRefs,
+        accountUpdates
+    };
+};
+
+/**
+ * @purpose Applies a prepared transfer + fee reversal during Phase 2 (Writes) of a transaction deletion.
+ *
+ * @primitive PreparedTransferFeeReversal (Domain: EXP)
+ * @sideEffects Deletes existing linked leg(s) and applies single aggregated balance increment per touched account.
+ */
+export const applyTransferFeeReversalInTx = (
+    txn: FirestoreTransaction,
+    reversal: PreparedTransferFeeReversal | null
+): void => {
+    if (!reversal) return;
+
+    for (const txRef of reversal.deleteTransactionRefs) {
+        txn.delete(txRef);
+    }
+
+    for (const { ref, delta } of reversal.accountUpdates) {
+        const roundedDelta = Math.round(delta * 100) / 100;
+        if (roundedDelta !== 0) {
+            txn.update(ref, { balance: increment(roundedDelta) });
+        }
+    }
+};
+
+/**
  * @purpose Atomically deletes a transaction and rolls back its balance deltas across accounts (including 1-to-N transfer splits),
  *          contacts, and linked debts.
  *
@@ -1023,6 +1316,10 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             let preparedSettlementReversal: PreparedDebtSettlementReversal | null = null;
             const preparedInvestmentReversal: PreparedInvestmentReversal | null =
                 await prepareInvestmentReversalInTx(txn, userId, transactionId, data);
+            const preparedTransferFeeReversal: PreparedTransferFeeReversal | null =
+                !preparedInvestmentReversal && !isRepayment
+                    ? await prepareTransferFeeReversalInTx(txn, userId, transactionId, data)
+                    : null;
 
             if (isRepayment && data.debtRecordId) {
                 preparedSettlementReversal = await prepareDebtPaymentReversalInTx(txn, userId, {
@@ -1046,7 +1343,7 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             }
 
             const accountSnaps = new Map<string, DocumentSnapshot>();
-            if (!preparedSettlementReversal && !preparedInvestmentReversal) {
+            if (!preparedSettlementReversal && !preparedInvestmentReversal && !preparedTransferFeeReversal) {
                 for (const accId of accountIds) {
                     const accRef = doc(db, 'users', userId, 'accounts', accId);
                     accountSnaps.set(accId, await txn.get(accRef));
@@ -1120,6 +1417,8 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                 applyInvestmentReversalInTx(txn, preparedInvestmentReversal);
             } else if (preparedSettlementReversal) {
                 applyDebtPaymentReversalInTx(txn, preparedSettlementReversal);
+            } else if (preparedTransferFeeReversal) {
+                applyTransferFeeReversalInTx(txn, preparedTransferFeeReversal);
             } else {
                 txn.delete(docRef);
                 if (paymentRef) {

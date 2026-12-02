@@ -420,6 +420,22 @@ The copilot agent must enforce these rules at all times:
 
 ---
 
+### F20: Optional Transaction Fee for Fund Transfers
+
+**Status**: ✅ Completed
+
+**Description**: Enables attaching an optional transaction fee (such as InstaPay, PESONet, or bank wire fees) directly on 1-to-1, 1-to-N split (`#28`), and credit-card fund transfers inside `AddTransactionModal`. Fees are recorded as a linked operating `type: 'expense'` transaction against the `From` (`accountId`) leaf account only while keeping the transfer principal pure. Related to GitHub Issue [#54](https://github.com/imaerafukien/expense-tracker/issues/54) / Linear `AGE-49`.
+
+**Acceptance Criteria**:
+- [x] **Paired Operating Fee Ledger (`1A`, `3A`)**: Entering a positive fee on any `transfer` atomically writes a reciprocal linked `type: 'expense'` document (`feeTransactionId` <-> `transferFeeParentId`, `transferLegRole: 'fee'`) debiting `From` (`accountId`) only, keeping `transfer.amount` as pure principal (including Credit Card payoffs and 1-to-N transfer splits) and classifying the fee as an operating expense in GAAP P&L (`InsightsPage` / `classifyTransactionCashFlow()`).
+- [x] **Operating-Only Fee Category**: Defaults to `'Transaction Fees'` (`DEFAULT_TRANSFER_FEE_CATEGORY`), supports inline operating category creation, and rejects `RESERVED_NON_OPERATING_CATEGORIES` and income categories in both UI and `validateTransferFeeInput()`.
+- [x] **Inline Collapsible Fee Strip & Live Preview (`2A`)**: A collapsible `+ Fee` pill under `AMOUNT (PHP)` expands `.transfer-fee-panel` below `.batch-tx-row` without adding a 10th desktop grid track (`<= 1094px` budget preserved), displaying live `principal + fee = total debited` (and credit-card principal-only cue) alongside a `×` clear button.
+- [x] **Atomic Edit Lifecycle, Structural Fee-Leg Locks & Symmetric Deletion (`4A-1`)**: Editing a parent transfer hydrates and auto-expands its linked fee (`0 -> >0`, `>0 -> >0`, `>0 -> 0`, `transfer -> non-transfer`, and stale FK cleanup with paired `deleteField()`); editing a linked fee row locks structural fields (`Date`, `Merchant`, `Type`, `Category`, `Account`, `Amount`, `Split`) via `assertSafeTransferFeeTransactionUpdate()` and `.transfer-fee-lock-banner` with a 1-click **Edit Parent Transfer** CTA while keeping `Transaction Details` and `Notes / Memo` editable; deleting either leg atomically reverses and deletes only existing linked leg(s) (`prepareTransferFeeReversalInTx()` / `applyTransferFeeReversalInTx()`).
+- [x] **SOA Projection & Legacy Compatibility (`M1`)**: `SheetLedger` renders a `'Transfer Fee'` counterparty fallback and amber `.transfer-fee-chip` badge on fee legs; legacy transfers (`L1`–`L3`) and fee-free modern transfers (`L4`) remain additive with zero backfill or heuristic guess-linking.
+
+
+---
+
 ## Evaluation & Testing Spec
 
 ### Copilot Evals

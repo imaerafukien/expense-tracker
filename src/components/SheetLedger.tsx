@@ -343,6 +343,14 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                         {row.badges.investmentBadgeLabel}
                                                     </span>
                                                 )}
+                                                {row.badges.transferFeeBadgeLabel && (
+                                                    <span
+                                                        className="itemized-chip transfer-fee-chip"
+                                                        title="Linked to parent fund transfer"
+                                                    >
+                                                        {row.badges.transferFeeBadgeLabel}
+                                                    </span>
+                                                )}
                                             </div>
                                         </td>
 

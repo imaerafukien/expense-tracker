@@ -1099,4 +1099,207 @@
     cursor: not-allowed;
 }
 
+/* ==========================================================================
+   Transfer Fee Panel & Fee-Leg Lock Banner (AGE-49 / #54)
+   ========================================================================== */
+
+.transfer-fee-lock-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 0.9rem;
+    margin-bottom: 0.75rem;
+    background: rgba(245, 158, 11, 0.1);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    border-radius: 0.5rem;
+    color: #fde68a;
+    font-size: 0.8rem;
+    line-height: 1.4;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+}
+
+.transfer-fee-lock-copy {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    min-width: 0;
+    flex: 1;
+}
+
+.transfer-fee-lock-copy svg {
+    flex-shrink: 0;
+    margin-top: 0.15rem;
+    color: #fbbf24;
+}
+
+.btn-edit-parent-transfer {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    padding: 0.4rem 0.8rem;
+    border-radius: 0.45rem;
+    background: rgba(245, 158, 11, 0.18);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fde68a;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    box-sizing: border-box;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-edit-parent-transfer:hover {
+    background: rgba(245, 158, 11, 0.28);
+    border-color: rgba(245, 158, 11, 0.65);
+}
+
+.amount-sub-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    margin-top: 0.35rem;
+}
+
+.amount-sub-actions .btn-split-toggle {
+    margin-top: 0;
+}
+
+.btn-fee-toggle.active {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+}
+
+.transfer-fee-panel {
+    grid-column: 1 / -1;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(245, 158, 11, 0.32);
+    border-radius: 0.5rem;
+    padding: 0.75rem;
+    margin-top: 0.4rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    overflow: visible;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+}
+
+.transfer-fee-panel:has(.combobox-dropdown) {
+    position: relative;
+    z-index: 30;
+}
+
+.transfer-fee-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #fde68a;
+}
+
+.transfer-fee-total-preview {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.15rem;
+    font-family: var(--font-mono, monospace);
+    font-size: 0.73rem;
+    font-weight: 600;
+    color: #fbbf24;
+}
+
+.transfer-fee-cc-note {
+    font-family: inherit;
+    font-size: 0.7rem;
+    font-weight: 500;
+    color: #cbd5e1;
+}
+
+.transfer-fee-controls {
+    display: grid;
+    grid-template-columns: minmax(140px, 180px) minmax(0, 1fr) 32px;
+    gap: 0.65rem;
+    align-items: start;
+}
+
+.transfer-fee-controls > * {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.transfer-fee-amount-col,
+.transfer-fee-category-col {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.btn-clear-fee {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 38px;
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 0.45rem;
+    color: var(--fg-subtle, #8b949e);
+    cursor: pointer;
+    padding: 0;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-clear-fee:hover {
+    color: var(--danger-fg, #ff7b72);
+    background: var(--danger-bg, rgba(255, 123, 114, 0.12));
+    border-color: rgba(255, 123, 114, 0.35);
+}
+
+@media (max-width: 860px) {
+    .transfer-fee-controls {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.5rem;
+    }
+
+    .transfer-fee-panel-header {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .transfer-fee-total-preview {
+        align-items: flex-start;
+    }
+
+    .transfer-fee-lock-banner {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .btn-clear-fee {
+        justify-self: end;
+    }
+}
+
+@media (max-width: 540px) {
+    .btn-edit-parent-transfer {
+        width: 100%;
+        justify-content: center;
+    }
+}
+
+
 
