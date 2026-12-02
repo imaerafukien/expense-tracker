@@ -23,6 +23,9 @@ import {
 } from '../../utils/investmentLedger';
 import { formatCurrency } from '../../utils/formatters';
 
+/**
+ * @purpose Props configuring InvestmentDeleteConfirmModal for M1-safe event deletion confirmation.
+ */
 export interface InvestmentDeleteConfirmModalProps {
     isOpen: boolean;
     userId: string;

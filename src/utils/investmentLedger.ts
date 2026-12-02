@@ -2229,7 +2229,7 @@ function buildHoldingReversalImpactBullet(
         return `Reverses ${formatCurrency(item.amount)} reinvested dividend from ${item.holdingName} market value${unitText ? ` (${unitText})` : ''}.`;
     }
     if (unitText) {
-        return `Removes dividend payout log and reverses ${unitText} on ${item.holdingName} (holding value unchanged).`;
+        return `Removes dividend payout log and removes ${formatQuantity8(Math.abs(item.quantityDelta!))} ${unitLabel} from ${item.holdingName} (holding value unchanged).`;
     }
     return 'Dividend payout log removed (holding value unchanged).';
 }

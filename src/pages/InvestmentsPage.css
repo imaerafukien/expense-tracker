@@ -919,94 +919,6 @@
     margin-top: 0.35rem;
 }
 
-@media (max-width: 768px) {
-    .investments-content {
-        padding: 1rem;
-        padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
-    }
-
-    .investments-title h1 {
-        font-size: 1.4rem;
-    }
-
-    .inv-modal-overlay {
-        padding: 1rem 1rem 0;
-        padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
-    }
-
-    .inv-history-table-wrapper {
-        display: none;
-    }
-
-    .inv-history-card-list {
-        display: flex;
-    }
-
-    .inv-history-modal-header {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 0.75rem;
-    }
-
-    .inv-history-modal-header-actions {
-        justify-content: space-between;
-    }
-}
-
-@media (max-width: 540px) {
-    .investments-content {
-        padding: 0.75rem;
-        padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
-    }
-
-    .inv-modal-overlay {
-        align-items: flex-start;
-        padding: 0.75rem 0.75rem 0;
-        padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
-    }
-
-    .inv-modal-content {
-        margin: 0 auto;
-        width: 100%;
-        max-width: 100%;
-    }
-
-    .inv-modal-header {
-        padding: 0.75rem 1rem;
-    }
-
-    .inv-form {
-        padding: 0.875rem 1rem 1rem;
-        gap: 0.65rem;
-    }
-
-    .inv-form-row {
-        grid-template-columns: minmax(0, 1fr);
-        gap: 0.65rem;
-    }
-
-    .inv-form-row.inv-form-row-pair {
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: 0.5rem;
-    }
-
-    .form-group-inv {
-        gap: 0.25rem;
-    }
-
-    .inv-net-impact-banner {
-        padding: 0.55rem 0.75rem;
-    }
-
-    .inv-form-actions {
-        margin-top: 0.15rem;
-    }
-
-    .inv-history-modal-body {
-        padding: 0.85rem;
-    }
-}
-
 .inv-page-error-banner {
     display: flex;
     align-items: center;
@@ -1817,4 +1729,97 @@
 .btn-warning-confirm:disabled {
     opacity: 0.6;
     cursor: not-allowed;
+}
+
+/* Responsive Overrides (kept strictly at end of stylesheet so overrides beat base rules) */
+@media (max-width: 768px) {
+    .investments-content {
+        padding: 1rem;
+        padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .investments-title h1 {
+        font-size: 1.4rem;
+    }
+
+    .inv-modal-overlay {
+        padding: 1rem 1rem 0;
+        padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .inv-history-table-wrapper {
+        display: none;
+    }
+
+    .inv-history-card-list {
+        display: flex;
+    }
+
+    .inv-history-modal-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.75rem;
+    }
+
+    .inv-history-modal-header-actions {
+        justify-content: space-between;
+    }
+}
+
+@media (max-width: 540px) {
+    .investments-content {
+        padding: 0.75rem;
+        padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .inv-modal-overlay {
+        align-items: flex-start;
+        padding: 0.75rem 0.75rem 0;
+        padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .inv-modal-content {
+        margin: 0 auto;
+        width: 100%;
+        max-width: 100%;
+    }
+
+    .inv-modal-header {
+        padding: 0.75rem 1rem;
+    }
+
+    .inv-form {
+        padding: 0.875rem 1rem 1rem;
+        gap: 0.65rem;
+    }
+
+    .inv-form-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.65rem;
+    }
+
+    .inv-form-row.inv-form-row-pair {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 0.5rem;
+    }
+
+    .inv-form-row.inv-form-row-pair input {
+        padding: 0.45rem 0.55rem;
+    }
+
+    .form-group-inv {
+        gap: 0.25rem;
+    }
+
+    .inv-net-impact-banner {
+        padding: 0.55rem 0.75rem;
+    }
+
+    .inv-form-actions {
+        margin-top: 0.15rem;
+    }
+
+    .inv-history-modal-body {
+        padding: 0.85rem;
+    }
 }

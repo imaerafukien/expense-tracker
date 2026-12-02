@@ -34,6 +34,9 @@ import {
 } from '../../utils/investmentLedger';
 import { formatCurrency } from '../../utils/formatters';
 
+/**
+ * @purpose Props configuring InvestmentHistoryList for portfolio-wide or single-holding event history display.
+ */
 export interface InvestmentHistoryListProps {
     logs: InvestmentLog[];
     holdings: InvestmentHolding[];

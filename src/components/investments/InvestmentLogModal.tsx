@@ -39,6 +39,9 @@ import { buildCategoryTree, flattenCategoryTree } from '../../utils/categoryTree
 import { isTransactableLeafAccount } from '../../utils/validators';
 import { Combobox, type ComboboxOption } from '../Combobox';
 
+/**
+ * @purpose Props configuring InvestmentLogModal for creating or editing capital events on a holding.
+ */
 export interface InvestmentLogModalProps {
     isOpen: boolean;
     userId: string;
@@ -110,12 +113,12 @@ export function InvestmentLogModal({
             baseOptions.push({
                 id: editingLog.sourceAccountId,
                 label: editingLog.sourceAccountName || 'Deleted Account (Legacy)',
-                sublabel: 'Pre-upgrade linked account'
+                sublabel: isLegacyLinkedEdit ? 'Pre-upgrade linked account' : 'Deleted linked account'
             });
         }
 
         return baseOptions;
-    }, [accounts, editingLog]);
+    }, [accounts, editingLog, isLegacyLinkedEdit]);
 
     const feeCategoryOptions = useMemo<ComboboxOption[]>(() => {
         const flattened = flattenCategoryTree(
@@ -250,14 +253,15 @@ export function InvestmentLogModal({
         () => formatInvestmentLogNetPreview({
             type: logType,
             amount: logAmount,
-            fee: hasLinkedLogAccount ? logFee : 0,
-            accountName: effectiveAccountName,
+            fee: isLegacyLinkedEdit ? 0 : (hasLinkedLogAccount ? logFee : 0),
+            accountName: isLegacyLinkedEdit ? undefined : effectiveAccountName,
             feeCategory: logFeeCategory,
             quantityDelta: logQuantity,
             holdingSymbol: holding?.symbol,
-            reinvestIntoValue: logReinvestIntoValue
+            reinvestIntoValue: isLegacyLinkedEdit ? false : logReinvestIntoValue
         }),
         [
+            isLegacyLinkedEdit,
             logType,
             logAmount,
             hasLinkedLogAccount,
@@ -430,7 +434,7 @@ export function InvestmentLogModal({
         }
     };
 
-    const isAccountDisabled = isLegacyLinkedEdit || (logType === 'dividend' && logReinvestIntoValue);
+    const isAccountDisabled = isLegacyLinkedEdit;
     const isFeeDisabled = isLegacyLinkedEdit || !hasLinkedLogAccount || (logType === 'dividend' && logReinvestIntoValue);
 
     return (
@@ -569,11 +573,6 @@ export function InvestmentLogModal({
                                     Current balance: {formatQuantity8(holding.quantity)} {unitLabel}
                                 </p>
                             ) : null}
-                            {hasBrokerAllocations && (
-                                <p className="inv-fee-helper-text">
-                                    Updates total holding units. Adjust per-broker lot shares in Edit Holding.
-                                </p>
-                            )}
                         </div>
                         <div className="form-group-inv">
                             <label htmlFor="inv-log-date">Date</label>
@@ -589,6 +588,11 @@ export function InvestmentLogModal({
                             />
                         </div>
                     </div>
+                    {hasBrokerAllocations && (
+                        <p className="inv-fee-helper-text">
+                            Updates total holding units. Adjust per-broker lot shares in Edit Holding.
+                        </p>
+                    )}
 
                     {logType === 'dividend' && !isLegacyLinkedEdit && (
                         <label className="inv-reinvest-toggle" htmlFor="inv-log-reinvest">
@@ -692,9 +696,17 @@ export function InvestmentLogModal({
                         </div>
                     )}
 
-                    <div className={`inv-net-impact-banner is-${logNetPreview.direction}`} aria-live="polite">
-                        <div className="inv-net-impact-summary">{logNetPreview.summaryText}</div>
-                        <div className="inv-net-impact-detail">{logNetPreview.detailText}</div>
+                    <div className={`inv-net-impact-banner is-${isLegacyLinkedEdit ? 'none' : logNetPreview.direction}`} aria-live="polite">
+                        <div className="inv-net-impact-summary">
+                            {isLegacyLinkedEdit
+                                ? `Legacy holding-only edit — ${effectiveAccountName || 'linked account'} balance & old Home row will not change`
+                                : logNetPreview.summaryText}
+                        </div>
+                        <div className="inv-net-impact-detail">
+                            {isLegacyLinkedEdit
+                                ? 'Saving updates holding figures only (adjust your pre-upgrade Home transaction separately if cash changed).'
+                                : logNetPreview.detailText}
+                        </div>
                         {logNetPreview.unitPreviewText && (
                             <div className="inv-net-impact-units">{logNetPreview.unitPreviewText}</div>
                         )}

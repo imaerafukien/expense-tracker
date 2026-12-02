@@ -23,6 +23,9 @@ import {
 import { formatCurrency } from '../../utils/formatters';
 import { InvestmentHistoryList } from './InvestmentHistoryList';
 
+/**
+ * @purpose Props configuring InvestmentHistoryModal for displaying a single holding's live event history and notices.
+ */
 export interface InvestmentHistoryModalProps {
     isOpen: boolean;
     holding: InvestmentHolding | null;

@@ -1873,7 +1873,7 @@ test('T26. PR 2 Source & Seam Binding Contracts', () => {
     const deleteModalSrc = fs.readFileSync(path.resolve('src/components/investments/InvestmentDeleteConfirmModal.tsx'), 'utf-8');
     const pageSrc = fs.readFileSync(path.resolve('src/pages/InvestmentsPage.tsx'), 'utf-8');
 
-    // InvestmentLogModal contracts
+    // InvestmentLogModal contracts + P1-2, P2-1, P2-2, Nit 3
     assert.match(logModalSrc, /id="inv-log-quantity"/);
     assert.match(logModalSrc, /type="text"/);
     assert.match(logModalSrc, /inputMode="decimal"/);
@@ -1881,15 +1881,23 @@ test('T26. PR 2 Source & Seam Binding Contracts', () => {
     assert.match(logModalSrc, /legacy_linked/);
     assert.match(logModalSrc, /reinvestIntoValue/);
     assert.match(logModalSrc, /unitPreviewText/);
+    assert.match(logModalSrc, /@purpose[\s\S]*\binterface InvestmentLogModalProps/);
+    assert.match(logModalSrc, /accountName:\s*isLegacyLinkedEdit\s*\?\s*undefined\s*:\s*effectiveAccountName/);
+    assert.match(logModalSrc, /Legacy holding-only edit/);
+    assert.match(logModalSrc, /const isAccountDisabled = isLegacyLinkedEdit;/);
+    assert.match(logModalSrc, /isLegacyLinkedEdit \? 'Pre-upgrade linked account' : 'Deleted linked account'/);
 
-    // History modules contracts
+    // History modules contracts + P1-2 docstrings
     assert.match(historyListSrc, /projectInvestmentHistory/);
     assert.match(historyListSrc, /summarizeInvestmentHistory/);
+    assert.match(historyListSrc, /@purpose[\s\S]*\binterface InvestmentHistoryListProps/);
     assert.match(historyModalSrc, /InvestmentHistoryList/);
+    assert.match(historyModalSrc, /@purpose[\s\S]*\binterface InvestmentHistoryModalProps/);
     assert.match(deleteModalSrc, /buildInvestmentDeleteConfirmation/);
     assert.match(deleteModalSrc, /deleteInvestmentLog/);
+    assert.match(deleteModalSrc, /@purpose[\s\S]*\binterface InvestmentDeleteConfirmModalProps/);
 
-    // InvestmentsPage contracts
+    // InvestmentsPage contracts + P2-3 holdingFormError guard
     assert.match(pageSrc, /useFinancialData/);
     assert.match(pageSrc, /subscribeToInvestmentLogs/);
     assert.match(pageSrc, /subscribeToInvestmentCategories/);
@@ -1899,9 +1907,12 @@ test('T26. PR 2 Source & Seam Binding Contracts', () => {
     assert.match(pageSrc, /Event History/);
     assert.match(pageSrc, /historyModalHoldingId/);
     assert.match(pageSrc, /logModalHoldingId/);
+    assert.match(pageSrc, /holdingFormError/);
+    assert.match(pageSrc, /valid non-negative numeric Quantity \/ Units/);
+    assert.match(pageSrc, /valid non-negative numeric share count/);
 });
 
-test('T27. PR 2 Responsive CSS & Test 19 Containment Regression', () => {
+test('T27. PR 2 Responsive CSS Cascade Order & Test 19 Containment Regression', () => {
     const cssContent = fs.readFileSync(path.resolve('src/pages/InvestmentsPage.css'), 'utf-8');
 
     for (const cls of [
@@ -1922,14 +1933,92 @@ test('T27. PR 2 Responsive CSS & Test 19 Containment Regression', () => {
         assert.doesNotMatch(block[1], /overflow-y:\s*auto/, 'Modal content/wide must never use overflow-y: auto');
     }
 
+    const media768Idx = cssContent.search(/@media\s*\(max-width:\s*768px\)/);
+    const media540Idx = cssContent.search(/@media\s*\(max-width:\s*540px\)/);
+    assert.ok(media768Idx > 0, '@media (max-width: 768px) must exist');
+    assert.ok(media540Idx > media768Idx, '@media (max-width: 540px) must follow @media (max-width: 768px)');
+
+    // P1-1 Cascade Order Gate: @media (max-width: 768px) MUST appear strictly AFTER all base rules it overrides
+    const preMediaCss = cssContent.slice(0, media768Idx);
+    for (const overriddenSelector of [
+        '.inv-history-table-wrapper',
+        '.inv-history-card-list',
+        '.inv-history-modal-header',
+        '.inv-history-modal-body'
+    ]) {
+        const lastBaseIdx = preMediaCss.lastIndexOf(overriddenSelector);
+        assert.ok(lastBaseIdx !== -1, `Expected base ${overriddenSelector} rule before @media (max-width: 768px)`);
+        assert.ok(media768Idx > lastBaseIdx, `@media (max-width: 768px) must follow ${overriddenSelector} base rule`);
+        assert.strictEqual(
+            cssContent.slice(media768Idx, media540Idx).includes(overriddenSelector) ||
+                cssContent.slice(media540Idx).includes(overriddenSelector),
+            true,
+            `Expected ${overriddenSelector} override inside responsive media queries`
+        );
+    }
+
+    // Ensure no unconditional base rule for those selectors appears after @media (max-width: 768px) outside media blocks
+    const post768To540 = cssContent.slice(media768Idx, media540Idx);
+    const post540 = cssContent.slice(media540Idx);
     assert.match(
-        cssContent,
-        /@media\s*\(max-width:\s*768px\)[\s\S]*?\.inv-history-table-wrapper[\s\S]*?display:\s*none/,
+        post768To540,
+        /\.inv-history-table-wrapper[\s\S]*?display:\s*none/,
         'Mobile <= 768px must hide .inv-history-table-wrapper in favor of .inv-history-card-list'
     );
     assert.match(
-        cssContent,
-        /@media\s*\(max-width:\s*768px\)[\s\S]*?\.inv-history-card-list[\s\S]*?display:\s*flex/,
+        post768To540,
+        /\.inv-history-card-list[\s\S]*?display:\s*flex/,
         'Mobile <= 768px must display .inv-history-card-list'
     );
+    assert.match(
+        post540,
+        /\.inv-form-row\.inv-form-row-pair\s+input[\s\S]*?padding:\s*0\.45rem\s+0\.55rem/,
+        'Mobile <= 540px must tighten paired row input padding for date picker clearance'
+    );
+});
+
+test('T28. Stage 4 Review Fixes: L2 Unit Preview Without Account Misdirection & Cash-Dividend Unit Delete Wording', () => {
+    // P2-1: L2 edit calls formatInvestmentLogNetPreview with accountName: undefined, fee: 0, preserving unitPreviewText
+    const l2Preview = formatInvestmentLogNetPreview({
+        type: 'contribution',
+        amount: 11000,
+        fee: 0,
+        accountName: undefined,
+        quantityDelta: '0.0025',
+        holdingSymbol: 'BTC',
+        reinvestIntoValue: false
+    });
+    assert.strictEqual(l2Preview.hasAccount, false);
+    assert.strictEqual(l2Preview.direction, 'none');
+    assert.strictEqual(l2Preview.netAccountAmount, 0);
+    assert.strictEqual(l2Preview.unitPreviewText, '+0.0025 BTC • Implied price: ₱4,400,000.00/BTC');
+
+    // Nit 2: Cash dividend (non-DRIP) with unit reward must not say "reverses -0.0001 BTC"
+    const holdingBtc = {
+        id: 'h_btc',
+        userId: 'u1',
+        name: 'Bitcoin',
+        symbol: 'BTC',
+        categoryId: 'c1',
+        categoryName: 'Crypto',
+        institution: 'Coins.ph',
+        totalInvested: 100000,
+        currentValue: 130000,
+        quantity: 0.03
+    };
+    const cashDivLog = {
+        id: 'l_div_units',
+        userId: 'u1',
+        holdingId: 'h_btc',
+        holdingName: 'Bitcoin',
+        type: 'dividend',
+        amount: 500,
+        quantityDelta: 0.0001,
+        reinvestIntoValue: false,
+        date: new Date('2026-11-10T10:00:00Z')
+    };
+    const [projectedDiv] = projectInvestmentHistory([cashDivLog], [holdingBtc]);
+    const divDeleteModel = buildInvestmentDeleteConfirmation(projectedDiv, holdingBtc);
+    assert.ok(divDeleteModel.impactBullets.some(b => /removes 0\.0001 BTC from Bitcoin/i.test(b)));
+    assert.ok(divDeleteModel.impactBullets.every(b => !/reverses -0\.0001/i.test(b)));
 });

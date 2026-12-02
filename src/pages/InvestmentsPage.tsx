@@ -141,6 +141,7 @@ export default function InvestmentsPage() {
     const [holdingNotes, setHoldingNotes] = useState('');
     const [allocations, setAllocations] = useState<BrokerAllocationDraft[]>([]);
     const [showMultiBroker, setShowMultiBroker] = useState(false);
+    const [holdingFormError, setHoldingFormError] = useState<string | null>(null);
 
     // Form States - Valuation
     const [newValuationAmount, setNewValuationAmount] = useState('');
@@ -298,6 +299,7 @@ export default function InvestmentsPage() {
         setHoldingNotes('');
         setAllocations([]);
         setShowMultiBroker(false);
+        setHoldingFormError(null);
         setIsHoldingModalOpen(true);
     };
 
@@ -319,6 +321,7 @@ export default function InvestmentsPage() {
             : [];
         setAllocations(existingAllocs);
         setShowMultiBroker(existingAllocs.length > 0);
+        setHoldingFormError(null);
         setIsHoldingModalOpen(true);
     };
 
@@ -365,6 +368,7 @@ export default function InvestmentsPage() {
         const trimmed = rawText.trim();
         const parsed = trimmed !== '' ? Number(trimmed) : NaN;
         const normalized = Number.isFinite(parsed) && parsed >= 0 ? roundQuantity8(parsed) : undefined;
+        setHoldingFormError(null);
         setAllocations(prev => {
             const next = [...prev];
             next[index] = {
@@ -388,10 +392,33 @@ export default function InvestmentsPage() {
         const cat = categories.find(c => c.id === holdingCategoryId);
         const investedNum = parseFloat(holdingInvested) || 0;
         const currentValNum = holdingCurrentVal ? parseFloat(holdingCurrentVal) : investedNum;
-        const parsedHoldingQty = holdingQuantity.trim() !== '' ? Number(holdingQuantity.trim()) : NaN;
-        const qtyNum = Number.isFinite(parsedHoldingQty) && parsedHoldingQty >= 0
-            ? roundQuantity8(parsedHoldingQty)
-            : undefined;
+
+        const trimmedQty = holdingQuantity.trim();
+        let qtyNum: number | undefined;
+        if (trimmedQty !== '') {
+            const parsedHoldingQty = Number(trimmedQty);
+            if (!Number.isFinite(parsedHoldingQty) || parsedHoldingQty < 0) {
+                setHoldingFormError('Please enter a valid non-negative numeric Quantity / Units.');
+                return;
+            }
+            qtyNum = roundQuantity8(parsedHoldingQty);
+        }
+
+        if (showMultiBroker) {
+            for (const alloc of allocations) {
+                const rawShares = (alloc.sharesText ?? '').trim();
+                if (rawShares !== '') {
+                    const parsedShares = Number(rawShares);
+                    if (!Number.isFinite(parsedShares) || parsedShares < 0) {
+                        setHoldingFormError(
+                            `Please enter a valid non-negative numeric share count for ${alloc.institution.trim() || 'broker lot'}.`
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+        setHoldingFormError(null);
 
         const validAllocs: BrokerAllocation[] | undefined = showMultiBroker
             ? allocations
@@ -430,6 +457,7 @@ export default function InvestmentsPage() {
             setIsHoldingModalOpen(false);
         } catch (err) {
             console.error('Error saving investment holding:', err);
+            setHoldingFormError(err instanceof Error ? err.message : 'Failed to save investment holding.');
         }
     };
 
@@ -1003,6 +1031,11 @@ export default function InvestmentsPage() {
                             </button>
                         </div>
                         <form onSubmit={handleSaveHolding} className="inv-form">
+                            {holdingFormError && (
+                                <div className="inv-form-error" role="alert">
+                                    {holdingFormError}
+                                </div>
+                            )}
                             <div className="form-group-inv">
                                 <label>Holding Name</label>
                                 <input
@@ -1215,7 +1248,10 @@ export default function InvestmentsPage() {
                                     inputMode="decimal"
                                     autoComplete="off"
                                     value={holdingQuantity}
-                                    onChange={e => setHoldingQuantity(e.target.value)}
+                                    onChange={e => {
+                                        setHoldingQuantity(e.target.value);
+                                        setHoldingFormError(null);
+                                    }}
                                     placeholder="e.g. 0.05 BTC or 250 shares"
                                 />
                             </div>
