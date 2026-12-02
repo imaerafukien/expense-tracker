@@ -23,7 +23,10 @@ import {
     Building,
     Percent,
     Layers,
-    AlertCircle
+    AlertCircle,
+    History,
+    AlertTriangle,
+    Info
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
@@ -37,31 +40,34 @@ import {
     updateInvestmentCategoryWithCascade,
     subscribeToInvestmentLogs,
     recordInvestmentLog,
-    addCategory
+    type InvestmentLogMutationResult
 } from '../firebase/db';
-import type { BrokerAllocation, InvestmentCategory, InvestmentHolding, InvestmentLog } from '../types/accounting';
+import type {
+    BrokerAllocation,
+    InvestmentCategory,
+    InvestmentHolding,
+    InvestmentLegacyNotice,
+    InvestmentLog
+} from '../types/accounting';
 import {
     calculateHoldingMetrics,
     calculatePortfolioMetrics,
     autoDistributeBrokerShares
 } from '../utils/roiCalculator';
 import {
-    DEFAULT_INVESTMENT_FEE_CATEGORY,
-    RESERVED_NON_OPERATING_CATEGORIES,
-    formatInvestmentLogNetPreview,
     formatQuantity8,
-    resolveInvestmentFeeCategory,
-    validateInvestmentLogInput
+    roundQuantity8,
+    type ProjectedInvestmentHistoryItem
 } from '../utils/investmentLedger';
-import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
-import { buildAccountSelectOptions } from '../utils/accountHierarchy';
-import { resolvePreferredLeafAccount, writeCachedDefaultAccountId } from '../utils/defaultAccountPreference';
-import { buildCategoryTree, flattenCategoryTree } from '../utils/categoryTree';
-import { isTransactableLeafAccount } from '../utils/validators';
+import { formatCurrency } from '../utils/formatters';
 import { PRIMER_CATEGORY_SWATCHES } from '../utils/categoryColors';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { InvestmentLogModal } from '../components/investments/InvestmentLogModal';
+import { InvestmentHistoryList } from '../components/investments/InvestmentHistoryList';
+import { InvestmentHistoryModal } from '../components/investments/InvestmentHistoryModal';
+import { InvestmentDeleteConfirmModal } from '../components/investments/InvestmentDeleteConfirmModal';
 import './InvestmentsPage.css';
 
 const DEFAULT_INSTITUTIONS = [
@@ -82,8 +88,13 @@ const DEFAULT_INSTITUTIONS = [
 
 const COLOR_PRESETS = PRIMER_CATEGORY_SWATCHES.map(s => s.value);
 
+interface BrokerAllocationDraft extends BrokerAllocation {
+    sharesText?: string;
+}
+
 /**
- * @purpose Main InvestmentsPage component rendering investment portfolio metrics, holdings tables, and capital log modals.
+ * @purpose Main InvestmentsPage component rendering investment portfolio metrics, holdings & event history tabs,
+ *          and cohesive capital event / history / delete / valuation modals.
  */
 export default function InvestmentsPage() {
     const { user } = useAuth();
@@ -95,18 +106,23 @@ export default function InvestmentsPage() {
         investments: holdings,
         refreshCategories
     } = useFinancialData();
-    const [categories, setCategories] = useState<InvestmentCategory[]>([]);
-    const [logs, setLogs] = useState<InvestmentLog[]>([]);
+    const [rawCategories, setRawCategories] = useState<InvestmentCategory[]>([]);
+    const [rawLogs, setRawLogs] = useState<InvestmentLog[]>([]);
+    const [loadedUid, setLoadedUid] = useState<string | null>(null);
+    const [activeTab, setActiveTab] = useState<'holdings' | 'history'>('holdings');
     const [selectedCategory, setSelectedCategory] = useState<string>('all');
-    const [isLoading, setIsLoading] = useState<boolean>(true);
     const [pageError, setPageError] = useState<string | null>(null);
+    const [legacyNotice, setLegacyNotice] = useState<InvestmentLegacyNotice | null>(null);
 
-    // Modals State
+    // Modals State (live holding IDs so open modals always reflect live FinancialDataContext updates)
     const [isHoldingModalOpen, setIsHoldingModalOpen] = useState(false);
     const [editingHolding, setEditingHolding] = useState<InvestmentHolding | null>(null);
 
-    const [isLogModalOpen, setIsLogModalOpen] = useState(false);
-    const [activeHoldingForLog, setActiveHoldingForLog] = useState<InvestmentHolding | null>(null);
+    const [historyModalHoldingId, setHistoryModalHoldingId] = useState<string | null>(null);
+    const [returnToHistoryHoldingId, setReturnToHistoryHoldingId] = useState<string | null>(null);
+    const [logModalHoldingId, setLogModalHoldingId] = useState<string | null>(null);
+    const [editingLog, setEditingLog] = useState<InvestmentLog | null>(null);
+    const [deletingHistoryItem, setDeletingHistoryItem] = useState<ProjectedInvestmentHistoryItem | null>(null);
 
     const [isValuationModalOpen, setIsValuationModalOpen] = useState(false);
     const [activeHoldingForVal, setActiveHoldingForVal] = useState<InvestmentHolding | null>(null);
@@ -123,20 +139,9 @@ export default function InvestmentsPage() {
     const [holdingInvested, setHoldingInvested] = useState('');
     const [holdingCurrentVal, setHoldingCurrentVal] = useState('');
     const [holdingNotes, setHoldingNotes] = useState('');
-    const [allocations, setAllocations] = useState<BrokerAllocation[]>([]);
+    const [allocations, setAllocations] = useState<BrokerAllocationDraft[]>([]);
     const [showMultiBroker, setShowMultiBroker] = useState(false);
-
-    // Form States - Event Log
-    const [logType, setLogType] = useState<'contribution' | 'withdrawal' | 'dividend'>('contribution');
-    const [logAmount, setLogAmount] = useState('');
-    const [logFee, setLogFee] = useState('0');
-    const [logFeeCategory, setLogFeeCategory] = useState(DEFAULT_INVESTMENT_FEE_CATEGORY);
-    const [logFeeCategoryId, setLogFeeCategoryId] = useState('');
-    const [logDate, setLogDate] = useState(formatLocalDateToInput());
-    const [logAccountId, setLogAccountId] = useState('');
-    const [logNote, setLogNote] = useState('');
-    const [logError, setLogError] = useState<string | null>(null);
-    const [isSavingLog, setIsSavingLog] = useState(false);
+    const [holdingFormError, setHoldingFormError] = useState<string | null>(null);
 
     // Form States - Valuation
     const [newValuationAmount, setNewValuationAmount] = useState('');
@@ -185,27 +190,21 @@ export default function InvestmentsPage() {
 
     // Live real-time subscriptions for investment categories & logs (holdings live from FinancialDataContext)
     useEffect(() => {
-        if (!user) {
-            setCategories([]);
-            setLogs([]);
-            setIsLoading(false);
-            return;
-        }
+        if (!user) return;
 
         let catsLoaded = false;
         let logsLoaded = false;
-        setIsLoading(true);
 
         const checkLoaded = () => {
             if (catsLoaded && logsLoaded) {
-                setIsLoading(false);
+                setLoadedUid(user.uid);
             }
         };
 
         const unsubCats = subscribeToInvestmentCategories(
             user.uid,
             (cList) => {
-                setCategories(cList);
+                setRawCategories(cList);
                 catsLoaded = true;
                 checkLoaded();
             },
@@ -219,7 +218,7 @@ export default function InvestmentsPage() {
         const unsubLogs = subscribeToInvestmentLogs(
             user.uid,
             (lList) => {
-                setLogs(lList);
+                setRawLogs(lList);
                 logsLoaded = true;
                 checkLoaded();
             },
@@ -236,78 +235,33 @@ export default function InvestmentsPage() {
         };
     }, [user]);
 
-    // Non-credit leaf accounts & Combobox option projections for Log Event Modal
-    const nonCreditLeafAccounts = useMemo(
-        () => accounts.filter(a => a.type !== 'credit' && isTransactableLeafAccount(a, accounts)),
-        [accounts]
+    const isLoading = Boolean(user && loadedUid !== user.uid);
+    const categories = useMemo(() => (user ? rawCategories : []), [user, rawCategories]);
+    const logs = useMemo(() => (user ? rawLogs : []), [user, rawLogs]);
+
+    // Derived live holding targets from FinancialDataContext.investments
+    const activeHistoryHolding = useMemo(
+        () => (historyModalHoldingId ? holdings.find(h => h.id === historyModalHoldingId) ?? null : null),
+        [holdings, historyModalHoldingId]
+    );
+    const activeLogHolding = useMemo(
+        () => (logModalHoldingId ? holdings.find(h => h.id === logModalHoldingId) ?? null : null),
+        [holdings, logModalHoldingId]
+    );
+    const activeDeleteHolding = useMemo(
+        () => (deletingHistoryItem ? holdings.find(h => h.id === deletingHistoryItem.holdingId) ?? null : null),
+        [holdings, deletingHistoryItem]
     );
 
-    const logAccountOptions = useMemo<ComboboxOption[]>(() => buildAccountSelectOptions(accounts, {
-        includeCredit: false,
-        showBalances: true,
-        showSectionHeaders: false,
-        prependOptions: [
-            {
-                id: '',
-                label: '-- No Account Sync --',
-                sublabel: 'Historical backfill or untracked account (no bank or fee sync)'
+    const holdingLogCounts = useMemo(() => {
+        const counts = new Map<string, number>();
+        for (const l of logs) {
+            if (l.holdingId) {
+                counts.set(l.holdingId, (counts.get(l.holdingId) || 0) + 1);
             }
-        ]
-    }), [accounts]);
-
-    const feeCategoryOptions = useMemo<ComboboxOption[]>(() => {
-        const flattened = flattenCategoryTree(
-            buildCategoryTree(ledgerCategories, { filterType: 'expense' })
-        ).filter(
-            item => !RESERVED_NON_OPERATING_CATEGORIES.some(
-                reserved => reserved.toLowerCase() === item.name.trim().toLowerCase()
-            )
-        );
-
-        const options: ComboboxOption[] = flattened.map(item => ({
-            id: item.id,
-            label: item.name,
-            sublabel: item.depth > 0 ? item.fullPath : undefined,
-            depth: item.depth,
-            color: item.category.color
-        }));
-
-        const hasDefaultFeeCategory = options.some(
-            opt => opt.label.trim().toLowerCase() === DEFAULT_INVESTMENT_FEE_CATEGORY.toLowerCase()
-        );
-        if (!hasDefaultFeeCategory) {
-            options.unshift({
-                id: DEFAULT_INVESTMENT_FEE_CATEGORY,
-                label: DEFAULT_INVESTMENT_FEE_CATEGORY,
-                sublabel: 'Default investment fee expense category'
-            });
         }
-        return options;
-    }, [ledgerCategories]);
-
-    const selectedLogAccount = useMemo(
-        () => nonCreditLeafAccounts.find(a => a.id === logAccountId),
-        [nonCreditLeafAccounts, logAccountId]
-    );
-    const hasLinkedLogAccount = Boolean(logAccountId.trim());
-    const parsedLogFee = useMemo(() => {
-        const trimmed = logFee.trim();
-        if (!trimmed) return 0;
-        const num = Number(trimmed);
-        return Number.isFinite(num) && num > 0 ? num : 0;
-    }, [logFee]);
-    const showFeeCategoryPicker = hasLinkedLogAccount && parsedLogFee > 0;
-
-    const logNetPreview = useMemo(
-        () => formatInvestmentLogNetPreview({
-            type: logType,
-            amount: logAmount,
-            fee: hasLinkedLogAccount ? logFee : 0,
-            accountName: selectedLogAccount?.name,
-            feeCategory: logFeeCategory
-        }),
-        [logType, logAmount, hasLinkedLogAccount, logFee, selectedLogAccount, logFeeCategory]
-    );
+        return counts;
+    }, [logs]);
 
     // Unified Portfolio Metrics, XIRR, and Dividend Yield
     const portfolioRoi = useMemo(
@@ -320,6 +274,17 @@ export default function InvestmentsPage() {
         if (selectedCategory === 'all') return holdings;
         return holdings.filter(h => h.categoryId === selectedCategory);
     }, [holdings, selectedCategory]);
+
+    const brokerLotMismatch = useMemo(() => {
+        if (!showMultiBroker || allocations.length === 0) return null;
+        const parsedTotal = holdingQuantity.trim() !== '' ? Number(holdingQuantity.trim()) : NaN;
+        if (!Number.isFinite(parsedTotal) || parsedTotal <= 0) return null;
+        if (!allocations.some(a => a.shares !== undefined)) return null;
+        const totalQty = roundQuantity8(parsedTotal);
+        const sumShares = roundQuantity8(allocations.reduce((s, a) => s + (a.shares || 0), 0));
+        if (Math.abs(sumShares - totalQty) <= 1e-8) return null;
+        return { sumShares, totalQty };
+    }, [showMultiBroker, allocations, holdingQuantity]);
 
     // Handlers - Open Add/Edit Holding
     const handleOpenAddHolding = () => {
@@ -334,6 +299,7 @@ export default function InvestmentsPage() {
         setHoldingNotes('');
         setAllocations([]);
         setShowMultiBroker(false);
+        setHoldingFormError(null);
         setIsHoldingModalOpen(true);
     };
 
@@ -347,9 +313,15 @@ export default function InvestmentsPage() {
         setHoldingInvested(h.totalInvested.toString());
         setHoldingCurrentVal(h.currentValue.toString());
         setHoldingNotes(h.notes || '');
-        const existingAllocs = h.brokerAllocations && h.brokerAllocations.length > 0 ? [...h.brokerAllocations] : [];
+        const existingAllocs: BrokerAllocationDraft[] = h.brokerAllocations && h.brokerAllocations.length > 0
+            ? h.brokerAllocations.map(alloc => ({
+                ...alloc,
+                sharesText: alloc.shares !== undefined ? formatQuantity8(alloc.shares) : ''
+            }))
+            : [];
         setAllocations(existingAllocs);
         setShowMultiBroker(existingAllocs.length > 0);
+        setHoldingFormError(null);
         setIsHoldingModalOpen(true);
     };
 
@@ -365,20 +337,45 @@ export default function InvestmentsPage() {
         }
         if (totalSharesNum <= 0 || totalInvestedNum <= 0) return;
         const distributed = autoDistributeBrokerShares(allocations, totalSharesNum, totalInvestedNum);
-        setAllocations(distributed);
+        setAllocations(
+            distributed.map(d => ({
+                ...d,
+                sharesText: d.shares !== undefined ? formatQuantity8(d.shares) : ''
+            }))
+        );
     };
 
     const handleAddAllocationRow = () => {
         setAllocations(prev => [
             ...prev,
-            { institution: '', investedAmount: 0, notes: '' }
+            { institution: '', investedAmount: 0, sharesText: '', notes: '' }
         ]);
     };
 
-    const handleUpdateAllocationRow = (index: number, field: keyof BrokerAllocation, value: string | number | undefined) => {
+    const handleUpdateAllocationRow = (
+        index: number,
+        field: keyof BrokerAllocationDraft,
+        value: string | number | undefined
+    ) => {
         setAllocations(prev => {
             const next = [...prev];
             next[index] = { ...next[index], [field]: value };
+            return next;
+        });
+    };
+
+    const handleUpdateAllocationShares = (index: number, rawText: string) => {
+        const trimmed = rawText.trim();
+        const parsed = trimmed !== '' ? Number(trimmed) : NaN;
+        const normalized = Number.isFinite(parsed) && parsed >= 0 ? roundQuantity8(parsed) : undefined;
+        setHoldingFormError(null);
+        setAllocations(prev => {
+            const next = [...prev];
+            next[index] = {
+                ...next[index],
+                sharesText: rawText,
+                shares: normalized
+            };
             return next;
         });
     };
@@ -395,10 +392,44 @@ export default function InvestmentsPage() {
         const cat = categories.find(c => c.id === holdingCategoryId);
         const investedNum = parseFloat(holdingInvested) || 0;
         const currentValNum = holdingCurrentVal ? parseFloat(holdingCurrentVal) : investedNum;
-        const qtyNum = holdingQuantity ? parseFloat(holdingQuantity) : undefined;
 
-        const validAllocs = showMultiBroker
-            ? allocations.filter(a => a.institution.trim() && a.investedAmount > 0)
+        const trimmedQty = holdingQuantity.trim();
+        let qtyNum: number | undefined;
+        if (trimmedQty !== '') {
+            const parsedHoldingQty = Number(trimmedQty);
+            if (!Number.isFinite(parsedHoldingQty) || parsedHoldingQty < 0) {
+                setHoldingFormError('Please enter a valid non-negative numeric Quantity / Units.');
+                return;
+            }
+            qtyNum = roundQuantity8(parsedHoldingQty);
+        }
+
+        if (showMultiBroker) {
+            for (const alloc of allocations) {
+                const rawShares = (alloc.sharesText ?? '').trim();
+                if (rawShares !== '') {
+                    const parsedShares = Number(rawShares);
+                    if (!Number.isFinite(parsedShares) || parsedShares < 0) {
+                        setHoldingFormError(
+                            `Please enter a valid non-negative numeric share count for ${alloc.institution.trim() || 'broker lot'}.`
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+        setHoldingFormError(null);
+
+        const validAllocs: BrokerAllocation[] | undefined = showMultiBroker
+            ? allocations
+                .filter(a => a.institution.trim() && a.investedAmount > 0)
+                .map(({ sharesText: _st, ...rest }) => {
+                    void _st;
+                    return {
+                        ...rest,
+                        ...(rest.shares !== undefined ? { shares: roundQuantity8(rest.shares) } : {})
+                    };
+                })
             : undefined;
 
         const payload: Omit<InvestmentHolding, 'id' | 'createdAt' | 'updatedAt'> = {
@@ -426,6 +457,7 @@ export default function InvestmentsPage() {
             setIsHoldingModalOpen(false);
         } catch (err) {
             console.error('Error saving investment holding:', err);
+            setHoldingFormError(err instanceof Error ? err.message : 'Failed to save investment holding.');
         }
     };
 
@@ -443,113 +475,79 @@ export default function InvestmentsPage() {
         }
     };
 
-    // Handlers - Log Event (Contribution / Dividend / Withdrawal)
+    // Handlers - Single-Overlay Modal Swap for Log / History / Delete Modals
     const handleOpenLogModal = (h: InvestmentHolding) => {
-        const preferredAccount = resolvePreferredLeafAccount(nonCreditLeafAccounts, {
-            userId: user?.uid
-        });
-        const resolvedDefaultFeeCat = resolveInvestmentFeeCategory(
-            DEFAULT_INVESTMENT_FEE_CATEGORY,
-            undefined,
-            ledgerCategories
-        );
-        setActiveHoldingForLog(h);
-        setLogType('contribution');
-        setLogAmount('');
-        setLogFee('0');
-        setLogFeeCategory(resolvedDefaultFeeCat.feeCategory);
-        setLogFeeCategoryId(resolvedDefaultFeeCat.feeCategoryId || '');
-        setLogDate(formatLocalDateToInput());
-        setLogAccountId(preferredAccount?.id || '');
-        setLogNote('');
-        setLogError(null);
-        setIsLogModalOpen(true);
+        if (!h.id) return;
+        setReturnToHistoryHoldingId(null);
+        setEditingLog(null);
+        setLogModalHoldingId(h.id);
     };
 
-    const handleCreateFeeCategory = useCallback(async (newLabel: string): Promise<string | void> => {
-        if (!user) throw new Error('You must be signed in to create a category.');
-        const trimmed = newLabel.trim();
-        if (
-            RESERVED_NON_OPERATING_CATEGORIES.some(
-                reserved => reserved.toLowerCase() === trimmed.toLowerCase()
-            )
-        ) {
-            throw new Error(`"${trimmed}" is a reserved non-operating category.`);
-        }
-        const createdId = await addCategory({
-            userId: user.uid,
-            name: trimmed,
-            type: 'expense'
-        });
-        await refreshCategories();
-        setLogFeeCategory(trimmed);
-        setLogFeeCategoryId(createdId);
-        setLogError(null);
-        return createdId;
-    }, [user, refreshCategories]);
-
-    const handleSaveLog = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!user || !activeHoldingForLog?.id || isSavingLog) return;
-
-        const validation = validateInvestmentLogInput(
-            {
-                userId: user.uid,
-                holdingId: activeHoldingForLog.id,
-                holdingName: activeHoldingForLog.name,
-                type: logType,
-                amount: logAmount,
-                fee: logFee,
-                feeCategory: showFeeCategoryPicker ? logFeeCategory : undefined,
-                feeCategoryId: showFeeCategoryPicker ? (logFeeCategoryId || undefined) : undefined,
-                sourceAccountId: logAccountId || undefined,
-                sourceAccountName: selectedLogAccount?.name,
-                accountType: selectedLogAccount?.type,
-                date: logDate,
-                note: logNote
-            },
-            {
-                accounts,
-                categories: ledgerCategories
-            }
-        );
-
-        if (!validation.isValid || !validation.sanitizedData) {
-            const firstError = Object.values(validation.errors)[0] || 'Please check the event details and try again.';
-            setLogError(firstError);
-            return;
-        }
-
-        const sanitized = validation.sanitizedData;
-        setLogError(null);
-        setIsSavingLog(true);
-
-        try {
-            await recordInvestmentLog(user.uid, {
-                userId: user.uid,
-                holdingId: sanitized.holdingId,
-                holdingName: sanitized.holdingName,
-                type: sanitized.type,
-                amount: sanitized.amount,
-                fee: sanitized.fee,
-                feeCategory: sanitized.feeCategory,
-                feeCategoryId: sanitized.feeCategoryId,
-                sourceAccountId: sanitized.sourceAccountId,
-                sourceAccountName: sanitized.sourceAccountName,
-                date: sanitized.date,
-                note: sanitized.note
-            });
-            if (sanitized.sourceAccountId) {
-                writeCachedDefaultAccountId(user.uid, sanitized.sourceAccountId);
-            }
-            setIsLogModalOpen(false);
-        } catch (err) {
-            console.error('Error recording investment log:', err);
-            setLogError(err instanceof Error ? err.message : 'Failed to record investment event.');
-        } finally {
-            setIsSavingLog(false);
-        }
+    const handleOpenHistoryModal = (h: InvestmentHolding) => {
+        if (!h.id) return;
+        setHistoryModalHoldingId(h.id);
     };
+
+    const handleLogNewFromHistory = (h: InvestmentHolding) => {
+        if (!h.id) return;
+        setReturnToHistoryHoldingId(historyModalHoldingId);
+        setHistoryModalHoldingId(null);
+        setEditingLog(null);
+        setLogModalHoldingId(h.id);
+    };
+
+    const handleEditHistoryLog = (item: ProjectedInvestmentHistoryItem) => {
+        if (!item.capabilities.canEdit) return;
+        if (historyModalHoldingId) {
+            setReturnToHistoryHoldingId(historyModalHoldingId);
+            setHistoryModalHoldingId(null);
+        } else {
+            setReturnToHistoryHoldingId(null);
+        }
+        setEditingLog(item.log);
+        setLogModalHoldingId(item.holdingId);
+    };
+
+    const handleDeleteHistoryLog = (item: ProjectedInvestmentHistoryItem) => {
+        if (historyModalHoldingId) {
+            setReturnToHistoryHoldingId(historyModalHoldingId);
+            setHistoryModalHoldingId(null);
+        } else {
+            setReturnToHistoryHoldingId(null);
+        }
+        setDeletingHistoryItem(item);
+    };
+
+    const handleCloseLogModal = useCallback(() => {
+        setLogModalHoldingId(null);
+        setEditingLog(null);
+        if (returnToHistoryHoldingId) {
+            setHistoryModalHoldingId(returnToHistoryHoldingId);
+            setReturnToHistoryHoldingId(null);
+        }
+    }, [returnToHistoryHoldingId]);
+
+    const handleLogSaved = useCallback((result?: InvestmentLogMutationResult) => {
+        if (result?.legacyNotice) {
+            setLegacyNotice(result.legacyNotice);
+        }
+        handleCloseLogModal();
+    }, [handleCloseLogModal]);
+
+    const handleCloseDeleteModal = useCallback(() => {
+        setDeletingHistoryItem(null);
+        if (returnToHistoryHoldingId) {
+            setHistoryModalHoldingId(returnToHistoryHoldingId);
+            setReturnToHistoryHoldingId(null);
+        }
+    }, [returnToHistoryHoldingId]);
+
+    const handleLogDeleted = useCallback((result: InvestmentLogMutationResult) => {
+        if (result.legacyNotice) {
+            setLegacyNotice(result.legacyNotice);
+        }
+        handleCloseDeleteModal();
+    }, [handleCloseDeleteModal]);
 
     // Handlers - Update Valuation
     const handleOpenValuationModal = (h: InvestmentHolding) => {
@@ -784,6 +782,64 @@ export default function InvestmentsPage() {
                         </div>
                     </div>
 
+                    {/* Dismissible Page-Level Legacy Notice Banner (shown when History modal is closed) */}
+                    {legacyNotice && !historyModalHoldingId && (
+                        <div className={`inv-legacy-notice-banner inv-page-notice-banner is-${legacyNotice.severity}`} role="status">
+                            {legacyNotice.severity === 'warning' ? (
+                                <AlertTriangle size={16} className="inv-notice-icon" aria-hidden="true" />
+                            ) : (
+                                <Info size={16} className="inv-notice-icon" aria-hidden="true" />
+                            )}
+                            <div className="inv-notice-body">
+                                <strong>{legacyNotice.title}</strong>
+                                <p>{legacyNotice.message}</p>
+                            </div>
+                            <button
+                                type="button"
+                                className="inv-notice-dismiss"
+                                onClick={() => setLegacyNotice(null)}
+                                aria-label="Dismiss notice"
+                            >
+                                <X size={15} aria-hidden="true" />
+                            </button>
+                        </div>
+                    )}
+
+                    {/* Navigation Tabs: Holdings vs Event History */}
+                    <div className="inv-nav-tabs" role="tablist" aria-label="Investments views">
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === 'holdings'}
+                            className={`inv-nav-btn ${activeTab === 'holdings' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('holdings')}
+                        >
+                            <Layers size={15} aria-hidden="true" />
+                            <span>Holdings</span>
+                            <span className="cat-count">{holdings.length}</span>
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === 'history'}
+                            className={`inv-nav-btn ${activeTab === 'history' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('history')}
+                        >
+                            <History size={15} aria-hidden="true" />
+                            <span>Event History</span>
+                            <span className="cat-count">{logs.length}</span>
+                        </button>
+                    </div>
+
+                    {activeTab === 'history' ? (
+                        <InvestmentHistoryList
+                            logs={logs}
+                            holdings={holdings}
+                            onEditLog={handleEditHistoryLog}
+                            onDeleteLog={handleDeleteHistoryLog}
+                        />
+                    ) : (
+                        <>
                     {/* Category Filter Pills */}
                     <div className="category-filter-bar">
                         <button
@@ -913,7 +969,7 @@ export default function InvestmentsPage() {
                                                 <div className="broker-allocations-badge-wrap">
                                                     <span
                                                         className="broker-allocations-pill"
-                                                        title={h.brokerAllocations.map(a => `${a.institution}: ${formatCurrency(a.investedAmount)}${a.shares !== undefined ? ` (${a.shares} units)` : ''}${a.notes ? ` [${a.notes}]` : ''}`).join('\n')}
+                                                        title={h.brokerAllocations.map(a => `${a.institution}: ${formatCurrency(a.investedAmount)}${a.shares !== undefined ? ` (${formatQuantity8(a.shares)} units)` : ''}${a.notes ? ` [${a.notes}]` : ''}`).join('\n')}
                                                     >
                                                         <Layers size={12} />
                                                         Multi-Broker ({h.brokerAllocations.length} institutions)
@@ -926,22 +982,40 @@ export default function InvestmentsPage() {
 
                                         <div className="holding-card-actions">
                                             <button
+                                                type="button"
                                                 className="btn-act-log"
                                                 onClick={() => handleOpenLogModal(h)}
                                             >
-                                                + Log Contribution / Dividend
+                                                + Log Event
                                             </button>
                                             <button
+                                                type="button"
                                                 className="btn-act-val"
                                                 onClick={() => handleOpenValuationModal(h)}
                                             >
                                                 Update Value
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn-act-history"
+                                                onClick={() => handleOpenHistoryModal(h)}
+                                                aria-label={`View event history for ${h.name}`}
+                                            >
+                                                <History size={14} aria-hidden="true" />
+                                                <span>History</span>
+                                                {(holdingLogCounts.get(h.id || '') || 0) > 0 && (
+                                                    <span className="inv-history-count-chip">
+                                                        ({holdingLogCounts.get(h.id || '')})
+                                                    </span>
+                                                )}
                                             </button>
                                         </div>
                                     </div>
                                 );
                             })}
                         </div>
+                    )}
+                        </>
                     )}
                 </div>
             </main>
@@ -957,6 +1031,11 @@ export default function InvestmentsPage() {
                             </button>
                         </div>
                         <form onSubmit={handleSaveHolding} className="inv-form">
+                            {holdingFormError && (
+                                <div className="inv-form-error" role="alert">
+                                    {holdingFormError}
+                                </div>
+                            )}
                             <div className="form-group-inv">
                                 <label>Holding Name</label>
                                 <input
@@ -1045,11 +1124,16 @@ export default function InvestmentsPage() {
                                         const nextVal = !showMultiBroker;
                                         setShowMultiBroker(nextVal);
                                         if (nextVal && allocations.length === 0) {
+                                            const parsedQty = parseFloat(holdingQuantity);
+                                            const initialShares = Number.isFinite(parsedQty) && parsedQty >= 0
+                                                ? roundQuantity8(parsedQty)
+                                                : undefined;
                                             setAllocations([
                                                 {
                                                     institution: holdingInstitution.trim() || 'Direct',
                                                     investedAmount: parseFloat(holdingInvested) || 0,
-                                                    shares: parseFloat(holdingQuantity) || undefined,
+                                                    shares: initialShares,
+                                                    sharesText: initialShares !== undefined ? formatQuantity8(initialShares) : '',
                                                     notes: ''
                                                 }
                                             ]);
@@ -1091,11 +1175,12 @@ export default function InvestmentsPage() {
                                                         required
                                                     />
                                                     <input
-                                                        type="number"
-                                                        step="any"
+                                                        type="text"
+                                                        inputMode="decimal"
+                                                        autoComplete="off"
                                                         placeholder="Shares"
-                                                        value={alloc.shares ?? ''}
-                                                        onChange={e => handleUpdateAllocationRow(idx, 'shares', e.target.value ? parseFloat(e.target.value) : undefined)}
+                                                        value={alloc.sharesText ?? (alloc.shares !== undefined ? formatQuantity8(alloc.shares) : '')}
+                                                        onChange={e => handleUpdateAllocationShares(idx, e.target.value)}
                                                     />
                                                     <input
                                                         type="text"
@@ -1121,6 +1206,11 @@ export default function InvestmentsPage() {
                                         >
                                             + Add Broker Lot
                                         </button>
+                                        {brokerLotMismatch && (
+                                            <div className="inv-broker-mismatch-hint" role="status">
+                                                Broker lot shares total {formatQuantity8(brokerLotMismatch.sumShares)} vs. holding total {formatQuantity8(brokerLotMismatch.totalQty)} — click Auto-Split Shares or adjust lots.
+                                            </div>
+                                        )}
                                     </div>
                                 )}
                             </div>
@@ -1154,10 +1244,14 @@ export default function InvestmentsPage() {
                             <div className="form-group-inv">
                                 <label>Quantity / Units (Optional)</label>
                                 <input
-                                    type="number"
-                                    step="any"
+                                    type="text"
+                                    inputMode="decimal"
+                                    autoComplete="off"
                                     value={holdingQuantity}
-                                    onChange={e => setHoldingQuantity(e.target.value)}
+                                    onChange={e => {
+                                        setHoldingQuantity(e.target.value);
+                                        setHoldingFormError(null);
+                                    }}
                                     placeholder="e.g. 0.05 BTC or 250 shares"
                                 />
                             </div>
@@ -1185,201 +1279,42 @@ export default function InvestmentsPage() {
                 </div>
             )}
 
-            {/* MODAL 2: LOG EVENT (CONTRIBUTION / DIVIDEND / WITHDRAWAL) */}
-            {isLogModalOpen && activeHoldingForLog && (
-                <div className="inv-modal-overlay" onClick={() => setIsLogModalOpen(false)}>
-                    <div className="inv-modal-content" onClick={e => e.stopPropagation()}>
-                        <div className="inv-modal-header">
-                            <h2>Log Event for {activeHoldingForLog.name}</h2>
-                            <button
-                                type="button"
-                                className="inv-modal-close"
-                                onClick={() => setIsLogModalOpen(false)}
-                                aria-label="Close modal"
-                            >
-                                <X size={20} />
-                            </button>
-                        </div>
-                        <form onSubmit={handleSaveLog} className="inv-form" noValidate>
-                            {logError && (
-                                <div className="inv-form-error" role="alert">
-                                    {logError}
-                                </div>
-                            )}
+            {/* MODAL 2: LOG / EDIT CAPITAL EVENT (CONTRIBUTION / DIVIDEND / WITHDRAWAL) */}
+            <InvestmentLogModal
+                isOpen={Boolean(activeLogHolding)}
+                userId={user?.uid || ''}
+                holding={activeLogHolding}
+                editingLog={editingLog}
+                accounts={accounts}
+                ledgerCategories={ledgerCategories}
+                onClose={handleCloseLogModal}
+                onSaved={handleLogSaved}
+                onCategoryCreated={refreshCategories}
+            />
 
-                            <div className="form-group-inv">
-                                <label htmlFor="inv-log-type">Event Type</label>
-                                <select
-                                    id="inv-log-type"
-                                    value={logType}
-                                    onChange={e => {
-                                        setLogType(e.target.value as 'contribution' | 'withdrawal' | 'dividend');
-                                        setLogError(null);
-                                    }}
-                                >
-                                    <option value="contribution">Deposit / Capital Contribution (+Invested, +Value)</option>
-                                    <option value="dividend">Dividend / Yield Payout (+Cash)</option>
-                                    <option value="withdrawal">Capital Withdrawal (-Value)</option>
-                                </select>
-                            </div>
+            {/* MODAL 2B: PER-HOLDING EVENT HISTORY */}
+            <InvestmentHistoryModal
+                isOpen={Boolean(activeHistoryHolding)}
+                holding={activeHistoryHolding}
+                logs={logs}
+                holdings={holdings}
+                notice={legacyNotice}
+                onDismissNotice={() => setLegacyNotice(null)}
+                onClose={() => setHistoryModalHoldingId(null)}
+                onLogNew={handleLogNewFromHistory}
+                onEditLog={handleEditHistoryLog}
+                onDeleteLog={handleDeleteHistoryLog}
+            />
 
-                            <div className="inv-form-row">
-                                <div className="form-group-inv">
-                                    <label htmlFor="inv-log-amount">Amount (PHP)</label>
-                                    <input
-                                        id="inv-log-amount"
-                                        type="number"
-                                        step="0.01"
-                                        min="0.01"
-                                        value={logAmount}
-                                        onChange={e => {
-                                            setLogAmount(e.target.value);
-                                            setLogError(null);
-                                        }}
-                                        placeholder="0.00"
-                                        required
-                                        autoFocus
-                                    />
-                                </div>
-                                <div className="form-group-inv">
-                                    <label htmlFor="inv-log-fee">Transaction Fee (PHP)</label>
-                                    <input
-                                        id="inv-log-fee"
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
-                                        value={hasLinkedLogAccount ? logFee : '0'}
-                                        onChange={e => {
-                                            setLogFee(e.target.value);
-                                            setLogError(null);
-                                        }}
-                                        placeholder="0.00"
-                                        disabled={!hasLinkedLogAccount}
-                                    />
-                                    {!hasLinkedLogAccount && (
-                                        <p className="inv-fee-helper-text">
-                                            Link a leaf account below to record a deducted transaction fee.
-                                        </p>
-                                    )}
-                                </div>
-                            </div>
-
-                            <div className="inv-form-row">
-                                <div className="form-group-inv">
-                                    <label htmlFor="inv-log-date">Date</label>
-                                    <input
-                                        id="inv-log-date"
-                                        type="date"
-                                        value={logDate}
-                                        onChange={e => {
-                                            setLogDate(e.target.value);
-                                            setLogError(null);
-                                        }}
-                                        required
-                                    />
-                                </div>
-                                <div className="form-group-inv">
-                                    <label htmlFor="inv-log-account">
-                                        {logType === 'contribution'
-                                            ? 'Deduct from Account'
-                                            : logType === 'dividend'
-                                            ? 'Deposit into Account'
-                                            : 'Linked Account (Optional)'}
-                                    </label>
-                                    <Combobox
-                                        id="inv-log-account"
-                                        value={logAccountId}
-                                        onChange={(val) => {
-                                            setLogAccountId(val);
-                                            if (!val) {
-                                                setLogFee('0');
-                                            }
-                                            setLogError(null);
-                                        }}
-                                        options={logAccountOptions}
-                                        placeholder="-- No Account Sync --"
-                                        hasCreateAction={false}
-                                        isClearable={true}
-                                        ariaLabel="Linked Leaf Account"
-                                    />
-                                </div>
-                            </div>
-
-                            {showFeeCategoryPicker && (
-                                <div className="form-group-inv">
-                                    <label htmlFor="inv-log-fee-category">Fee Category</label>
-                                    <Combobox
-                                        id="inv-log-fee-category"
-                                        value={logFeeCategoryId || logFeeCategory}
-                                        onChange={(val, opt) => {
-                                            setLogError(null);
-                                            if (!val) {
-                                                const resolvedDefault = resolveInvestmentFeeCategory(
-                                                    DEFAULT_INVESTMENT_FEE_CATEGORY,
-                                                    undefined,
-                                                    ledgerCategories
-                                                );
-                                                setLogFeeCategory(resolvedDefault.feeCategory);
-                                                setLogFeeCategoryId(resolvedDefault.feeCategoryId || '');
-                                                return;
-                                            }
-                                            const matchedCat = ledgerCategories.find(
-                                                c => c.type === 'expense' && (
-                                                    (c.id && c.id === (opt?.id || val)) ||
-                                                    c.name.trim().toLowerCase() === (opt?.label || val).trim().toLowerCase()
-                                                )
-                                            );
-                                            if (matchedCat) {
-                                                setLogFeeCategory(matchedCat.name);
-                                                setLogFeeCategoryId(matchedCat.id || '');
-                                                return;
-                                            }
-                                            if (opt?.id === DEFAULT_INVESTMENT_FEE_CATEGORY) {
-                                                setLogFeeCategory(DEFAULT_INVESTMENT_FEE_CATEGORY);
-                                                setLogFeeCategoryId('');
-                                                return;
-                                            }
-                                            setLogFeeCategory(opt?.label || val);
-                                            setLogFeeCategoryId(opt?.id && opt.id !== (opt?.label || '') ? opt.id : '');
-                                        }}
-                                        options={feeCategoryOptions}
-                                        placeholder="Select fee expense category..."
-                                        hasCreateAction={true}
-                                        onCreate={handleCreateFeeCategory}
-                                        createPromptPrefix="Create category"
-                                        ariaLabel="Fee Category"
-                                    />
-                                </div>
-                            )}
-
-                            <div className={`inv-net-impact-banner is-${logNetPreview.direction}`} aria-live="polite">
-                                <div className="inv-net-impact-summary">{logNetPreview.summaryText}</div>
-                                <div className="inv-net-impact-detail">{logNetPreview.detailText}</div>
-                            </div>
-
-                            <div className="form-group-inv">
-                                <label htmlFor="inv-log-note">Note / Remarks (Optional)</label>
-                                <input
-                                    id="inv-log-note"
-                                    type="text"
-                                    value={logNote}
-                                    onChange={e => setLogNote(e.target.value)}
-                                    placeholder="e.g. Monthly Pag-IBIG savings contribution"
-                                />
-                            </div>
-
-                            <div className="inv-form-actions">
-                                <button type="button" className="btn-secondary" onClick={() => setIsLogModalOpen(false)}>
-                                    Cancel
-                                </button>
-                                <button type="submit" className="btn-primary" disabled={isSavingLog}>
-                                    {isSavingLog ? 'Recording...' : 'Confirm & Record Event'}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            )}
+            {/* MODAL 2C: DELETE EVENT CONFIRMATION */}
+            <InvestmentDeleteConfirmModal
+                isOpen={Boolean(deletingHistoryItem)}
+                userId={user?.uid || ''}
+                item={deletingHistoryItem}
+                currentHolding={activeDeleteHolding}
+                onClose={handleCloseDeleteModal}
+                onDeleted={handleLogDeleted}
+            />
 
             {/* MODAL 3: UPDATE VALUATION */}
             {isValuationModalOpen && activeHoldingForVal && (

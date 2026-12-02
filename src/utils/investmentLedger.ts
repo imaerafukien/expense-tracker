@@ -2129,3 +2129,202 @@ export function formatInvestmentLogNetPreview(params: {
         ...unitExtra
     };
 }
+
+/**
+ * @purpose Aggregated cash-flow and unit summary across a projected (and optionally filtered) investment history slice.
+ */
+export interface InvestmentHistorySummary {
+    totalCount: number;
+    contributionTotal: number;
+    dividendTotal: number;
+    withdrawalTotal: number;
+    totalFees: number;
+    netQuantityDelta: number | null;
+}
+
+/**
+ * @purpose Computes deterministic summary totals over projected investment history rows for the History summary strip.
+ *
+ * @primitive ProjectedInvestmentHistoryItem (Domain: EXP)
+ * @invariant Rounds currency sums via roundCurrency2 and unit sums via roundQuantity8; returns netQuantityDelta: null across mixed holdings.
+ * @sideEffects Pure calculation; zero mutations.
+ */
+export function summarizeInvestmentHistory(
+    items: ProjectedInvestmentHistoryItem[]
+): InvestmentHistorySummary {
+    let contributionTotal = 0;
+    let dividendTotal = 0;
+    let withdrawalTotal = 0;
+    let totalFees = 0;
+    let rawUnitSum = 0;
+    let hasUnitDelta = false;
+
+    const firstHoldingId = items.length > 0 ? items[0].holdingId : null;
+    let isSingleHolding = firstHoldingId !== null;
+
+    for (const item of items) {
+        if (item.holdingId !== firstHoldingId) {
+            isSingleHolding = false;
+        }
+        if (item.type === 'contribution') {
+            contributionTotal += item.amount;
+        } else if (item.type === 'dividend') {
+            dividendTotal += item.amount;
+        } else if (item.type === 'withdrawal') {
+            withdrawalTotal += item.amount;
+        }
+        totalFees += item.fee || 0;
+
+        if (item.quantityDelta !== undefined && item.quantityDelta !== 0) {
+            hasUnitDelta = true;
+            rawUnitSum += item.quantityDelta;
+        }
+    }
+
+    return {
+        totalCount: items.length,
+        contributionTotal: roundCurrency2(contributionTotal),
+        dividendTotal: roundCurrency2(dividendTotal),
+        withdrawalTotal: roundCurrency2(withdrawalTotal),
+        totalFees: roundCurrency2(totalFees),
+        netQuantityDelta: isSingleHolding && hasUnitDelta ? roundQuantity8(rawUnitSum) : null
+    };
+}
+
+/**
+ * @purpose Deterministic UI descriptor for the Investment Event Delete confirmation modal across L1, L2, L3, L5, and modern valuation states.
+ */
+export interface InvestmentDeleteConfirmationModel {
+    title: string;
+    confirmLabel: string;
+    tone: 'danger' | 'warning' | 'info';
+    impactBullets: string[];
+    legacyBanner?: {
+        severity: 'warning' | 'info';
+        title: string;
+        message: string;
+    };
+}
+
+/**
+ * @purpose Formats a holding-level reversal impact bullet for a non-valuation investment history item.
+ */
+function buildHoldingReversalImpactBullet(
+    item: ProjectedInvestmentHistoryItem,
+    currentHolding?: Pick<InvestmentHolding, 'currentValue' | 'quantity' | 'symbol'> | null
+): string {
+    const unitLabel = currentHolding?.symbol?.trim() || item.holdingSymbol?.trim() || 'units';
+    const hasUnits = item.quantityDelta !== undefined && item.quantityDelta !== 0;
+    const unitText = hasUnits
+        ? `${item.type === 'withdrawal' ? '+' : '-'}${formatQuantity8(Math.abs(item.quantityDelta!))} ${unitLabel}`
+        : '';
+
+    if (item.type === 'contribution') {
+        return `Reverses ${formatCurrency(item.amount)} cost basis and market value from ${item.holdingName}${unitText ? ` (${unitText})` : ''}.`;
+    }
+    if (item.type === 'withdrawal') {
+        return `Restores ${formatCurrency(item.amount)} back to ${item.holdingName} market value${unitText ? ` (${unitText})` : ''}.`;
+    }
+    if (item.reinvestIntoValue) {
+        return `Reverses ${formatCurrency(item.amount)} reinvested dividend from ${item.holdingName} market value${unitText ? ` (${unitText})` : ''}.`;
+    }
+    if (unitText) {
+        return `Removes dividend payout log and removes ${formatQuantity8(Math.abs(item.quantityDelta!))} ${unitLabel} from ${item.holdingName} (holding value unchanged).`;
+    }
+    return 'Dividend payout log removed (holding value unchanged).';
+}
+
+/**
+ * @purpose Builds an unambiguous, M1-compliant delete confirmation model matching planInvestmentLogDelete() semantics 1-to-1.
+ *
+ * @primitive InvestmentLog (Domain: EXP)
+ * @invariant 1. L2 (legacy_linked) always emits a severity:'warning' legacyBanner stating Account.balance & old Home tx remain untouched.
+ * @invariant 2. L5 or superseded/drifted valuation_update always emits a severity:'info' legacyBanner stating holding.currentValue remains untouched.
+ * @invariant 3. L3 (bidirectionally_linked) explicitly lists paired Home principal (+ fee if > 0) deletion and leaf account reversal.
+ * @sideEffects Pure formatting; zero mutations.
+ */
+export function buildInvestmentDeleteConfirmation(
+    item: ProjectedInvestmentHistoryItem,
+    currentHolding?: Pick<InvestmentHolding, 'currentValue' | 'quantity' | 'symbol'> | null
+): InvestmentDeleteConfirmationModel {
+    const validDate = toValidDate(item.date);
+    const formattedDate = validDate
+        ? validDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+        : 'recorded date';
+
+    if (item.type === 'valuation_update') {
+        if (!item.capabilities.deleteReversesHoldingValue) {
+            return {
+                title: 'Remove Valuation Log?',
+                confirmLabel: 'Remove Valuation Log',
+                tone: 'info',
+                legacyBanner: {
+                    severity: 'info',
+                    title: 'Audit-Only Valuation Entry',
+                    message: `Removing this valuation entry deletes the audit record only and will NOT change ${item.holdingName}'s current market value${currentHolding ? ` (${formatCurrency(currentHolding.currentValue)})` : ''}.`
+                },
+                impactBullets: [
+                    `Deletes valuation log dated ${formattedDate} (${formatCurrency(item.amount)}).`,
+                    'Holding current value and bank accounts remain unchanged.'
+                ]
+            };
+        }
+
+        return {
+            title: 'Delete Valuation & Restore Previous Value?',
+            confirmLabel: 'Delete & Restore Value',
+            tone: 'danger',
+            impactBullets: [
+                `Restores ${item.holdingName} current value from ${formatCurrency(item.amount)} back to ${formatCurrency(item.previousCurrentValue ?? 0)}.`,
+                'No bank account or Home transaction is affected.'
+            ]
+        };
+    }
+
+    const holdingBullet = buildHoldingReversalImpactBullet(item, currentHolding);
+    const accountLabel = item.sourceAccountName || 'linked account';
+
+    if (item.linkageState === 'legacy_linked') {
+        return {
+            title: 'Delete Pre-Upgrade Legacy Event?',
+            confirmLabel: 'Delete Holding Log Only',
+            tone: 'warning',
+            legacyBanner: {
+                severity: 'warning',
+                title: 'Pre-Upgrade Legacy Sync — Account Not Reversed',
+                message: `Deleting this log reverses ${item.holdingName} holding figures only. Your bank account (${accountLabel}) balance and pre-upgrade Home transaction will NOT be modified to prevent double-refund.`
+            },
+            impactBullets: [
+                holdingBullet,
+                `Bank account (${accountLabel}) and pre-upgrade Home row remain untouched.`
+            ]
+        };
+    }
+
+    if (item.linkageState === 'bidirectionally_linked') {
+        const accountBullet = item.type === 'contribution'
+            ? `Refunds ${formatCurrency(roundCurrency2(item.amount + item.fee))} to ${accountLabel}.`
+            : `Reverses ${formatCurrency(Math.max(0, roundCurrency2(item.amount - item.fee)))} credit from ${accountLabel}.`;
+
+        return {
+            title: 'Delete & Reverse Synced Event?',
+            confirmLabel: 'Delete & Reverse Sync',
+            tone: 'danger',
+            impactBullets: [
+                holdingBullet,
+                accountBullet,
+                `Deletes paired Home ledger transaction${item.fee > 0 ? 's (principal + fee)' : ''}.`
+            ]
+        };
+    }
+
+    return {
+        title: 'Delete Holding Event?',
+        confirmLabel: 'Delete Event',
+        tone: 'danger',
+        impactBullets: [
+            holdingBullet,
+            'Holding-only event — no bank account or Home transaction will be affected.'
+        ]
+    };
+}
