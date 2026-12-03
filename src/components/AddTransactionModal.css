@@ -1248,6 +1248,76 @@
     max-width: 100%;
 }
 
+.transfer-fee-amount-col .amount-input-wrapper {
+    display: flex;
+    align-items: center;
+    position: relative;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: 38px;
+    min-height: 38px;
+    background: var(--canvas-inset, #010409);
+    border: 1px solid var(--border-muted, #21262d);
+    border-radius: 0.5rem;
+    padding: 0 0.65rem;
+    gap: 0.35rem;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.transfer-fee-amount-col .amount-input-wrapper:focus-within {
+    border-color: var(--accent-fg, #58a6ff);
+    box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.25);
+}
+
+.transfer-fee-amount-col .amount-input-wrapper.has-error {
+    border-color: var(--danger-fg, #ff7b72);
+    box-shadow: 0 0 0 2px rgba(255, 123, 114, 0.25);
+}
+
+.transfer-fee-amount-col .amount-input-wrapper .currency-symbol {
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.95rem;
+    font-weight: 600;
+    line-height: 1;
+    user-select: none;
+    flex-shrink: 0;
+}
+
+.transfer-fee-amount-col .amount-input-wrapper input {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+    padding: 0;
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+    font-family: inherit;
+    line-height: 38px;
+}
+
+.transfer-fee-amount-col .amount-input-wrapper input::placeholder {
+    color: var(--fg-subtle, #6e7681);
+    opacity: 0.8;
+}
+
+.transfer-fee-amount-col .amount-input-wrapper input::-webkit-outer-spin-button,
+.transfer-fee-amount-col .amount-input-wrapper input::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+.transfer-fee-amount-col .amount-input-wrapper input[type=number] {
+    -moz-appearance: textfield;
+}
+
 .btn-clear-fee {
     display: inline-flex;
     align-items: center;

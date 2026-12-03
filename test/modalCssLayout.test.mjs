@@ -375,6 +375,32 @@ test('10. Transfer Fee Strip & Lock Banner CSS Cascade Order, Containment, and S
         '@media (max-width: 860px) must stack .transfer-fee-lock-banner'
     );
 
+    // .transfer-fee-amount-col .amount-input-wrapper flex containment & input clamping before @media (max-width: 860px)
+    const feeAmountWrapperMatch = cssContent.match(/\.transfer-fee-amount-col\s+\.amount-input-wrapper\s*\{([^}]+)\}/);
+    assert.ok(feeAmountWrapperMatch, '.transfer-fee-amount-col .amount-input-wrapper rule must exist in AddTransactionModal.css');
+    assert.match(feeAmountWrapperMatch[1], /display:\s*flex/, '.transfer-fee-amount-col .amount-input-wrapper must use display: flex');
+    assert.match(feeAmountWrapperMatch[1], /align-items:\s*center/, '.transfer-fee-amount-col .amount-input-wrapper must align-items: center');
+    assert.match(feeAmountWrapperMatch[1], /width:\s*100%/, '.transfer-fee-amount-col .amount-input-wrapper must use width: 100%');
+    assert.match(feeAmountWrapperMatch[1], /min-width:\s*0/, '.transfer-fee-amount-col .amount-input-wrapper must use min-width: 0');
+    assert.match(feeAmountWrapperMatch[1], /max-width:\s*100%/, '.transfer-fee-amount-col .amount-input-wrapper must use max-width: 100%');
+    assert.match(feeAmountWrapperMatch[1], /box-sizing:\s*border-box/, '.transfer-fee-amount-col .amount-input-wrapper must use box-sizing: border-box');
+
+    const feeCurrencyMatch = cssContent.match(/\.transfer-fee-amount-col\s+\.amount-input-wrapper\s+\.currency-symbol\s*\{([^}]+)\}/);
+    assert.ok(feeCurrencyMatch, '.transfer-fee-amount-col .amount-input-wrapper .currency-symbol rule must exist');
+    assert.match(feeCurrencyMatch[1], /flex-shrink:\s*0/, '.transfer-fee-amount-col .currency-symbol must not shrink');
+
+    const feeInputMatch = cssContent.match(/\.transfer-fee-amount-col\s+\.amount-input-wrapper\s+input\s*\{([^}]+)\}/);
+    assert.ok(feeInputMatch, '.transfer-fee-amount-col .amount-input-wrapper input rule must exist');
+    assert.match(feeInputMatch[1], /width:\s*100%/, '.transfer-fee-amount-col input must use width: 100%');
+    assert.match(feeInputMatch[1], /min-width:\s*0/, '.transfer-fee-amount-col input must use min-width: 0');
+    assert.match(feeInputMatch[1], /flex:\s*1\s+1\s+auto/, '.transfer-fee-amount-col input must use flex: 1 1 auto');
+    assert.match(feeInputMatch[1], /box-sizing:\s*border-box/, '.transfer-fee-amount-col input must use box-sizing: border-box');
+
+    assert.ok(
+        cssContent.indexOf('.transfer-fee-amount-col .amount-input-wrapper') < feeMedia860Index,
+        'Base .transfer-fee-amount-col .amount-input-wrapper rule MUST precede @media (max-width: 860px) override'
+    );
+
     // Lock banner & mobile Edit Parent Transfer CTA override
     assert.ok(cssContent.includes('.transfer-fee-lock-banner'), 'Expected .transfer-fee-lock-banner rule');
     assert.ok(cssContent.includes('.btn-edit-parent-transfer'), 'Expected .btn-edit-parent-transfer rule');
