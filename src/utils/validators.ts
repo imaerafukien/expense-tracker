@@ -1305,6 +1305,21 @@ export function transitionDraftRowType(
 }
 
 /**
+ * @purpose Converts a stored transaction date value (Date, Firestore Timestamp-like, or string/number)
+ *          into its exact original Date instant for protected edit-lock preservation.
+ *
+ * @param rawDate Stored transaction date field from originalTransaction.
+ * @returns Preserved Date instance.
+ */
+function toOriginalTransactionDate(rawDate: unknown): Date {
+    if (rawDate instanceof Date) return rawDate;
+    if (rawDate && typeof (rawDate as { toDate?: unknown }).toDate === 'function') {
+        return (rawDate as { toDate: () => Date }).toDate();
+    }
+    return new Date(rawDate as string | number);
+}
+
+/**
  * @purpose Validates a single 5-mode TransactionRow (including 4-type splits #28 and inline debt settlement #29)
  *          and produces a normalized Transaction payload ready for addTransactionsBatch or updateTransaction.
  *
@@ -1350,12 +1365,7 @@ export function validateDraftRow(
     // -------------------------------------------------------------------------
     if (context.isEditMode && context.originalTransaction && isInvestmentProtectedTransaction(context.originalTransaction)) {
         const orig = context.originalTransaction;
-        const rawDate = orig.date as unknown;
-        const origDate = rawDate instanceof Date
-            ? rawDate
-            : (rawDate && typeof (rawDate as { toDate?: unknown }).toDate === 'function'
-                ? (rawDate as { toDate: () => Date }).toDate()
-                : new Date(rawDate as string | number));
+        const origDate = toOriginalTransactionDate(orig.date);
         return {
             isValid: true,
             errors: {},
@@ -1377,6 +1387,33 @@ export function validateDraftRow(
                 ...(orig.investmentEventType !== undefined ? { investmentEventType: orig.investmentEventType } : {}),
                 ...(orig.investmentLegRole !== undefined ? { investmentLegRole: orig.investmentLegRole } : {}),
                 ...(orig.investmentQuantityDelta !== undefined ? { investmentQuantityDelta: orig.investmentQuantityDelta } : {})
+            }
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // PROTECTED TRANSFER FEE LEG EDIT LOCK (AGE-49 / 4A-1)
+    // -------------------------------------------------------------------------
+    if (context.isEditMode && context.originalTransaction && isTransferFeeLeg(context.originalTransaction)) {
+        const orig = context.originalTransaction;
+        const origDate = toOriginalTransactionDate(orig.date);
+        return {
+            isValid: true,
+            errors: {},
+            sanitizedData: {
+                userId: orig.userId || context.userId,
+                type: orig.type,
+                amount: orig.amount,
+                category: orig.category,
+                ...(orig.categoryId !== undefined ? { categoryId: orig.categoryId } : {}),
+                account: orig.account,
+                ...(orig.accountId !== undefined ? { accountId: orig.accountId } : {}),
+                ...(orig.merchant !== undefined ? { merchant: orig.merchant } : {}),
+                transactionDetails: cleanTransactionDetails,
+                note: cleanNote,
+                date: origDate,
+                ...(orig.transferFeeParentId !== undefined ? { transferFeeParentId: orig.transferFeeParentId } : {}),
+                ...(orig.transferLegRole !== undefined ? { transferLegRole: orig.transferLegRole } : {})
             }
         };
     }

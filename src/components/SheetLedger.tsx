@@ -26,6 +26,7 @@ import type { LedgerSortBy } from '../types/accounting';
 import { formatCurrency } from '../utils/formatters';
 import { summarizeOperatingCashFlow } from '../utils/categoryAggregation';
 import { sortLedgerTransactions, projectSoaLedgerRow } from '../utils/ledgerProjection';
+import { isTransferFeeLeg } from '../utils/transferFeeLedger';
 import { useFinancialData } from '../context/FinancialDataContext';
 import './SheetLedger.css';
 
@@ -99,9 +100,13 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
         setDeleteError(null);
         const confirmMessage = tx.investmentLogId
             ? 'Delete this investment event? This will atomically reverse your investment holding, linked account balance, and any paired fee transaction.'
-            : tx.category === 'Investments'
-                ? 'Delete this legacy investment transaction? This will reverse your account balance only — your investment holding in /investments will NOT be modified automatically.'
-                : 'Delete this transaction from ledger?';
+            : isTransferFeeLeg(tx)
+                ? 'Delete this Transfer Fee? This will atomically delete BOTH this Transfer Fee and its paired parent Fund Transfer, and reverse both account balances. To remove only the fee, edit the parent transfer instead.'
+                : tx.type === 'transfer' && Boolean(tx.feeTransactionId)
+                    ? 'Delete this Fund Transfer? This will atomically delete BOTH this transfer and its linked Transfer Fee, and reverse all associated account balances.'
+                    : tx.category === 'Investments'
+                        ? 'Delete this legacy investment transaction? This will reverse your account balance only — your investment holding in /investments will NOT be modified automatically.'
+                        : 'Delete this transaction from ledger?';
         if (!window.confirm(confirmMessage)) return;
         if (!onDeleteTransaction) return;
 

@@ -7,6 +7,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
     DEFAULT_TRANSFER_FEE_CATEGORY,
@@ -775,4 +778,194 @@ test('7. M1 Legacy Fixtures (L1–L5) across Read, Edit, Delete, and Duplicate +
     });
     assert.strictEqual(orphanParentRow.feeAmount, '');
     assert.strictEqual(orphanParentRow.isFeeExpanded, false);
+});
+
+test('8. Level-4 Round-Trip (P1-1): hydrateTransactionDraftRows -> validateDraftRow -> assertSafeTransferFeeTransactionUpdate across category create, category rename, and deleted account', () => {
+    const exactCreatedInstant = new Date('2026-04-12T14:37:19.250Z');
+
+    // Scenario A: First-time user fee saved with { category: 'Transaction Fees' } (no categoryId),
+    // then user later creates a 'Transaction Fees' category doc (`cat_tx_fees`), then edits note/details.
+    const feeNoCatId = {
+        id: 'tx_fee_a',
+        userId: 'u1',
+        type: 'expense',
+        amount: 40,
+        category: DEFAULT_TRANSFER_FEE_CATEGORY,
+        account: 'GSave',
+        accountId: 'acc_gsave',
+        merchant: 'Transfer Fee',
+        transactionDetails: 'Transfer Fee (GSave → 6 accounts)',
+        note: 'Initial fee note',
+        date: exactCreatedInstant,
+        transferFeeParentId: 'tx_parent_a',
+        transferLegRole: 'fee'
+    };
+    const categoriesWithNewTxFees = [
+        ...CATEGORIES,
+        { id: 'cat_tx_fees', userId: 'u1', name: 'Transaction Fees', type: 'expense' }
+    ];
+    const [rowA] = hydrateTransactionDraftRows({
+        transactionToEdit: feeNoCatId,
+        accounts: ACCOUNTS,
+        categories: categoriesWithNewTxFees
+    });
+    const resA = validateDraftRow(
+        {
+            ...rowA,
+            transactionDetails: 'Updated fee details A',
+            note: 'Updated fee note A'
+        },
+        {
+            userId: 'u1',
+            isEditMode: true,
+            originalTransaction: feeNoCatId,
+            accounts: ACCOUNTS,
+            categories: categoriesWithNewTxFees,
+            contacts: [],
+            debtRecords: []
+        }
+    );
+    assert.strictEqual(resA.isValid, true);
+    assert.deepStrictEqual(resA.errors, {});
+    assert.strictEqual(resA.sanitizedData?.category, DEFAULT_TRANSFER_FEE_CATEGORY);
+    assert.strictEqual('categoryId' in (resA.sanitizedData || {}), false);
+    assert.strictEqual(resA.sanitizedData?.date.getTime(), exactCreatedInstant.getTime());
+    assert.strictEqual(resA.sanitizedData?.transactionDetails, 'Updated fee details A');
+    assert.strictEqual(resA.sanitizedData?.note, 'Updated fee note A');
+    assert.strictEqual(resA.sanitizedData?.transferFeeParentId, 'tx_parent_a');
+    assert.strictEqual(resA.sanitizedData?.transferLegRole, 'fee');
+    assert.doesNotThrow(() => assertSafeTransferFeeTransactionUpdate(feeNoCatId, resA.sanitizedData));
+
+    // Scenario B: Fee saved with { category: 'Bank Charges', categoryId: 'cat_bank_fees' },
+    // then user renames 'Bank Charges' -> 'Bank & Wire Fees', then edits note/details.
+    const feeRenamedCat = {
+        id: 'tx_fee_b',
+        userId: 'u1',
+        type: 'expense',
+        amount: 25,
+        category: 'Bank Charges',
+        categoryId: 'cat_bank_fees',
+        account: 'BPI Savings',
+        accountId: 'acc_bpi',
+        merchant: 'Transfer Fee',
+        transactionDetails: 'Transfer Fee (BPI Savings → GCash)',
+        note: '',
+        date: { toDate: () => exactCreatedInstant },
+        transferFeeParentId: 'tx_parent_b',
+        transferLegRole: 'fee'
+    };
+    const categoriesRenamed = [
+        { id: 'cat_bank_fees', userId: 'u1', name: 'Bank & Wire Fees', type: 'expense' }
+    ];
+    const [rowB] = hydrateTransactionDraftRows({
+        transactionToEdit: feeRenamedCat,
+        accounts: ACCOUNTS,
+        categories: categoriesRenamed
+    });
+    const resB = validateDraftRow(
+        {
+            ...rowB,
+            transactionDetails: 'Wire fee details',
+            note: 'Updated note B'
+        },
+        {
+            userId: 'u1',
+            isEditMode: true,
+            originalTransaction: feeRenamedCat,
+            accounts: ACCOUNTS,
+            categories: categoriesRenamed,
+            contacts: [],
+            debtRecords: []
+        }
+    );
+    assert.strictEqual(resB.isValid, true);
+    assert.strictEqual(resB.sanitizedData?.category, 'Bank Charges');
+    assert.strictEqual(resB.sanitizedData?.categoryId, 'cat_bank_fees');
+    assert.strictEqual(resB.sanitizedData?.date.getTime(), exactCreatedInstant.getTime());
+    assert.strictEqual(resB.sanitizedData?.transactionDetails, 'Wire fee details');
+    assert.strictEqual(resB.sanitizedData?.note, 'Updated note B');
+    assert.doesNotThrow(() => assertSafeTransferFeeTransactionUpdate(feeRenamedCat, resB.sanitizedData));
+
+    // Scenario C: Source account was later deleted from `accounts`, and draft row carries mutated structural fields;
+    // validateDraftRow still succeeds and preserves original structural + FK fields + date verbatim.
+    const feeDeletedAcc = {
+        id: 'tx_fee_c',
+        userId: 'u1',
+        type: 'expense',
+        amount: 15,
+        category: 'Bank Fees',
+        categoryId: 'cat_fee',
+        account: 'Closed Legacy Bank',
+        accountId: 'acc_deleted_bank',
+        merchant: 'Transfer Fee',
+        transactionDetails: 'Transfer Fee (Closed Legacy Bank → GCash)',
+        note: 'Old note',
+        date: exactCreatedInstant,
+        transferFeeParentId: 'tx_parent_c',
+        transferLegRole: 'fee'
+    };
+    const [rowC] = hydrateTransactionDraftRows({
+        transactionToEdit: feeDeletedAcc,
+        accounts: ACCOUNTS,
+        categories: CATEGORIES
+    });
+    const resC = validateDraftRow(
+        {
+            ...rowC,
+            amount: '999',
+            category: 'Groceries',
+            categoryId: 'cat_food',
+            account: 'GCash',
+            accountId: 'acc_gcash',
+            date: '2026-05-01',
+            transactionDetails: 'Adjusted fee memo',
+            note: 'Account archived note'
+        },
+        {
+            userId: 'u1',
+            isEditMode: true,
+            originalTransaction: feeDeletedAcc,
+            accounts: ACCOUNTS,
+            categories: CATEGORIES,
+            contacts: [],
+            debtRecords: []
+        }
+    );
+    assert.strictEqual(resC.isValid, true);
+    assert.deepStrictEqual(resC.errors, {});
+    assert.strictEqual(resC.sanitizedData?.amount, 15);
+    assert.strictEqual(resC.sanitizedData?.category, 'Bank Fees');
+    assert.strictEqual(resC.sanitizedData?.categoryId, 'cat_fee');
+    assert.strictEqual(resC.sanitizedData?.account, 'Closed Legacy Bank');
+    assert.strictEqual(resC.sanitizedData?.accountId, 'acc_deleted_bank');
+    assert.strictEqual(resC.sanitizedData?.date.getTime(), exactCreatedInstant.getTime());
+    assert.strictEqual(resC.sanitizedData?.transactionDetails, 'Adjusted fee memo');
+    assert.strictEqual(resC.sanitizedData?.note, 'Account archived note');
+    assert.doesNotThrow(() => assertSafeTransferFeeTransactionUpdate(feeDeletedAcc, resC.sanitizedData));
+});
+
+test('9. Source contract assertions (P2-1 & Nits 1-3): SheetLedger paired deletion warnings and AddTransactionModal fee safeguards', () => {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const sheetLedgerSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/components/SheetLedger.tsx'),
+        'utf8'
+    );
+    assert.match(sheetLedgerSrc, /import\s*\{\s*isTransferFeeLeg\s*\}\s*from\s*['"]\.\.\/utils\/transferFeeLedger['"]/);
+    assert.match(sheetLedgerSrc, /isTransferFeeLeg\(tx\)/);
+    assert.match(sheetLedgerSrc, /tx\.type\s*===\s*['"]transfer['"]\s*&&\s*Boolean\(tx\.feeTransactionId\)/);
+    assert.match(sheetLedgerSrc, /paired parent Fund Transfer/i);
+    assert.match(sheetLedgerSrc, /edit the parent transfer/i);
+    assert.match(sheetLedgerSrc, /linked Transfer Fee/i);
+
+    const modalSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/components/AddTransactionModal.tsx'),
+        'utf8'
+    );
+    // Nit 1: empty fallback option uses id: '' and never leaks label string into feeCategoryId
+    assert.match(modalSrc, /return\s*\[\{\s*id:\s*['"]['"]\s*,\s*label:\s*DEFAULT_TRANSFER_FEE_CATEGORY\s*\}\]/);
+    // Nit 2: destAccType inspects split destinations for credit card accounts
+    assert.match(modalSrc, /\(row\.splits\s*\|\|\s*\[\]\)\.some\(/);
+    // Nit 3: handleCreateCategory pre-blocks RESERVED_NON_OPERATING_CATEGORIES when errorKey === 'feeCategory'
+    assert.match(modalSrc, /errorKey\s*===\s*['"]feeCategory['"]/);
+    assert.match(modalSrc, /RESERVED_NON_OPERATING_CATEGORIES\.some\(/);
 });

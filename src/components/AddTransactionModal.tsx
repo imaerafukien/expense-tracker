@@ -317,7 +317,7 @@ export default function AddTransactionModal({
             buildCategoryTree(operatingCategories, { filterType: 'expense' })
         );
         if (flattened.length === 0) {
-            return [{ id: DEFAULT_TRANSFER_FEE_CATEGORY, label: DEFAULT_TRANSFER_FEE_CATEGORY }];
+            return [{ id: '', label: DEFAULT_TRANSFER_FEE_CATEGORY }];
         }
         return flattened.map((catItem) => {
             const hierarchy = catItem.depth > 0
@@ -402,6 +402,20 @@ export default function AddTransactionModal({
         errorKey: 'category' | 'feeCategory' = 'category'
     ): Promise<string | void> => {
         if (!user) throw new Error('You must be signed in to create a category.');
+        const trimmedName = newCategoryName.trim();
+        if (errorKey === 'feeCategory') {
+            const isReserved = RESERVED_NON_OPERATING_CATEGORIES.some(
+                (reserved) => reserved.toLowerCase() === trimmedName.toLowerCase()
+            );
+            if (isReserved) {
+                const msg = `"${trimmedName}" is a reserved non-operating category and cannot be used for transfer fees.`;
+                setRows(prev => prev.map(r => r.rowId === rowId ? {
+                    ...r,
+                    errors: { ...r.errors, feeCategory: msg }
+                } : r));
+                throw new Error(msg);
+            }
+        }
         try {
             const id = await addCategory({
                 userId: user.uid,
@@ -930,7 +944,14 @@ export default function AddTransactionModal({
                                     ? accountsList.find(
                                         (a) => (row.toAccountId && a.id === row.toAccountId) || (row.toAccount && a.name === row.toAccount)
                                     )?.type
-                                    : undefined;
+                                    : (row.splits || []).some((split) => {
+                                        const splitAcc = accountsList.find(
+                                            (a) => (split.toAccountId && a.id === split.toAccountId) || (split.toAccount && a.name === split.toAccount)
+                                        );
+                                        return splitAcc?.type === 'credit';
+                                    })
+                                        ? 'credit'
+                                        : undefined;
                                 const transferDebitPreview = canAttachTransferFee
                                     ? formatTransferTotalDebitPreview({
                                         principalAmount: totalAmt,
@@ -1414,9 +1435,14 @@ export default function AddTransactionModal({
                                                                 const matchedCat = categoriesList.find(
                                                                     (c) => c.type === 'expense' && c.id === (opt?.id || val)
                                                                 );
+                                                                const resolvedFeeCategory =
+                                                                    matchedCat?.name || opt?.label || val || DEFAULT_TRANSFER_FEE_CATEGORY;
+                                                                const resolvedFeeCategoryId = matchedCat?.id || (
+                                                                    opt?.id && opt.id !== resolvedFeeCategory ? opt.id : ''
+                                                                );
                                                                 updateRow(row.rowId, {
-                                                                    feeCategoryId: matchedCat?.id || opt?.id || '',
-                                                                    feeCategory: matchedCat?.name || opt?.label || val || DEFAULT_TRANSFER_FEE_CATEGORY,
+                                                                    feeCategoryId: resolvedFeeCategoryId,
+                                                                    feeCategory: resolvedFeeCategory,
                                                                     errors: { ...row.errors, feeCategory: '' }
                                                                 });
                                                             }}
