@@ -88,7 +88,7 @@ export function MathNumericInput({
     });
 
     const [isFocused, setIsFocused] = useState(false);
-    const [commitError, setCommitError] = useState<string | null>(null);
+    const [commitError, setCommitError] = useState<{ value: string; message: string } | null>(null);
     const [coords, setCoords] = useState<PopoverCoords>({ top: 0, left: 0, visible: false });
     const previewId = useId();
 
@@ -123,7 +123,8 @@ export function MathNumericInput({
         ? liveEval.error
         : null;
 
-    const visibleError = commitError || liveHardError;
+    const activeCommitError = commitError && commitError.value === value ? commitError.message : null;
+    const visibleError = activeCommitError || liveHardError;
 
     const commitExpression = (): boolean => {
         if (!hasMathExpression(value)) {
@@ -141,7 +142,7 @@ export function MathNumericInput({
             };
             return true;
         }
-        setCommitError(res.error);
+        setCommitError({ value, message: res.error });
         return false;
     };
 
@@ -225,7 +226,7 @@ export function MathNumericInput({
                 Math.min(rect.left, vwRight - popoverW - 8)
             );
 
-            setCoords({ top, left, visible: true });
+            setCoords((prev) => (prev.top === top && prev.left === left && prev.visible ? prev : { top, left, visible: true }));
         };
 
         updatePosition();
@@ -325,7 +326,7 @@ export function MathNumericInput({
         e.preventDefault();
     };
 
-    const mergedClassName = [className, commitError ? 'math-input-error' : '']
+    const mergedClassName = [className, activeCommitError ? 'math-input-error' : '']
         .filter(Boolean)
         .join(' ') || undefined;
 
@@ -341,10 +342,10 @@ export function MathNumericInput({
                 autoComplete="off"
                 spellCheck={false}
                 className={mergedClassName}
-                title={commitError || title}
+                title={activeCommitError || title}
                 disabled={disabled}
                 readOnly={readOnly}
-                aria-invalid={commitError ? true : restProps['aria-invalid']}
+                aria-invalid={activeCommitError ? true : restProps['aria-invalid']}
                 aria-describedby={
                     isFocused && (previewText || visibleError)
                         ? previewId
