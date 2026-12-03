@@ -411,6 +411,16 @@
     border-color: rgba(16, 185, 129, 0.32);
 }
 
+.itemized-chip.transfer-fee-chip {
+    background: rgba(245, 158, 11, 0.14);
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.32);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* Badges */
 .account-badge {
     display: inline-block;

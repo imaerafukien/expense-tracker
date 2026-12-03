@@ -457,6 +457,7 @@ export default function Dashboard() {
                 onClose={handleCloseModal}
                 transactionToEdit={editingTransaction}
                 initialDraft={initialDraft}
+                onSelectTransactionToEdit={handleEditTransaction}
             />
             <ReceiptScannerModal
                 isOpen={isReceiptModalOpen}

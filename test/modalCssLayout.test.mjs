@@ -328,3 +328,101 @@ test('9. Desktop Create & Edit Mode Grid Budgets: @media (min-width: 1200px) 9 C
     assert.match(mobileComboboxBlock, /\.combobox-dropdown\s*\{[^}]*max-width:\s*100%/, 'Mobile .combobox-dropdown must clamp max-width: 100%');
 });
 
+test('10. Transfer Fee Strip & Lock Banner CSS Cascade Order, Containment, and SOA Chip Styling (AGE-49 / #54)', () => {
+    // .transfer-fee-panel base containment & Combobox z-index layering
+    const feePanelMatch = cssContent.match(/\.transfer-fee-panel\s*\{([^}]+)\}/);
+    assert.ok(feePanelMatch, '.transfer-fee-panel rule must exist in AddTransactionModal.css');
+    assert.match(feePanelMatch[1], /grid-column:\s*1\s*\/\s*-1/, '.transfer-fee-panel must span full grid width (1 / -1)');
+    assert.match(feePanelMatch[1], /overflow:\s*visible/, '.transfer-fee-panel must keep overflow: visible for Combobox popovers');
+    assert.match(feePanelMatch[1], /box-sizing:\s*border-box/, '.transfer-fee-panel must specify box-sizing: border-box');
+    assert.match(
+        cssContent,
+        /\.transfer-fee-panel:has\(\.combobox-dropdown\)\s*\{[^}]*z-index:\s*30/,
+        '.transfer-fee-panel:has(.combobox-dropdown) must elevate z-index: 30'
+    );
+
+    // Base .transfer-fee-controls must appear BEFORE the transfer-fee @media (max-width: 860px) override
+    const baseControlsRegex = /\.transfer-fee-controls\s*\{([^}]+)\}/;
+    const baseControlsMatch = cssContent.match(baseControlsRegex);
+    assert.ok(baseControlsMatch, '.transfer-fee-controls base rule must exist');
+    assert.match(
+        baseControlsMatch[1],
+        /grid-template-columns:\s*minmax\(140px,\s*180px\)\s*minmax\(0,\s*1fr\)\s*32px/,
+        'Base .transfer-fee-controls must use minmax(140px, 180px) minmax(0, 1fr) 32px'
+    );
+
+    const baseControlsIndex = cssContent.indexOf('.transfer-fee-controls');
+    const feeMedia860Match = cssContent.match(/@media\s*\(max-width:\s*860px\)\s*\{(?:[^{}]|\{[^{}]*\})*\.transfer-fee-controls[\s\S]*?\n\}/);
+    assert.ok(feeMedia860Match, 'Expected @media (max-width: 860px) block overriding .transfer-fee-controls');
+    const feeMedia860Index = cssContent.indexOf(feeMedia860Match[0]);
+    assert.ok(
+        baseControlsIndex < feeMedia860Index,
+        'Base .transfer-fee-controls rule MUST precede its @media (max-width: 860px) override'
+    );
+    assert.match(
+        feeMedia860Match[0],
+        /\.transfer-fee-controls\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+        'Narrow @media (max-width: 860px) .transfer-fee-controls must stack with minmax(0, 1fr)'
+    );
+    assert.match(
+        feeMedia860Match[0],
+        /\.transfer-fee-panel-header/,
+        '@media (max-width: 860px) must stack .transfer-fee-panel-header'
+    );
+    assert.match(
+        feeMedia860Match[0],
+        /\.transfer-fee-lock-banner/,
+        '@media (max-width: 860px) must stack .transfer-fee-lock-banner'
+    );
+
+    // .transfer-fee-amount-col .amount-input-wrapper flex containment & input clamping before @media (max-width: 860px)
+    const feeAmountWrapperMatch = cssContent.match(/\.transfer-fee-amount-col\s+\.amount-input-wrapper\s*\{([^}]+)\}/);
+    assert.ok(feeAmountWrapperMatch, '.transfer-fee-amount-col .amount-input-wrapper rule must exist in AddTransactionModal.css');
+    assert.match(feeAmountWrapperMatch[1], /display:\s*flex/, '.transfer-fee-amount-col .amount-input-wrapper must use display: flex');
+    assert.match(feeAmountWrapperMatch[1], /align-items:\s*center/, '.transfer-fee-amount-col .amount-input-wrapper must align-items: center');
+    assert.match(feeAmountWrapperMatch[1], /width:\s*100%/, '.transfer-fee-amount-col .amount-input-wrapper must use width: 100%');
+    assert.match(feeAmountWrapperMatch[1], /min-width:\s*0/, '.transfer-fee-amount-col .amount-input-wrapper must use min-width: 0');
+    assert.match(feeAmountWrapperMatch[1], /max-width:\s*100%/, '.transfer-fee-amount-col .amount-input-wrapper must use max-width: 100%');
+    assert.match(feeAmountWrapperMatch[1], /box-sizing:\s*border-box/, '.transfer-fee-amount-col .amount-input-wrapper must use box-sizing: border-box');
+
+    const feeCurrencyMatch = cssContent.match(/\.transfer-fee-amount-col\s+\.amount-input-wrapper\s+\.currency-symbol\s*\{([^}]+)\}/);
+    assert.ok(feeCurrencyMatch, '.transfer-fee-amount-col .amount-input-wrapper .currency-symbol rule must exist');
+    assert.match(feeCurrencyMatch[1], /flex-shrink:\s*0/, '.transfer-fee-amount-col .currency-symbol must not shrink');
+
+    const feeInputMatch = cssContent.match(/\.transfer-fee-amount-col\s+\.amount-input-wrapper\s+input\s*\{([^}]+)\}/);
+    assert.ok(feeInputMatch, '.transfer-fee-amount-col .amount-input-wrapper input rule must exist');
+    assert.match(feeInputMatch[1], /width:\s*100%/, '.transfer-fee-amount-col input must use width: 100%');
+    assert.match(feeInputMatch[1], /min-width:\s*0/, '.transfer-fee-amount-col input must use min-width: 0');
+    assert.match(feeInputMatch[1], /flex:\s*1\s+1\s+auto/, '.transfer-fee-amount-col input must use flex: 1 1 auto');
+    assert.match(feeInputMatch[1], /box-sizing:\s*border-box/, '.transfer-fee-amount-col input must use box-sizing: border-box');
+
+    assert.ok(
+        cssContent.indexOf('.transfer-fee-amount-col .amount-input-wrapper') < feeMedia860Index,
+        'Base .transfer-fee-amount-col .amount-input-wrapper rule MUST precede @media (max-width: 860px) override'
+    );
+
+    // Lock banner & mobile Edit Parent Transfer CTA override
+    assert.ok(cssContent.includes('.transfer-fee-lock-banner'), 'Expected .transfer-fee-lock-banner rule');
+    assert.ok(cssContent.includes('.btn-edit-parent-transfer'), 'Expected .btn-edit-parent-transfer rule');
+    const feeMedia540Match = cssContent.match(/@media\s*\(max-width:\s*540px\)\s*\{(?:[^{}]|\{[^{}]*\})*\.btn-edit-parent-transfer[\s\S]*?\n\}/);
+    assert.ok(feeMedia540Match, 'Expected @media (max-width: 540px) block overriding .btn-edit-parent-transfer');
+    assert.match(
+        feeMedia540Match[0],
+        /\.btn-edit-parent-transfer\s*\{[^}]*width:\s*100%/,
+        '@media (max-width: 540px) must make .btn-edit-parent-transfer width: 100%'
+    );
+    assert.ok(
+        cssContent.indexOf('.btn-edit-parent-transfer') < cssContent.indexOf(feeMedia540Match[0]),
+        'Base .btn-edit-parent-transfer must precede @media (max-width: 540px) override'
+    );
+
+    // SheetLedger SOA .itemized-chip.transfer-fee-chip containment
+    const transferFeeChipMatch = sheetCssContent.match(/\.itemized-chip\.transfer-fee-chip\s*\{([^}]+)\}/);
+    assert.ok(transferFeeChipMatch, '.itemized-chip.transfer-fee-chip rule must exist in SheetLedger.css');
+    assert.match(transferFeeChipMatch[1], /max-width:\s*100%/, '.transfer-fee-chip must enforce max-width: 100%');
+    assert.match(transferFeeChipMatch[1], /overflow:\s*hidden/, '.transfer-fee-chip must enforce overflow: hidden');
+    assert.match(transferFeeChipMatch[1], /text-overflow:\s*ellipsis/, '.transfer-fee-chip must enforce text-overflow: ellipsis');
+    assert.match(transferFeeChipMatch[1], /white-space:\s*nowrap/, '.transfer-fee-chip must enforce white-space: nowrap');
+});
+
+

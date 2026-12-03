@@ -24,7 +24,16 @@ import {
 } from '../firebase/db';
 import type { DebtRecord, TransactionDraftMode } from '../types/accounting';
 import { isDebtRecordSettled } from '../utils/splitDebtReconciliation';
-import { isInvestmentProtectedTransaction } from '../utils/investmentLedger';
+import {
+    isInvestmentProtectedTransaction,
+    RESERVED_NON_OPERATING_CATEGORIES
+} from '../utils/investmentLedger';
+import {
+    DEFAULT_TRANSFER_FEE_CATEGORY,
+    formatTransferTotalDebitPreview,
+    isTransferFeeLeg,
+    resolveTransferFeeCategory
+} from '../utils/transferFeeLedger';
 
 import { buildAccountSelectOptions } from '../utils/accountHierarchy';
 import {
@@ -36,7 +45,7 @@ import {
     resolvePreferredLeafAccount,
     writeCachedDefaultAccountId
 } from '../utils/defaultAccountPreference';
-import { formatLocalDateToInput } from '../utils/formatters';
+import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import {
     createEmptyDraftRow,
     findMatchingCategory,
@@ -62,6 +71,7 @@ interface AddTransactionModalProps {
     onClose: () => void;
     transactionToEdit?: Transaction | null;
     initialDraft?: Partial<Transaction> | null;
+    onSelectTransactionToEdit?: (tx: Transaction) => void;
 }
 
 /**
@@ -84,7 +94,8 @@ export default function AddTransactionModal({
     isOpen,
     onClose,
     transactionToEdit,
-    initialDraft
+    initialDraft,
+    onSelectTransactionToEdit
 }: AddTransactionModalProps) {
     const { user } = useAuth();
     const {
@@ -92,6 +103,7 @@ export default function AddTransactionModal({
         categories: categoriesList,
         contacts: contactsList,
         debtRecords: debtRecordsList,
+        transactions: transactionsList,
         refreshCategories,
         refreshContacts
     } = useFinancialData();
@@ -99,9 +111,31 @@ export default function AddTransactionModal({
     const isEditMode = Boolean(transactionToEdit && transactionToEdit.id);
     const isRepaymentEdit = isEditMode && Boolean(transactionToEdit && isDebtRepaymentTransaction(transactionToEdit));
     const isInvestmentLinkedEdit = isEditMode && Boolean(transactionToEdit && isInvestmentProtectedTransaction(transactionToEdit));
+    const isTransferFeeLegEdit = isEditMode && Boolean(transactionToEdit && isTransferFeeLeg(transactionToEdit));
+    const isStructuralLockedEdit = isInvestmentLinkedEdit || isTransferFeeLegEdit;
     const isModernInvestmentEdit = isEditMode && Boolean(transactionToEdit?.investmentLogId);
     const modalTitleId = useId();
     const explicitAccountChosenRef = useRef<string | null>(null);
+
+    const linkedFeeTransaction = useMemo(() => {
+        if (
+            !isEditMode ||
+            !transactionToEdit ||
+            transactionToEdit.type !== 'transfer' ||
+            isTransferFeeLeg(transactionToEdit) ||
+            !transactionToEdit.feeTransactionId
+        ) {
+            return null;
+        }
+        return transactionsList.find((t) => t.id === transactionToEdit.feeTransactionId) || null;
+    }, [isEditMode, transactionToEdit, transactionsList]);
+
+    const parentTransferTransaction = useMemo(() => {
+        if (!isTransferFeeLegEdit || !transactionToEdit?.transferFeeParentId) {
+            return null;
+        }
+        return transactionsList.find((t) => t.id === transactionToEdit.transferFeeParentId) || null;
+    }, [isTransferFeeLegEdit, transactionToEdit, transactionsList]);
 
     const settledDebtById = useMemo(() => {
         const map = new Map<string, DebtRecord>();
@@ -135,6 +169,7 @@ export default function AddTransactionModal({
     const [rows, setRows] = useState<TransactionRow[]>(() =>
         hydrateTransactionDraftRows({
             transactionToEdit,
+            linkedFeeTransaction,
             initialDraft,
             accounts: accountsList,
             categories: categoriesList,
@@ -175,6 +210,7 @@ export default function AddTransactionModal({
             setRows(
                 hydrateTransactionDraftRows({
                     transactionToEdit,
+                    linkedFeeTransaction,
                     initialDraft,
                     accounts: accountsList,
                     categories: categoriesList,
@@ -226,7 +262,7 @@ export default function AddTransactionModal({
                 });
             }
         }
-    }, [transactionToEdit, initialDraft, isOpen, accountsList, categoriesList, getPreferredDefaultLeaf]);
+    }, [transactionToEdit, linkedFeeTransaction, initialDraft, isOpen, accountsList, categoriesList, getPreferredDefaultLeaf]);
 
     // Handle Escape key to close modal safely when not submitting
     useEffect(() => {
@@ -259,6 +295,36 @@ export default function AddTransactionModal({
                     categoryId: catItem.id,
                     categoryName: catItem.name,
                     categories: categoriesList
+                })
+                : null;
+            return {
+                id: catItem.id,
+                label: catItem.name,
+                sublabel: catItem.depth > 0 ? catItem.fullPath : undefined,
+                ancestorPath: hierarchy?.ancestorPath || undefined,
+                depth: catItem.depth,
+                color: catItem.category.color
+            };
+        });
+    }, [categoriesList]);
+
+    const transferFeeCategoryOptions = useMemo<ComboboxOption[]>(() => {
+        const reservedSet = new Set(RESERVED_NON_OPERATING_CATEGORIES.map((c) => c.toLowerCase()));
+        const operatingCategories = categoriesList.filter(
+            (c) => c.type === 'expense' && !reservedSet.has(c.name.trim().toLowerCase())
+        );
+        const flattened = flattenCategoryTree(
+            buildCategoryTree(operatingCategories, { filterType: 'expense' })
+        );
+        if (flattened.length === 0) {
+            return [{ id: '', label: DEFAULT_TRANSFER_FEE_CATEGORY }];
+        }
+        return flattened.map((catItem) => {
+            const hierarchy = catItem.depth > 0
+                ? resolveCategoryHierarchyPath({
+                    categoryId: catItem.id,
+                    categoryName: catItem.name,
+                    categories: operatingCategories
                 })
                 : null;
             return {
@@ -329,8 +395,27 @@ export default function AddTransactionModal({
     }, [debtRecordsList]);
 
     // Inline category creation scoped to row
-    const handleCreateCategory = useCallback(async (rowId: string, rowType: 'expense' | 'income', newCategoryName: string): Promise<string | void> => {
+    const handleCreateCategory = useCallback(async (
+        rowId: string,
+        rowType: 'expense' | 'income',
+        newCategoryName: string,
+        errorKey: 'category' | 'feeCategory' = 'category'
+    ): Promise<string | void> => {
         if (!user) throw new Error('You must be signed in to create a category.');
+        const trimmedName = newCategoryName.trim();
+        if (errorKey === 'feeCategory') {
+            const isReserved = RESERVED_NON_OPERATING_CATEGORIES.some(
+                (reserved) => reserved.toLowerCase() === trimmedName.toLowerCase()
+            );
+            if (isReserved) {
+                const msg = `"${trimmedName}" is a reserved non-operating category and cannot be used for transfer fees.`;
+                setRows(prev => prev.map(r => r.rowId === rowId ? {
+                    ...r,
+                    errors: { ...r.errors, feeCategory: msg }
+                } : r));
+                throw new Error(msg);
+            }
+        }
         try {
             const id = await addCategory({
                 userId: user.uid,
@@ -345,7 +430,7 @@ export default function AddTransactionModal({
             console.error('Error creating category inline in AddTransactionModal:', err);
             setRows(prev => prev.map(r => r.rowId === rowId ? {
                 ...r,
-                errors: { ...r.errors, category: `Could not create "${newCategoryName}". Please try again.` }
+                errors: { ...r.errors, [errorKey]: `Could not create "${newCategoryName}". Please try again.` }
             } : r));
             throw err;
         }
@@ -446,6 +531,38 @@ export default function AddTransactionModal({
             });
         }));
     }, [debtRecordsList, accountsList, getPreferredDefaultLeaf, updateRow]);
+
+    const handleToggleFee = useCallback((rowId: string) => {
+        setRows(prev => prev.map(r => {
+            if (r.rowId !== rowId) return r;
+            return {
+                ...r,
+                isFeeExpanded: !r.isFeeExpanded
+            };
+        }));
+    }, []);
+
+    const handleClearFee = useCallback((rowId: string) => {
+        const defaultFeeResolved = resolveTransferFeeCategory(
+            DEFAULT_TRANSFER_FEE_CATEGORY,
+            undefined,
+            categoriesList
+        );
+        setRows(prev => prev.map(r => {
+            if (r.rowId !== rowId) return r;
+            const updatedErrors = { ...r.errors };
+            delete updatedErrors.feeAmount;
+            delete updatedErrors.feeCategory;
+            return {
+                ...r,
+                feeAmount: '',
+                feeCategory: defaultFeeResolved.feeCategory,
+                feeCategoryId: defaultFeeResolved.feeCategoryId || '',
+                isFeeExpanded: false,
+                errors: updatedErrors
+            };
+        }));
+    }, [categoriesList]);
 
     // Split Row Handlers (supports expense, income, transfer 1-to-N, and debt 1-to-N)
     const handleToggleSplit = useCallback((rowId: string) => {
@@ -774,6 +891,28 @@ export default function AddTransactionModal({
                         </div>
                     )}
 
+                    {isTransferFeeLegEdit && (
+                        <div className="transfer-fee-lock-banner" role="status">
+                            <div className="transfer-fee-lock-copy">
+                                <Lock size={14} aria-hidden="true" />
+                                <span>
+                                    {parentTransferTransaction
+                                        ? 'This expense is a linked Transfer Fee. Structural fields are locked — edit Transaction Details or Notes here, or edit the parent transfer to change the amount, fee, account, or date.'
+                                        : 'This expense is a linked Transfer Fee whose parent transfer record could not be found. Structural fields are locked; Transaction Details and Notes remain editable.'}
+                                </span>
+                            </div>
+                            {parentTransferTransaction && onSelectTransactionToEdit && (
+                                <button
+                                    type="button"
+                                    className="btn-edit-parent-transfer"
+                                    onClick={() => onSelectTransactionToEdit(parentTransferTransaction)}
+                                >
+                                    Edit Parent Transfer
+                                </button>
+                            )}
+                        </div>
+                    )}
+
                     <div className={`batch-table ${isEditMode ? 'is-edit-mode' : ''}`}>
                         <div className="batch-table-header">
                             <span className="col-header">DATE</span>
@@ -792,12 +931,35 @@ export default function AddTransactionModal({
                                 const isUntouched = index > 0 && isDraftRowUntouched(row) && Object.keys(row.errors).length === 0;
                                 const totalAmt = parseFloat(row.amount) || 0;
                                 const allocatedSum = (row.splits || []).reduce((sum, s) => sum + (parseFloat(s.amount) || 0), 0);
-                                const canSplit = !isRepaymentEdit && !isInvestmentLinkedEdit && (
+                                const canSplit = !isRepaymentEdit && !isStructuralLockedEdit && (
                                     row.type === 'expense' ||
                                     row.type === 'income' ||
                                     row.type === 'transfer' ||
                                     row.type === 'debt'
                                 );
+                                const canAttachTransferFee = row.type === 'transfer' && !isStructuralLockedEdit;
+                                const parsedFeeAmount = parseFloat(row.feeAmount || '');
+                                const hasPositiveFee = Number.isFinite(parsedFeeAmount) && parsedFeeAmount > 0;
+                                const destAccType = !row.isSplitExpanded
+                                    ? accountsList.find(
+                                        (a) => (row.toAccountId && a.id === row.toAccountId) || (row.toAccount && a.name === row.toAccount)
+                                    )?.type
+                                    : (row.splits || []).some((split) => {
+                                        const splitAcc = accountsList.find(
+                                            (a) => (split.toAccountId && a.id === split.toAccountId) || (split.toAccount && a.name === split.toAccount)
+                                        );
+                                        return splitAcc?.type === 'credit';
+                                    })
+                                        ? 'credit'
+                                        : undefined;
+                                const transferDebitPreview = canAttachTransferFee
+                                    ? formatTransferTotalDebitPreview({
+                                        principalAmount: totalAmt,
+                                        feeAmount: row.feeAmount,
+                                        fromAccountName: row.account,
+                                        toAccountType: destAccType
+                                    })
+                                    : null;
                                 const selectedSettlementDebt = row.type === 'settlement' && row.debtRecordId
                                     ? debtRecordsList.find(d => d.id === row.debtRecordId)
                                     : undefined;
@@ -825,7 +987,7 @@ export default function AddTransactionModal({
                                                     type="date"
                                                     className={`batch-date-input ${row.errors.date ? 'input-has-error' : ''}`}
                                                     value={row.date}
-                                                    disabled={isInvestmentLinkedEdit}
+                                                    disabled={isStructuralLockedEdit}
                                                     onChange={(e) => {
                                                         const val = e.target.value;
                                                         updateRow(row.rowId, {
@@ -847,7 +1009,7 @@ export default function AddTransactionModal({
                                                     value={row.type === 'transfer' ? '' : row.merchant}
                                                     onChange={(e) => updateRow(row.rowId, { merchant: e.target.value })}
                                                     placeholder={row.type === 'transfer' ? '—' : 'e.g. Starbucks, Jollibee...'}
-                                                    disabled={row.type === 'transfer' || isInvestmentLinkedEdit}
+                                                    disabled={row.type === 'transfer' || isStructuralLockedEdit}
                                                     aria-label="Merchant or Payee"
                                                 />
                                             </div>
@@ -874,7 +1036,7 @@ export default function AddTransactionModal({
                                                 <div className="type-select-wrapper">
                                                     <select
                                                         value={row.type}
-                                                        disabled={isRepaymentEdit || hasSettledSplitDebt || isSettledWholeDebt || isInvestmentLinkedEdit}
+                                                        disabled={isRepaymentEdit || hasSettledSplitDebt || isSettledWholeDebt || isStructuralLockedEdit}
                                                         onChange={(e) => handleRowTypeChange(row.rowId, e.target.value as TransactionDraftMode)}
                                                         aria-label="Transaction Type"
                                                     >
@@ -907,6 +1069,14 @@ export default function AddTransactionModal({
                                                         }
                                                     >
                                                         <Lock size={10} aria-hidden="true" /> {isModernInvestmentEdit ? 'Investment Event' : 'Legacy Investment'}
+                                                    </span>
+                                                )}
+                                                {!isRepaymentEdit && isTransferFeeLegEdit && (
+                                                    <span
+                                                        className="repayment-locked-badge split-debt-locked-badge"
+                                                        title="Linked transfer fee: edit structural fields on the parent transfer."
+                                                    >
+                                                        <Lock size={10} aria-hidden="true" /> Transfer Fee
                                                     </span>
                                                 )}
                                                 {!isRepaymentEdit && row.type === 'debt' && (
@@ -962,6 +1132,11 @@ export default function AddTransactionModal({
                                                         <span className="truncate">
                                                             {row.category}{transactionToEdit?.investmentHoldingName ? ` · ${transactionToEdit.investmentHoldingName}` : ''}
                                                         </span>
+                                                    </div>
+                                                ) : isTransferFeeLegEdit ? (
+                                                    <div className="repayment-locked-field" title="Edit fee category on the parent transfer">
+                                                        <Lock size={12} aria-hidden="true" />
+                                                        <span className="truncate">{row.category || DEFAULT_TRANSFER_FEE_CATEGORY}</span>
                                                     </div>
                                                 ) : row.type === 'settlement' ? (
                                                     <Combobox
@@ -1089,6 +1264,11 @@ export default function AddTransactionModal({
                                                         <Lock size={12} aria-hidden="true" />
                                                         <span className="truncate">{row.account || transactionToEdit?.account || 'Account'}</span>
                                                     </div>
+                                                ) : isTransferFeeLegEdit ? (
+                                                    <div className="repayment-locked-field" title="Edit funding account on the parent transfer">
+                                                        <Lock size={12} aria-hidden="true" />
+                                                        <span className="truncate">{row.account || transactionToEdit?.account || 'Account'}</span>
+                                                    </div>
                                                 ) : (
                                                     <>
                                                         <Combobox
@@ -1128,12 +1308,12 @@ export default function AddTransactionModal({
                                             {/* Cell 7: Amount */}
                                             <div className="batch-cell cell-amount">
                                                 <span className="mobile-cell-label">Amount (PHP)</span>
-                                                <div className={`amount-input-wrapper ${isInvestmentLinkedEdit ? 'is-locked' : ''} ${row.errors.amount ? 'has-error' : ''}`}>
+                                                <div className={`amount-input-wrapper ${isStructuralLockedEdit ? 'is-locked' : ''} ${row.errors.amount ? 'has-error' : ''}`}>
                                                     <span className="currency-symbol">₱</span>
                                                     <input
                                                         type="number"
                                                         value={row.amount}
-                                                        disabled={isInvestmentLinkedEdit}
+                                                        disabled={isStructuralLockedEdit}
                                                         onChange={(e) => {
                                                             const val = e.target.value;
                                                             updateRow(row.rowId, {
@@ -1148,23 +1328,41 @@ export default function AddTransactionModal({
                                                     />
                                                 </div>
                                                 {row.errors.amount && <span className="field-error-text">{row.errors.amount}</span>}
-                                                {canSplit && (
-                                                    <button
-                                                        type="button"
-                                                        className={`btn-split-toggle ${row.isSplitExpanded ? 'active' : ''}`}
-                                                        disabled={(row.isSplitExpanded && hasSettledSplitDebt) || (!row.isSplitExpanded && isSettledWholeDebt)}
-                                                        title={
-                                                            row.isSplitExpanded && hasSettledSplitDebt
-                                                                ? 'Cannot collapse splits while a linked split debt has recorded settlements.'
-                                                                : !row.isSplitExpanded && isSettledWholeDebt
-                                                                    ? 'Cannot split a debt transaction that already has recorded settlements.'
-                                                                    : undefined
-                                                        }
-                                                        onClick={() => handleToggleSplit(row.rowId)}
-                                                    >
-                                                        {row.isSplitExpanded && hasSettledSplitDebt && <Lock size={11} aria-hidden="true" />}
-                                                        {row.isSplitExpanded ? 'Collapse Splits' : 'Split Transaction'}
-                                                    </button>
+                                                {(canSplit || canAttachTransferFee) && (
+                                                    <div className="amount-sub-actions">
+                                                        {canSplit && (
+                                                            <button
+                                                                type="button"
+                                                                className={`btn-split-toggle ${row.isSplitExpanded ? 'active' : ''}`}
+                                                                disabled={(row.isSplitExpanded && hasSettledSplitDebt) || (!row.isSplitExpanded && isSettledWholeDebt)}
+                                                                title={
+                                                                    row.isSplitExpanded && hasSettledSplitDebt
+                                                                        ? 'Cannot collapse splits while a linked split debt has recorded settlements.'
+                                                                        : !row.isSplitExpanded && isSettledWholeDebt
+                                                                            ? 'Cannot split a debt transaction that already has recorded settlements.'
+                                                                            : undefined
+                                                                }
+                                                                onClick={() => handleToggleSplit(row.rowId)}
+                                                            >
+                                                                {row.isSplitExpanded && hasSettledSplitDebt && <Lock size={11} aria-hidden="true" />}
+                                                                {row.isSplitExpanded ? 'Collapse Splits' : 'Split Transaction'}
+                                                            </button>
+                                                        )}
+                                                        {canAttachTransferFee && (
+                                                            <button
+                                                                type="button"
+                                                                className={`btn-split-toggle btn-fee-toggle ${(row.isFeeExpanded || hasPositiveFee) ? 'active' : ''}`}
+                                                                aria-expanded={Boolean(row.isFeeExpanded)}
+                                                                onClick={() => handleToggleFee(row.rowId)}
+                                                            >
+                                                                {row.isFeeExpanded
+                                                                    ? 'Hide Fee'
+                                                                    : hasPositiveFee
+                                                                        ? `Fee: ${formatCurrency(parsedFeeAmount)}`
+                                                                        : '+ Fee'}
+                                                            </button>
+                                                        )}
+                                                    </div>
                                                 )}
                                             </div>
 
@@ -1196,6 +1394,82 @@ export default function AddTransactionModal({
                                                 </div>
                                             )}
                                         </div>
+
+                                        {/* Optional Transfer Fee Sub-Panel (AGE-49 / #54) */}
+                                        {canAttachTransferFee && row.isFeeExpanded && transferDebitPreview && (
+                                            <div className="transfer-fee-panel">
+                                                <div className="transfer-fee-panel-header">
+                                                    <span>Optional Transfer Fee (Operating Expense on From Account)</span>
+                                                    <div className="transfer-fee-total-preview">
+                                                        <span>{transferDebitPreview.summaryText}</span>
+                                                        {transferDebitPreview.creditCardNote && (
+                                                            <span className="transfer-fee-cc-note">{transferDebitPreview.creditCardNote}</span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <div className="transfer-fee-controls">
+                                                    <div className="transfer-fee-amount-col">
+                                                        <div className={`amount-input-wrapper ${row.errors.feeAmount ? 'has-error' : ''}`}>
+                                                            <span className="currency-symbol">₱</span>
+                                                            <input
+                                                                type="number"
+                                                                value={row.feeAmount || ''}
+                                                                onChange={(e) => updateRow(row.rowId, {
+                                                                    feeAmount: e.target.value,
+                                                                    errors: { ...row.errors, feeAmount: '' }
+                                                                })}
+                                                                placeholder="Fee 0.00"
+                                                                step="0.01"
+                                                                min="0"
+                                                                aria-label="Transfer Fee Amount in PHP"
+                                                            />
+                                                        </div>
+                                                        {row.errors.feeAmount && (
+                                                            <span className="field-error-text">{row.errors.feeAmount}</span>
+                                                        )}
+                                                    </div>
+                                                    <div className="transfer-fee-category-col">
+                                                        <Combobox
+                                                            value={row.feeCategoryId || row.feeCategory || DEFAULT_TRANSFER_FEE_CATEGORY}
+                                                            onChange={(val, opt) => {
+                                                                const matchedCat = categoriesList.find(
+                                                                    (c) => c.type === 'expense' && c.id === (opt?.id || val)
+                                                                );
+                                                                const resolvedFeeCategory =
+                                                                    matchedCat?.name || opt?.label || val || DEFAULT_TRANSFER_FEE_CATEGORY;
+                                                                const resolvedFeeCategoryId = matchedCat?.id || (
+                                                                    opt?.id && opt.id !== resolvedFeeCategory ? opt.id : ''
+                                                                );
+                                                                updateRow(row.rowId, {
+                                                                    feeCategoryId: resolvedFeeCategoryId,
+                                                                    feeCategory: resolvedFeeCategory,
+                                                                    errors: { ...row.errors, feeCategory: '' }
+                                                                });
+                                                            }}
+                                                            options={transferFeeCategoryOptions}
+                                                            placeholder="Fee category (e.g. Transaction Fees)..."
+                                                            hasError={Boolean(row.errors.feeCategory)}
+                                                            hasCreateAction={true}
+                                                            onCreate={(name) => handleCreateCategory(row.rowId, 'expense', name, 'feeCategory')}
+                                                            createPromptPrefix="Create fee category"
+                                                            ariaLabel="Transfer Fee Category"
+                                                        />
+                                                        {row.errors.feeCategory && (
+                                                            <span className="field-error-text">{row.errors.feeCategory}</span>
+                                                        )}
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        className="btn-clear-fee"
+                                                        onClick={() => handleClearFee(row.rowId)}
+                                                        title="Clear transfer fee"
+                                                        aria-label="Clear transfer fee"
+                                                    >
+                                                        <X size={15} aria-hidden="true" />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
 
                                         {/* Adaptive Split Sub-Panel (#28: expense, income, transfer 1-to-N, debt 1-to-N) */}
                                         {row.isSplitExpanded && canSplit && (

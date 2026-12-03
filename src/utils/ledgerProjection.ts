@@ -23,6 +23,7 @@ import {
     resolveCategoryHierarchyPath,
     type CategoryHierarchyRef
 } from './categoryTree.ts';
+import { isTransferFeeLeg } from './transferFeeLedger.ts';
 
 /**
  * @purpose Minimal category lookup shape compatible with Firestore Category, CategoryEntity, and hierarchy resolution.
@@ -59,6 +60,7 @@ export interface SoaLedgerRowProjection {
         splitReceivableCount: number;
         escrowBadgeLabel?: 'Escrow Deposit' | 'Pool Bill' | 'Escrow Refund';
         investmentBadgeLabel?: 'Contribution' | 'Dividend' | 'Withdrawal' | 'Inv. Fee' | 'Investment';
+        transferFeeBadgeLabel?: 'Transfer Fee';
     };
 }
 
@@ -123,6 +125,9 @@ function resolveCounterpartyName(tx: Transaction): string {
     }
     if (tx.type === 'transfer') {
         return 'Internal Transfer';
+    }
+    if (isTransferFeeLeg(tx)) {
+        return 'Transfer Fee';
     }
     return tx.category?.trim() || 'Transaction';
 }
@@ -303,6 +308,9 @@ export function projectSoaLedgerRow(
                             ? 'Investment'
                             : undefined;
 
+    const transferFeeBadgeLabel: SoaLedgerRowProjection['badges']['transferFeeBadgeLabel'] =
+        isTransferFeeLeg(tx) ? 'Transfer Fee' : undefined;
+
     return {
         id: tx.id || String(rowIndex),
         rowNumber,
@@ -328,7 +336,8 @@ export function projectSoaLedgerRow(
             debtBadgeLabel,
             splitReceivableCount,
             escrowBadgeLabel,
-            investmentBadgeLabel
+            investmentBadgeLabel,
+            transferFeeBadgeLabel
         }
     };
 }
