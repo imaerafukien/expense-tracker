@@ -754,6 +754,11 @@ test('8. CSS Cascade Invariant: NetWorthHistoryChart.css base rules, mobile @med
     assert.equal(css.includes('100vw'), false, 'NetWorthHistoryChart.css must never use 100vw');
     assert.ok(css.includes('box-sizing: border-box'), 'NetWorthHistoryChart.css must enforce box-sizing: border-box');
 
+    const cardRule = extractCssRuleBlock(css, '.nw-history-card');
+    assert.ok(cardRule, '.nw-history-card rule must exist');
+    assert.match(cardRule, /overflow-x:\s*clip/);
+    assert.match(cardRule, /overflow-y:\s*visible/);
+
     const baseCanvas = extractCssRuleBlock(css, '.nw-chart-canvas');
     assert.ok(baseCanvas, '.nw-chart-canvas base rule must exist');
     assert.match(baseCanvas, /height:\s*320px/);

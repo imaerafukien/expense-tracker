@@ -14,7 +14,8 @@
     border-radius: 8px;
     padding: 1.25rem;
     margin-bottom: 1.25rem;
-    overflow: hidden;
+    overflow-x: clip;
+    overflow-y: visible;
 }
 
 .nw-history-header {

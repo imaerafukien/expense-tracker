@@ -412,7 +412,7 @@ export default function NetWorthHistoryChart({
                                 name="Assets"
                                 stroke="#3fb950"
                                 strokeWidth={2}
-                                dot={false}
+                                dot={history.points.length === 1 ? { r: 3, fill: '#3fb950' } : false}
                                 isAnimationActive={false}
                             />
                         )}
@@ -424,7 +424,7 @@ export default function NetWorthHistoryChart({
                                 stroke="#ff7b72"
                                 strokeWidth={2}
                                 strokeDasharray="5 3"
-                                dot={false}
+                                dot={history.points.length === 1 ? { r: 3, fill: '#ff7b72' } : false}
                                 isAnimationActive={false}
                             />
                         )}
