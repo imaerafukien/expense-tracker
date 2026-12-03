@@ -425,4 +425,45 @@ test('10. Transfer Fee Strip & Lock Banner CSS Cascade Order, Containment, and S
     assert.match(transferFeeChipMatch[1], /white-space:\s*nowrap/, '.transfer-fee-chip must enforce white-space: nowrap');
 });
 
+test('11. Inline Math Popover Containment & Zero Stale Number-Spinner Selectors (AGE-52 / #60)', () => {
+    // Zero stale input[type=number] selectors in AddTransactionModal.css
+    assert.strictEqual(
+        /input\[type=['"]?number['"]?\]/i.test(cssContent),
+        false,
+        'AddTransactionModal.css must not retain stale input[type=number] rules after MathNumericInput migration'
+    );
+
+    const mathCssPath = path.resolve('src/components/MathNumericInput.css');
+    assert.ok(fs.existsSync(mathCssPath), 'Expected src/components/MathNumericInput.css to exist');
+    const mathCss = fs.readFileSync(mathCssPath, 'utf-8');
+
+    const popoverMatch = mathCss.match(/\.math-numeric-popover\s*\{([^}]+)\}/);
+    assert.ok(popoverMatch, '.math-numeric-popover rule must exist in MathNumericInput.css');
+    assert.match(popoverMatch[1], /position:\s*fixed/, '.math-numeric-popover must use position: fixed');
+    assert.match(popoverMatch[1], /z-index:\s*1200/, '.math-numeric-popover must use z-index: 1200');
+    assert.match(popoverMatch[1], /max-width:\s*calc\(100vw - 16px\)/, '.math-numeric-popover must clamp max-width: calc(100vw - 16px)');
+    assert.match(popoverMatch[1], /box-sizing:\s*border-box/, '.math-numeric-popover must use box-sizing: border-box');
+
+    const opBarMatch = mathCss.match(/\.math-op-bar\s*\{([^}]+)\}/);
+    assert.ok(opBarMatch, '.math-op-bar rule must exist in MathNumericInput.css');
+    assert.match(opBarMatch[1], /display:\s*flex/, '.math-op-bar must use display: flex');
+    assert.match(opBarMatch[1], /flex-wrap:\s*nowrap/, '.math-op-bar must use flex-wrap: nowrap');
+
+    const opBtnMatch = mathCss.match(/\.math-op-btn\s*\{([^}]+)\}/);
+    assert.ok(opBtnMatch, '.math-op-btn rule must exist in MathNumericInput.css');
+    assert.match(opBtnMatch[1], /min-width:\s*32px/, '.math-op-btn base rule must enforce min-width: 32px');
+    assert.match(opBtnMatch[1], /min-height:\s*30px/, '.math-op-btn base rule must enforce min-height: 30px');
+    assert.match(opBtnMatch[1], /box-sizing:\s*border-box/, '.math-op-btn must use box-sizing: border-box');
+
+    const mobileMathBlock = extractMediaQueryBlock(mathCss, '@media (max-width: 540px)');
+    assert.ok(mobileMathBlock, 'Expected @media (max-width: 540px) block in MathNumericInput.css');
+    assert.ok(
+        mathCss.indexOf('.math-op-btn') < mathCss.indexOf('@media (max-width: 540px)'),
+        'Base .math-op-btn rule MUST precede @media (max-width: 540px) override'
+    );
+    assert.match(mobileMathBlock, /\.math-op-btn\s*\{[^}]*min-height:\s*34px/, '@media (max-width: 540px) .math-op-btn must enforce min-height: 34px');
+    assert.match(mobileMathBlock, /\.math-op-btn\s*\{[^}]*min-width:\s*36px/, '@media (max-width: 540px) .math-op-btn must enforce min-width: 36px');
+});
+
+
 

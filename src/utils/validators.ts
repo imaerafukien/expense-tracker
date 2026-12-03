@@ -33,6 +33,7 @@ import {
     validateTransferFeeInput
 } from './transferFeeLedger.ts';
 import { formatLocalDateToInput } from './formatters.ts';
+import { evaluateMathExpression, resolveNumericDraft } from './mathExpression.ts';
 import { resolveCategoryHierarchyPath } from './categoryTree.ts';
 
 /**
@@ -82,7 +83,25 @@ export function validatePositiveAmount(
         return { isValid: false, error: `${fieldName} is required.` };
     }
 
-    const num = typeof value === 'number' ? value : parseFloat(value);
+    let num: number;
+    if (typeof value === 'string') {
+        const evalRes = evaluateMathExpression(value, { decimals: 2, allowNegative: true });
+        if (!evalRes.ok) {
+            if (evalRes.errorCode === 'EMPTY') {
+                return { isValid: false, error: `${fieldName} is required.` };
+            }
+            if (evalRes.errorCode === 'DIV_ZERO') {
+                return { isValid: false, error: `${fieldName} cannot divide by zero.` };
+            }
+            if (evalRes.errorCode === 'OVERFLOW') {
+                return { isValid: false, error: `${fieldName} cannot exceed ₱${maxLimit.toLocaleString()}.` };
+            }
+            return { isValid: false, error: `Please enter a valid numeric ${fieldName.toLowerCase()}.` };
+        }
+        num = evalRes.value;
+    } else {
+        num = value;
+    }
 
     if (isNaN(num) || !isFinite(num)) {
         return { isValid: false, error: `Please enter a valid numeric ${fieldName.toLowerCase()}.` };
@@ -710,7 +729,7 @@ export function buildDefaultTransactionDetails(
             const validTransferSplits = (row.splits || []).filter((s) => Boolean(s.toAccount?.trim()));
             if (validTransferSplits.length === 0) return '';
             const legs = validTransferSplits.map((s) => {
-                const amt = parseFloat(s.amount);
+                const amt = resolveNumericDraft(s.amount, { decimals: 2, allowNegative: false }) ?? NaN;
                 return Number.isFinite(amt) && amt > 0
                     ? `${s.toAccount!.trim()} (${formatDraftInlineAmount(amt)})`
                     : s.toAccount!.trim();
@@ -732,7 +751,7 @@ export function buildDefaultTransactionDetails(
             const validDebtSplits = (row.splits || []).filter((s) => Boolean(s.contactName?.trim()));
             if (validDebtSplits.length === 0) return '';
             const legs = validDebtSplits.map((s) => {
-                const amt = parseFloat(s.amount);
+                const amt = resolveNumericDraft(s.amount, { decimals: 2, allowNegative: false }) ?? NaN;
                 return Number.isFinite(amt) && amt > 0
                     ? `${s.contactName!.trim()} (${formatDraftInlineAmount(amt)})`
                     : s.contactName!.trim();
@@ -764,7 +783,7 @@ export function buildDefaultTransactionDetails(
                 const label = s.isReceivable
                     ? `${s.contactName!.trim()} (A/R)`
                     : s.category!.trim();
-                const amt = parseFloat(s.amount);
+                const amt = resolveNumericDraft(s.amount, { decimals: 2, allowNegative: false }) ?? NaN;
                 return Number.isFinite(amt) && amt > 0
                     ? `${label} (${formatDraftInlineAmount(amt)})`
                     : label;

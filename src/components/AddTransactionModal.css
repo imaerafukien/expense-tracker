@@ -297,19 +297,6 @@
     opacity: 0.8;
 }
 
-.batch-transaction-form .batch-cell .amount-input-wrapper input::-webkit-outer-spin-button,
-.batch-transaction-form .batch-cell .amount-input-wrapper input::-webkit-inner-spin-button,
-.batch-transaction-form .split-item-row .amount-input-wrapper input::-webkit-outer-spin-button,
-.batch-transaction-form .split-item-row .amount-input-wrapper input::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-}
-
-.batch-transaction-form .batch-cell .amount-input-wrapper input[type=number],
-.batch-transaction-form .split-item-row .amount-input-wrapper input[type=number] {
-    -moz-appearance: textfield;
-}
-
 /* Combobox in row context */
 .batch-cell .combobox-control,
 .split-item-row .combobox-control {
@@ -1306,16 +1293,6 @@
 .transfer-fee-amount-col .amount-input-wrapper input::placeholder {
     color: var(--fg-subtle, #6e7681);
     opacity: 0.8;
-}
-
-.transfer-fee-amount-col .amount-input-wrapper input::-webkit-outer-spin-button,
-.transfer-fee-amount-col .amount-input-wrapper input::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-}
-
-.transfer-fee-amount-col .amount-input-wrapper input[type=number] {
-    -moz-appearance: textfield;
 }
 
 .btn-clear-fee {

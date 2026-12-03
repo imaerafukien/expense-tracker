@@ -23,6 +23,7 @@ import { validateDebtForm, validatePositiveAmount, validateEditDebtForm } from '
 import { getLeafAccounts } from '../../utils/accountHierarchy';
 import { addDebtRecord, updateDebtRecord, recordDebtPayment, type DebtRecord, type DebtType } from '../../firebase/db';
 import AccountHierarchyOptions from './AccountHierarchyOptions';
+import { MathNumericInput } from '../MathNumericInput';
 
 /**
  * @purpose Optional pre-fill applied when opening the Record Debt modal (e.g. from a contact card).
@@ -194,12 +195,10 @@ export function RecordDebtModal({ ref, onSaved }: DebtModalProps<RecordDebtModal
                         </div>
                         <div className="form-group">
                             <label>Amount (PHP) *</label>
-                            <input
-                                type="number"
-                                step="0.01"
+                            <MathNumericInput
                                 placeholder="0.00"
                                 value={debtAmount}
-                                onChange={(e) => { setDebtAmount(e.target.value); if (debtError) setDebtError(null); }}
+                                onChange={(val) => { setDebtAmount(val); if (debtError) setDebtError(null); }}
                                 required
                             />
                         </div>
@@ -339,11 +338,9 @@ export function SettleDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModal
 
                         <div className="form-group">
                             <label>Payment Amount (PHP) *</label>
-                            <input
-                                type="number"
-                                step="0.01"
+                            <MathNumericInput
                                 value={paymentAmount}
-                                onChange={(e) => setPaymentAmount(e.target.value)}
+                                onChange={(val) => setPaymentAmount(val)}
                                 required
                             />
                         </div>
@@ -511,11 +508,9 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
 
                         <div className="form-group">
                             <label>Amount (PHP) *</label>
-                            <input
-                                type="number"
-                                step="0.01"
+                            <MathNumericInput
                                 value={editDebtAmount}
-                                onChange={(e) => setEditDebtAmount(e.target.value)}
+                                onChange={(val) => setEditDebtAmount(val)}
                                 disabled={isLocked}
                                 required
                             />

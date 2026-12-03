@@ -27,6 +27,7 @@ import type {
 } from '../types/accounting';
 import type { Transaction } from '../firebase/transactions';
 import { calculateAccountBalanceDelta } from '../firebase/helpers.ts';
+import { evaluateMathExpression, resolveNumericDraft } from './mathExpression.ts';
 import {
     isTransactableLeafAccount,
     sanitizeText,
@@ -159,7 +160,7 @@ function toCalendarDateKey(date: Date): string {
 }
 
 /**
- * @purpose Parses a raw optional fee field into a finite numeric value, treating blank/null/undefined as 0.
+ * @purpose Parses a raw optional fee field or math expression into a finite numeric value, treating blank/null/undefined as 0.
  */
 function parseOptionalFee(
     rawFee: string | number | null | undefined
@@ -173,7 +174,17 @@ function parseOptionalFee(
         if (trimmed === '') {
             return { isValid: true, parsedFee: 0 };
         }
-        num = Number(trimmed);
+        const evalRes = evaluateMathExpression(trimmed, { decimals: 2, allowNegative: true });
+        if (!evalRes.ok) {
+            if (evalRes.errorCode === 'DIV_ZERO') {
+                return { isValid: false, error: 'Transaction fee cannot divide by zero.', parsedFee: 0 };
+            }
+            if (evalRes.errorCode === 'OVERFLOW') {
+                return { isValid: false, error: 'Transaction fee cannot exceed ₱1,000,000,000.', parsedFee: 0 };
+            }
+            return { isValid: false, error: 'Please enter a valid numeric transaction fee.', parsedFee: 0 };
+        }
+        num = evalRes.value;
     } else if (typeof rawFee === 'number') {
         num = rawFee;
     } else {
@@ -193,7 +204,7 @@ function parseOptionalFee(
 }
 
 /**
- * @purpose Parses a raw optional unsigned unit quantity input into an 8-decimal finite number or undefined when blank/zero.
+ * @purpose Parses a raw optional unsigned unit quantity input or math expression into an 8-decimal finite number or undefined when blank/zero.
  */
 function parseOptionalQuantityMagnitude(
     rawQty: string | number | null | undefined
@@ -207,7 +218,17 @@ function parseOptionalQuantityMagnitude(
         if (trimmed === '') {
             return { isValid: true, parsedQty: undefined };
         }
-        num = Number(trimmed);
+        const evalRes = evaluateMathExpression(trimmed, { decimals: 8, allowNegative: true });
+        if (!evalRes.ok) {
+            if (evalRes.errorCode === 'DIV_ZERO') {
+                return { isValid: false, error: 'Quantity / units cannot divide by zero.' };
+            }
+            if (evalRes.errorCode === 'OVERFLOW') {
+                return { isValid: false, error: 'Quantity / units cannot exceed 1,000,000,000.' };
+            }
+            return { isValid: false, error: 'Please enter a valid numeric quantity / units.' };
+        }
+        num = evalRes.value;
     } else if (typeof rawQty === 'number') {
         num = rawQty;
     } else {
@@ -231,19 +252,14 @@ function parseOptionalQuantityMagnitude(
 }
 
 /**
- * @purpose Safely parses a non-negative numeric string/number for live UI previews without throwing on partial input.
+ * @purpose Safely parses a non-negative numeric string, expression, or number for live UI previews without throwing on partial input.
  */
-function parsePreviewNumericValue(rawValue: string | number | null | undefined): number {
-    if (typeof rawValue === 'number') {
-        return Number.isFinite(rawValue) && rawValue > 0 ? rawValue : 0;
-    }
-    if (typeof rawValue === 'string') {
-        const trimmed = rawValue.trim();
-        if (!trimmed) return 0;
-        const parsed = Number(trimmed);
-        return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-    }
-    return 0;
+function parsePreviewNumericValue(
+    rawValue: string | number | null | undefined,
+    decimals: 2 | 8 = 2
+): number {
+    const resolved = resolveNumericDraft(rawValue, { decimals, allowNegative: false });
+    return resolved !== null && resolved > 0 ? resolved : 0;
 }
 
 /**
@@ -466,31 +482,41 @@ export function validateInvestmentLogInput(
         ) {
             errors.amount = 'Valuation amount is required.';
         } else {
-            const num = typeof input.amount === 'number' ? input.amount : Number(input.amount.trim());
-            if (!Number.isFinite(num)) {
-                errors.amount = 'Please enter a valid numeric valuation amount.';
-            } else if (num < 0) {
-                errors.amount = 'Valuation amount cannot be negative.';
-            } else if (num > MAX_INVESTMENT_AMOUNT) {
-                errors.amount = 'Valuation amount cannot exceed ₱1,000,000,000.';
+            let num = NaN;
+            if (typeof input.amount === 'number') {
+                num = input.amount;
             } else {
-                parsedAmount = roundCurrency2(num);
+                const evalRes = evaluateMathExpression(input.amount, { decimals: 2, allowNegative: true });
+                if (!evalRes.ok) {
+                    if (evalRes.errorCode === 'DIV_ZERO') {
+                        errors.amount = 'Valuation amount cannot divide by zero.';
+                    } else if (evalRes.errorCode === 'OVERFLOW') {
+                        errors.amount = 'Valuation amount cannot exceed ₱1,000,000,000.';
+                    } else {
+                        errors.amount = 'Please enter a valid numeric valuation amount.';
+                    }
+                } else {
+                    num = evalRes.value;
+                }
+            }
+            if (!errors.amount) {
+                if (!Number.isFinite(num)) {
+                    errors.amount = 'Please enter a valid numeric valuation amount.';
+                } else if (num < 0) {
+                    errors.amount = 'Valuation amount cannot be negative.';
+                } else if (num > MAX_INVESTMENT_AMOUNT) {
+                    errors.amount = 'Valuation amount cannot exceed ₱1,000,000,000.';
+                } else {
+                    parsedAmount = roundCurrency2(num);
+                }
             }
         }
     } else {
-        if (
-            typeof input.amount === 'string' &&
-            input.amount.trim() !== '' &&
-            !Number.isFinite(Number(input.amount.trim()))
-        ) {
-            errors.amount = 'Please enter a valid numeric amount.';
+        const amountCheck = validatePositiveAmount(input.amount, 'Amount');
+        if (!amountCheck.isValid) {
+            errors.amount = amountCheck.error!;
         } else {
-            const amountCheck = validatePositiveAmount(input.amount, 'Amount');
-            if (!amountCheck.isValid) {
-                errors.amount = amountCheck.error!;
-            } else {
-                parsedAmount = amountCheck.parsedAmount!;
-            }
+            parsedAmount = amountCheck.parsedAmount!;
         }
     }
 
@@ -2036,11 +2062,11 @@ export function formatInvestmentLogNetPreview(params: {
 }): InvestmentLogNetPreview {
     const cleanAccountName = sanitizeText(params.accountName, 120);
     const hasAccount = cleanAccountName.length > 0;
-    const principalAmount = roundCurrency2(parsePreviewNumericValue(params.amount));
-    const feeAmount = hasAccount ? roundCurrency2(parsePreviewNumericValue(params.fee)) : 0;
+    const principalAmount = roundCurrency2(parsePreviewNumericValue(params.amount, 2));
+    const feeAmount = hasAccount ? roundCurrency2(parsePreviewNumericValue(params.fee, 2)) : 0;
     const cleanFeeCategory = sanitizeText(params.feeCategory, 100) || DEFAULT_INVESTMENT_FEE_CATEGORY;
 
-    const rawQty = roundQuantity8(parsePreviewNumericValue(params.quantityDelta));
+    const rawQty = roundQuantity8(parsePreviewNumericValue(params.quantityDelta, 8));
     const signedQty = rawQty > 0
         ? (params.type === 'withdrawal' ? roundQuantity8(-rawQty) : rawQty)
         : undefined;

@@ -1,0 +1,113 @@
+/*
+ * @purpose Floating portal styles for MathNumericInput live preview, validation error,
+ *          and 7-key arithmetic operator bar, clamped safely inside desktop and mobile viewports.
+ */
+
+.math-input-error {
+    border-color: var(--danger-fg, #ff7b72) !important;
+    box-shadow: 0 0 0 2px rgba(255, 123, 114, 0.25) !important;
+}
+
+.math-numeric-popover {
+    position: fixed;
+    z-index: 1200;
+    max-width: calc(100vw - 16px);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.4rem 0.5rem;
+    background: var(--canvas-overlay, #1f242c);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 0.55rem;
+    box-shadow: var(--shadow-lg, 0 10px 15px -3px rgba(0, 0, 0, 0.5));
+    color: var(--fg-default, #f0f6fc);
+}
+
+.math-numeric-popover.is-hidden {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.math-preview-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-family: var(--font-mono, monospace);
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.25;
+    padding: 0.1rem 0.2rem;
+    color: var(--accent-fg, #58a6ff);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.math-preview-row.is-error {
+    font-family: var(--font-sans, sans-serif);
+    color: var(--danger-fg, #ff7b72);
+    white-space: normal;
+}
+
+.math-op-bar {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.math-op-btn {
+    min-width: 32px;
+    min-height: 30px;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 0.35rem;
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 0.4rem;
+    background: var(--canvas-subtle, #161b22);
+    color: var(--fg-default, #f0f6fc);
+    font-family: var(--font-mono, monospace);
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.math-op-btn:hover {
+    background: rgba(88, 166, 255, 0.14);
+    border-color: var(--accent-fg, #58a6ff);
+    color: var(--accent-fg, #58a6ff);
+}
+
+.math-op-btn:active {
+    transform: translateY(1px);
+}
+
+.math-op-btn.is-eval {
+    background: rgba(88, 166, 255, 0.18);
+    border-color: rgba(88, 166, 255, 0.5);
+    color: var(--accent-fg, #58a6ff);
+}
+
+.math-op-btn.is-eval:hover {
+    background: rgba(88, 166, 255, 0.3);
+}
+
+@media (max-width: 540px) {
+    .math-numeric-popover {
+        padding: 0.45rem 0.5rem;
+    }
+
+    .math-op-btn {
+        min-height: 34px;
+        min-width: 36px;
+        font-size: 0.95rem;
+    }
+}

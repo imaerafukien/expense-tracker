@@ -49,12 +49,14 @@ import {
     type FlattenedCategoryItem
 } from '../utils/categoryTree';
 import { formatCurrency, formatNumber } from '../utils/formatters';
+import { evaluateMathExpression } from '../utils/mathExpression';
 import { validateRequiredText, validatePositiveAmount } from '../utils/validators';
 import { AI_MODEL_DISPLAY_NAME } from '../constants/ai';
 
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { MathNumericInput } from '../components/MathNumericInput';
 import { CategoryColorPicker } from '../components/CategoryColorPicker';
 import { QuickAddSubAccountForm } from '../components/settings/QuickAddSubAccountForm';
 import { AccountRowItem } from '../components/settings/AccountRowItem';
@@ -234,12 +236,12 @@ export default function SettingsPage() {
 
         let initialBalance = 0;
         if (newAccountBalance.trim()) {
-            const parsed = parseFloat(newAccountBalance);
-            if (isNaN(parsed)) {
+            const evalRes = evaluateMathExpression(newAccountBalance, { decimals: 2, allowNegative: true });
+            if (!evalRes.ok) {
                 setAccountError('Opening balance must be a valid number.');
                 return;
             }
-            initialBalance = Math.round(parsed * 100) / 100;
+            initialBalance = evalRes.value;
         }
 
         let creditLimit: number | undefined = undefined;
@@ -320,12 +322,12 @@ export default function SettingsPage() {
         // because parent group balances are aggregated dynamically from children.
         if (!hasChildren) {
             if (editAccountBalance.trim() !== '') {
-                const parsedBalance = parseFloat(editAccountBalance);
-                if (isNaN(parsedBalance)) {
+                const evalRes = evaluateMathExpression(editAccountBalance, { decimals: 2, allowNegative: true });
+                if (!evalRes.ok) {
                     setEditAccountError('Opening balance must be a valid number.');
                     return;
                 }
-                updates.balance = Math.round(parsedBalance * 100) / 100;
+                updates.balance = evalRes.value;
             }
 
             if (targetAccount.type === 'credit') {
@@ -395,12 +397,12 @@ export default function SettingsPage() {
 
         let initialBalance = 0;
         if (quickAddBalance.trim()) {
-            const parsed = parseFloat(quickAddBalance);
-            if (isNaN(parsed)) {
+            const evalRes = evaluateMathExpression(quickAddBalance, { decimals: 2, allowNegative: true });
+            if (!evalRes.ok) {
                 setQuickAddAccountError('Opening balance must be a valid number.');
                 return;
             }
-            initialBalance = Math.round(parsed * 100) / 100;
+            initialBalance = evalRes.value;
         }
 
         let creditLimit: number | undefined = undefined;
@@ -834,25 +836,22 @@ export default function SettingsPage() {
                                 </div>
 
                                 <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                    <input
-                                        type="number"
-                                        step="0.01"
+                                    <MathNumericInput
+                                        allowNegative={true}
                                         placeholder={newAccountType === 'credit' ? "Current Debt Owed (₱)" : "Opening Balance (₱)"}
                                         value={newAccountBalance}
-                                        onChange={(e) => {
-                                            setNewAccountBalance(e.target.value);
+                                        onChange={(val) => {
+                                            setNewAccountBalance(val);
                                             if (accountError) setAccountError(null);
                                         }}
                                         style={{ flex: 1 }}
                                     />
                                     {newAccountType === 'credit' ? (
-                                        <input
-                                            type="number"
-                                            step="1000"
+                                        <MathNumericInput
                                             placeholder="Credit Limit (₱)"
                                             value={newCreditLimit}
-                                            onChange={(e) => {
-                                                setNewCreditLimit(e.target.value);
+                                            onChange={(val) => {
+                                                setNewCreditLimit(val);
                                                 if (accountError) setAccountError(null);
                                             }}
                                             style={{ flex: 1 }}

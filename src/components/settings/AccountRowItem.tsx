@@ -6,6 +6,7 @@ import React from 'react';
 import { CornerDownRight, Edit2, Trash2, Check, X, Star } from 'lucide-react';
 import type { Account } from '../../firebase/accounts';
 import { Combobox, type ComboboxOption } from '../Combobox';
+import { MathNumericInput } from '../MathNumericInput';
 import { formatCurrency } from '../../utils/formatters';
 
 /**
@@ -129,12 +130,11 @@ export const AccountRowItem: React.FC<AccountRowItemProps> = ({
                             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
                                 {isCredit ? 'Debt (₱):' : 'Balance (₱):'}
                             </span>
-                            <input
-                                type="number"
-                                step="0.01"
+                            <MathNumericInput
+                                allowNegative={true}
                                 placeholder={isCredit ? "Debt (₱)" : "Balance (₱)"}
                                 value={editBalance}
-                                onChange={(e) => onBalanceChange(e.target.value)}
+                                onChange={onBalanceChange}
                                 onKeyDown={handleKeyDown}
                                 style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.8rem', minWidth: '60px' }}
                             />
@@ -143,12 +143,10 @@ export const AccountRowItem: React.FC<AccountRowItemProps> = ({
                         {isCredit && (
                             <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flex: '1 1 130px' }}>
                                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Limit (₱):</span>
-                                <input
-                                    type="number"
-                                    step="1000"
+                                <MathNumericInput
                                     placeholder="Credit Limit (₱)"
                                     value={editCreditLimit}
-                                    onChange={(e) => onCreditLimitChange(e.target.value)}
+                                    onChange={onCreditLimitChange}
                                     onKeyDown={handleKeyDown}
                                     style={{ flex: 1, padding: '0.2rem 0.4rem', fontSize: '0.8rem', minWidth: '60px' }}
                                 />

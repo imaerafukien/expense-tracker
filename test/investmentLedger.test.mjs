@@ -1868,15 +1868,17 @@ test('T25. #55 Multi-Filter Portfolio History Projection + Clearing Units on Edi
 
 test('T26. PR 2 Source & Seam Binding Contracts', () => {
     const logModalSrc = fs.readFileSync(path.resolve('src/components/investments/InvestmentLogModal.tsx'), 'utf-8');
+    const mathInputSrc = fs.readFileSync(path.resolve('src/components/MathNumericInput.tsx'), 'utf-8');
     const historyListSrc = fs.readFileSync(path.resolve('src/components/investments/InvestmentHistoryList.tsx'), 'utf-8');
     const historyModalSrc = fs.readFileSync(path.resolve('src/components/investments/InvestmentHistoryModal.tsx'), 'utf-8');
     const deleteModalSrc = fs.readFileSync(path.resolve('src/components/investments/InvestmentDeleteConfirmModal.tsx'), 'utf-8');
     const pageSrc = fs.readFileSync(path.resolve('src/pages/InvestmentsPage.tsx'), 'utf-8');
 
-    // InvestmentLogModal contracts + P1-2, P2-1, P2-2, Nit 3
+    // InvestmentLogModal contracts + P1-2, P2-1, P2-2, Nit 3 + AGE-52 MathNumericInput delegation
     assert.match(logModalSrc, /id="inv-log-quantity"/);
-    assert.match(logModalSrc, /type="text"/);
-    assert.match(logModalSrc, /inputMode="decimal"/);
+    assert.match(logModalSrc, /<MathNumericInput[\s\S]*id="inv-log-quantity"/);
+    assert.match(mathInputSrc, /type="text"/);
+    assert.match(mathInputSrc, /inputMode="decimal"/);
     assert.match(logModalSrc, /Math\.abs\(/);
     assert.match(logModalSrc, /legacy_linked/);
     assert.match(logModalSrc, /reinvestIntoValue/);
