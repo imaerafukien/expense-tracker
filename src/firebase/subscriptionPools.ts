@@ -271,6 +271,65 @@ export const subscribeToPoolEscrowEntries = (
 };
 
 /**
+ * @purpose Fetches all escrow ledger entries across all subscription pools for a user ordered by date descending.
+ *
+ * @primitive EscrowLedgerEntry (Domain: EXP)
+ *
+ * @invariant Single-field `orderBy('date', 'desc')` requires zero composite Firestore indexes; read errors degrade to `[]`.
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @returns Array of EscrowLedgerEntry records.
+ */
+export const getAllEscrowEntries = async (userId: string): Promise<EscrowLedgerEntry[]> => {
+    try {
+        const q = query(
+            collection(db, 'users', userId, 'escrow_entries'),
+            orderBy('date', 'desc')
+        );
+        const snap = await getDocs(q);
+        return snap.docs.map(mapEntrySnapshot);
+    } catch (error) {
+        console.error('Error fetching all escrow entries:', error);
+        return [];
+    }
+};
+
+/**
+ * @purpose Subscribes to real-time updates across all escrow ledger entries for a user ordered by date descending.
+ *
+ * @primitive EscrowLedgerEntry (Domain: EXP)
+ *
+ * @invariant Single-field `orderBy('date', 'desc')` requires zero composite Firestore indexes.
+ *
+ * @sideEffects Establishes Firestore onSnapshot listener.
+ *
+ * @param userId Target user UID.
+ * @param callback Callback invoked on snapshot updates.
+ * @param onError Optional error handler.
+ * @returns Unsubscribe teardown function.
+ */
+export const subscribeToAllEscrowEntries = (
+    userId: string,
+    callback: (entries: EscrowLedgerEntry[]) => void,
+    onError?: (error: Error) => void
+): (() => void) => {
+    const q = query(
+        collection(db, 'users', userId, 'escrow_entries'),
+        orderBy('date', 'desc')
+    );
+    return onSnapshot(
+        q,
+        snapshot => callback(snapshot.docs.map(mapEntrySnapshot)),
+        error => {
+            console.error('Error in subscribeToAllEscrowEntries:', error);
+            if (onError) onError(error);
+        }
+    );
+};
+
+/**
  * @purpose Creates a new subscription pool with initial member seat allocations and held balances.
  *
  * @primitive SubscriptionPool (Domain: EXP)

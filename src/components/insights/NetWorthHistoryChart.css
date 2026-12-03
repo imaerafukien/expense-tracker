@@ -1,0 +1,294 @@
+/**
+ * NetWorthHistoryChart CSS
+ * Harmonized to GitHub Primer Dark Mode:
+ * Solid surfaces, hairline borders, tabular numerals, and mobile-first cascade order.
+ */
+
+.nw-history-card {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 8px;
+    padding: 1.25rem;
+    margin-bottom: 1.25rem;
+    overflow-x: clip;
+    overflow-y: visible;
+}
+
+.nw-history-header {
+    box-sizing: border-box;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding-bottom: 0.85rem;
+    margin-bottom: 0.85rem;
+    border-bottom: 1px solid var(--border-default, #30363d);
+    min-width: 0;
+}
+
+.nw-title-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-width: 0;
+}
+
+.nw-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+.nw-title-row h2 {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+}
+
+.nw-delta-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.76rem;
+    font-weight: 600;
+    font-family: var(--font-mono, monospace);
+    font-variant-numeric: tabular-nums;
+    padding: 0.18rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+
+.nw-delta-badge.positive {
+    color: var(--success-fg, #3fb950);
+    background: rgba(63, 185, 80, 0.12);
+    border-color: rgba(63, 185, 80, 0.3);
+}
+
+.nw-delta-badge.negative {
+    color: var(--danger-fg, #ff7b72);
+    background: rgba(255, 123, 114, 0.12);
+    border-color: rgba(255, 123, 114, 0.3);
+}
+
+.nw-delta-badge.neutral {
+    color: var(--fg-muted, #8b949e);
+    background: rgba(139, 148, 158, 0.12);
+    border-color: rgba(139, 148, 158, 0.25);
+}
+
+.nw-sync-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.72rem;
+    color: var(--fg-muted, #8b949e);
+    background: var(--canvas-inset, #010409);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 999px;
+    padding: 0.16rem 0.55rem;
+    white-space: nowrap;
+}
+
+.nw-controls-row {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    margin-bottom: 1rem;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+}
+
+.nw-control-group {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    background: var(--canvas-inset, #010409);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 6px;
+    padding: 2px;
+    max-width: 100%;
+    min-width: 0;
+}
+
+.nw-pill-btn {
+    box-sizing: border-box;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.74rem;
+    font-weight: 500;
+    padding: 0.28rem 0.58rem;
+    min-height: 28px;
+    cursor: pointer;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.nw-pill-btn:hover {
+    color: var(--fg-default, #f0f6fc);
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.nw-pill-btn:focus-visible {
+    outline: 2px solid var(--accent-fg, #58a6ff);
+    outline-offset: 1px;
+}
+
+.nw-pill-btn[aria-pressed="true"] {
+    background: rgba(88, 166, 255, 0.16);
+    color: var(--accent-fg, #58a6ff);
+    font-weight: 600;
+    border-color: rgba(88, 166, 255, 0.35);
+}
+
+.nw-overlay-btn[data-overlay="assets"][aria-pressed="true"] {
+    background: rgba(63, 185, 80, 0.14);
+    color: #3fb950;
+    border-color: rgba(63, 185, 80, 0.35);
+}
+
+.nw-overlay-btn[data-overlay="liabilities"][aria-pressed="true"] {
+    background: rgba(255, 123, 114, 0.14);
+    color: #ff7b72;
+    border-color: rgba(255, 123, 114, 0.35);
+}
+
+.nw-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+}
+
+.nw-chart-canvas {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: 320px;
+}
+
+.nw-tooltip {
+    box-sizing: border-box;
+    background: var(--canvas-overlay, #1f242c);
+    border: 1px solid var(--border-default, #30363d);
+    border-radius: 8px;
+    padding: 0.7rem 0.85rem;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    min-width: 210px;
+    max-width: 280px;
+    color: var(--fg-default, #f0f6fc);
+    font-size: 0.78rem;
+}
+
+.nw-tooltip-title {
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+    margin-bottom: 0.45rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid var(--border-muted, #21262d);
+}
+
+.nw-tooltip-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.14rem 0;
+}
+
+.nw-tooltip-row.primary {
+    font-weight: 700;
+    font-size: 0.84rem;
+    color: #58a6ff;
+}
+
+.nw-tooltip-row.assets {
+    color: #3fb950;
+}
+
+.nw-tooltip-row.liabilities {
+    color: #ff7b72;
+}
+
+.nw-tooltip-val {
+    font-family: var(--font-mono, monospace);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.nw-tooltip-divider {
+    border-top: 1px solid var(--border-muted, #21262d);
+    margin: 0.35rem 0;
+}
+
+.nw-tooltip-sub {
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.72rem;
+}
+
+.nw-legacy-caption {
+    box-sizing: border-box;
+    margin-top: 0.75rem;
+    padding: 0.55rem 0.75rem;
+    border-radius: 6px;
+    background: rgba(88, 166, 255, 0.06);
+    border: 1px solid rgba(88, 166, 255, 0.22);
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.74rem;
+    line-height: 1.45;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.45rem;
+}
+
+.nw-legacy-caption svg {
+    color: var(--accent-fg, #58a6ff);
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+@media (max-width: 640px) {
+    .nw-history-card {
+        padding: 0.85rem;
+    }
+
+    .nw-controls-row {
+        gap: 0.5rem;
+    }
+
+    .nw-control-group {
+        width: 100%;
+    }
+
+    .nw-pill-btn {
+        flex: 1 1 auto;
+        justify-content: center;
+        padding: 0.32rem 0.45rem;
+        font-size: 0.72rem;
+        min-height: 32px;
+    }
+
+    .nw-chart-canvas {
+        height: 260px;
+    }
+}

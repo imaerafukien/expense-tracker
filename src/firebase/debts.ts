@@ -45,6 +45,8 @@ export {
     recordDebtPayment,
     getDebtPayments,
     subscribeToDebtPayments,
+    getAllDebtPayments,
+    subscribeToAllDebtPayments,
     revertDebtPayment,
     revertLegacySettlement,
     prepareDebtPaymentRecordInTx,
@@ -76,6 +78,35 @@ export interface UpdateDebtRecordParams {
 }
 
 /**
+ * @purpose Hydrates an optional Firestore Timestamp or JS Date field without inventing fallback timestamps.
+ */
+const toOptionalDebtDate = (raw: unknown): Date | undefined => {
+    if (!raw) return undefined;
+    if (raw instanceof Date) return isNaN(raw.getTime()) ? undefined : raw;
+    if (typeof raw === 'object' && typeof (raw as { toDate?: unknown }).toDate === 'function') {
+        const converted = (raw as { toDate: () => Date }).toDate();
+        return converted instanceof Date && !isNaN(converted.getTime()) ? converted : undefined;
+    }
+    return undefined;
+};
+
+/**
+ * @purpose Hydrates a raw `debt_records` snapshot into a typed DebtRecord with JS Date fields.
+ */
+const toDebtRecord = (docSnapshot: DocumentSnapshot): DebtRecord => {
+    const data = docSnapshot.data() || {};
+    return {
+        id: docSnapshot.id,
+        ...data,
+        date: toOptionalDebtDate(data.date),
+        dueDate: data.dueDate?.toDate ? data.dueDate.toDate() : null,
+        createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : new Date(),
+        settledAt: data.settledAt?.toDate ? data.settledAt.toDate() : null,
+        updatedAt: toOptionalDebtDate(data.updatedAt)
+    } as DebtRecord;
+};
+
+/**
  * @purpose Retrieves all debt records for a user ordered by creation time descending.
  *
  * @primitive DebtRecord (Domain: EXP)
@@ -96,15 +127,8 @@ export const getDebtRecords = async (userId: string): Promise<DebtRecord[]> => {
         const querySnapshot = await getDocs(q);
         const debts: DebtRecord[] = [];
 
-        querySnapshot.forEach((doc) => {
-            const data = doc.data();
-            debts.push({
-                id: doc.id,
-                ...data,
-                dueDate: data.dueDate?.toDate ? data.dueDate.toDate() : null,
-                createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : new Date(),
-                settledAt: data.settledAt?.toDate ? data.settledAt.toDate() : null
-            } as DebtRecord);
+        querySnapshot.forEach((docSnap) => {
+            debts.push(toDebtRecord(docSnap));
         });
 
         return debts;
@@ -142,14 +166,7 @@ export const subscribeToDebtRecords = (
         (snapshot) => {
             const debts: DebtRecord[] = [];
             snapshot.forEach((docSnapshot) => {
-                const data = docSnapshot.data();
-                debts.push({
-                    id: docSnapshot.id,
-                    ...data,
-                    dueDate: data.dueDate?.toDate ? data.dueDate.toDate() : null,
-                    createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : new Date(),
-                    settledAt: data.settledAt?.toDate ? data.settledAt.toDate() : null
-                } as DebtRecord);
+                debts.push(toDebtRecord(docSnapshot));
             });
             callback(debts);
         },

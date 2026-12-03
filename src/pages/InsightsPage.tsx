@@ -19,6 +19,7 @@ import PeriodSelector from '../components/PeriodSelector';
 import { formatCurrency } from '../utils/formatters';
 import { subscribeToSubscriptionPools } from '../firebase/db';
 import type { BalanceSheetSortBy, SubscriptionPool } from '../types/accounting';
+import NetWorthHistoryChart from '../components/insights/NetWorthHistoryChart';
 import {
     classifyTransactionCashFlow,
     summarizeOperatingCashFlow
@@ -54,7 +55,8 @@ import './InsightsPage.css';
 export default function InsightsPage() {
     const { user } = useAuth();
     const { isInPeriod, periodLabel, endDate, selectedYear } = usePeriod();
-    const { accounts, contacts, transactions, categories, investments } = useFinancialData();
+    const { accounts, contacts, transactions, categories, debtRecords, investments } = useFinancialData();
+    const showNetWorthHistory = import.meta.env.VITE_ENABLE_NET_WORTH_HISTORY !== 'false';
 
     const [activeTab, setActiveTab] = useState<'income_stmt' | 'balance_sheet' | 'annual_matrix' | 'categories'>('income_stmt');
     const [balanceSortBy, setBalanceSortBy] = useState<BalanceSheetSortBy>('name_asc');
@@ -506,6 +508,18 @@ export default function InsightsPage() {
                                     </div>
                                 </div>
                             </div>
+
+                            {showNetWorthHistory && (
+                                <NetWorthHistoryChart
+                                    userId={user?.uid}
+                                    accounts={accounts}
+                                    contacts={contacts}
+                                    transactions={transactions}
+                                    debtRecords={debtRecords}
+                                    investments={investments}
+                                    subscriptionPools={subscriptionPools}
+                                />
+                            )}
 
                             <div className="statement-card">
                                 <p role="status" className="visually-hidden">{sortAnnouncement}</p>

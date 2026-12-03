@@ -313,6 +313,14 @@ const debtPaymentsQuery = (userId: string, debtRecordId: string) => query(
 );
 
 /**
+ * @purpose Builds the ordered Firestore query across all debt payments for a user (newest first, single-field index).
+ */
+const allDebtPaymentsQuery = (userId: string) => query(
+    collection(db, 'users', userId, 'debt_payments'),
+    orderBy('date', 'desc')
+);
+
+/**
  * @purpose Hydrates a raw `debt_payments` snapshot into a DebtPayment with JS Date fields.
  */
 const toDebtPayment = (docSnapshot: QueryDocumentSnapshot<DocumentData>): DebtPayment => {
@@ -410,6 +418,61 @@ export const subscribeToDebtPayments = (
         },
         (error) => {
             console.error("Error subscribing to debt payments: ", error);
+            if (onError) onError(error);
+        }
+    );
+};
+
+/**
+ * @purpose Retrieves all debt settlement payments across all debt records for a user ordered by payment date descending.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @invariant Single-field `orderBy('date', 'desc')` requires zero composite Firestore indexes; read failures degrade to `[]`.
+ *
+ * @sideEffects Pure read query from Firestore.
+ *
+ * @param userId Target user UID.
+ * @returns Array of DebtPayment entries.
+ */
+export const getAllDebtPayments = async (
+    userId: string
+): Promise<DebtPayment[]> => {
+    try {
+        const querySnapshot = await getDocs(allDebtPaymentsQuery(userId));
+        return querySnapshot.docs.map(toDebtPayment);
+    } catch (error) {
+        console.error("Error fetching all debt payments: ", error);
+        return [];
+    }
+};
+
+/**
+ * @purpose Subscribes to real-time updates across all debt settlement payments for a user ordered by payment date descending.
+ *
+ * @primitive DebtPayment (Domain: EXP)
+ *
+ * @invariant Single-field `orderBy('date', 'desc')` requires zero composite Firestore indexes; listener errors forward to onError.
+ *
+ * @sideEffects Establishes Firestore onSnapshot listener.
+ *
+ * @param userId Target user UID.
+ * @param callback Observer callback receiving hydrated DebtPayment entries.
+ * @param onError Optional error handler.
+ * @returns Unsubscribe teardown function.
+ */
+export const subscribeToAllDebtPayments = (
+    userId: string,
+    callback: (payments: DebtPayment[]) => void,
+    onError?: (error: Error) => void
+): (() => void) => {
+    return onSnapshot(
+        allDebtPaymentsQuery(userId),
+        (snapshot) => {
+            callback(snapshot.docs.map(toDebtPayment));
+        },
+        (error) => {
+            console.error("Error subscribing to all debt payments: ", error);
             if (onError) onError(error);
         }
     );
