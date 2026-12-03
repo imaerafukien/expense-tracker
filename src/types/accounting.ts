@@ -167,6 +167,7 @@ export interface DebtRecord {
     contactId: string;
     contactName: string;
     transactionId?: string; // Linked source expense/receipt transaction
+    parentTransactionId?: string; // Linked master bill transaction for escrow shortfall debts
     accountId?: string; // Linked leaf account ID (null if unlinked IOU)
     accountName?: string; // Cached leaf account name
     isSplitItem?: boolean; // True if created from a split expense line item
@@ -177,6 +178,7 @@ export interface DebtRecord {
     remainingAmount: number;
     status: DebtStatus;
     notes?: string; // e.g. "Staycation share", "Parking fee"
+    date?: Date; // Optional event date persisted on shortfall or dated debt records
     dueDate?: Date | null;
     settledAt?: Date | null;
     createdAt: Date;

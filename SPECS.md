@@ -436,6 +436,21 @@ The copilot agent must enforce these rules at all times:
 
 ---
 
+### F21: Insights Net Worth Historical Line Graph
+
+**Status**: ✅ Completed
+
+**Description**: Displays an interactive historical Net Worth trajectory chart (`NetWorthHistoryChart`) directly beneath the KPI cards in `InsightsPage` -> `Balance Sheet (Net Worth)`, above the Statement of Financial Position. Reconstructs historical Assets, Liabilities, and Net Worth across all 4 Balance Sheet legs (Cash & Credit Cards, Investments, Contacts A/R & A/P, and Subscription Escrow Liabilities) via O(N log N + B) backward rollback from today's live anchor. Related to GitHub Issue [#57](https://github.com/imaerafukien/expense-tracker/issues/57) / Linear `AGE-50`.
+
+**Acceptance Criteria**:
+- [x] **4-Leg Zero-Drift Rollback Engine (`src/utils/netWorthHistory.ts`)**: Anchors at today's live `buildBalanceSheetProjection` balances (Leaf-Account Invariant strictly enforced; future-dated events `> todayEnd` excluded) and rolls back `transactions`, `investment_logs`, `debt_records`/`debt_payments`, and `escrow_entries` while maintaining `Assets - Liabilities === NetWorth` and tracking per-contact receivable/payable zero-crossing.
+- [x] **5 Frequencies × 5 Decoupled Horizons (`1A`, `2B`, `3A`)**: Supports `Daily`, `Weekly` (local Mon–Sun), `Monthly` (default), `Quarterly`, and `Yearly` frequencies alongside independent `3M`, `6M` (default), `YTD`, `1Y`, and `All` horizons decoupled from global `PeriodContext`, using local calendar arithmetic with final-bucket clamping at `todayEnd`.
+- [x] **Overlays & Lazy Tab-Scoped Listeners (`4A`)**: Renders a Recharts `ComposedChart` (`Net Worth` `<Area>`, toggleable `Assets` `#3fb950` & `Liabilities` `#ff7b72` `<Line>` overlays off by default, custom breakdown tooltip, and `ReferenceLine y={0}` when negative) with lazy `investment_logs`, `debt_payments`, and `escrow_entries` subscriptions mounted only inside the Balance Sheet tab (zero new Firestore composite indexes).
+- [x] **M1 Legacy Compatibility & Kill-Switch (`5A`)**: Handles `UNLOGGED_OPENING_BASELINE`, `LEGACY_VALUATION_NO_PREVIOUS`, `LEGACY_SETTLED_DEBT_NO_PAYMENTS` (explicit-FK repayment matching with zero fuzzy guess-linking), and `ARCHIVED_POOL_OR_ORPHAN_TX` non-destructively while surfacing `.nw-legacy-caption`, gated behind `VITE_ENABLE_NET_WORTH_HISTORY !== 'false'`.
+
+
+---
+
 ## Evaluation & Testing Spec
 
 ### Copilot Evals
