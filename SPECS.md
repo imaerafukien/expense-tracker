@@ -451,6 +451,21 @@ The copilot agent must enforce these rules at all times:
 
 ---
 
+### F22: Inline Math Operations Across Numeric Input Fields
+
+**Status**: ✅ Completed
+
+**Description**: Allows users to enter inline arithmetic expressions (e.g., `500+300`, `1200/3`, `(450*2)+100`, `=100+25`) directly inside all 30 monetary (2dp) and investment unit/share (8dp) numeric input fields across Transactions, Debts, Subscription Escrow, Investments, and Account Settings, strictly excluding the `1–31` Billing Day integer selector. Related to GitHub Issue [#60](https://github.com/imaerafukien/expense-tracker/issues/60) / Linear `AGE-52`.
+
+**Acceptance Criteria**:
+- [x] **Zero-Dependency Recursive-Descent Parser (`src/utils/mathExpression.ts`)**: Evaluates PEMDAS (`+`, `-`, `*`, `/`, unary `+`/`-`, nested parentheses up to depth 32, length up to 120 chars, magnitude ceiling `1e12`), normalizes `×`/`÷`/`−`/`–`, commas, `₱`, and optional leading `=`, strictly prohibits `eval`/`new Function`, scientific notation (`1e5`), hex literals, and identifiers, and formats 2dp/8dp outputs without scientific notation (`1e-8`).
+- [x] **Fragment + Portal Component (`src/components/MathNumericInput.tsx`)**: Renders `type="text"` with `inputMode="decimal"`, live `= ₱X.XX` / `= X` preview via `createPortal(..., document.body)`, viewport-clamped placement (ABOVE input preferred, BELOW fallback), and a blur-race-safe 7-key operator bar (`+ − × ÷ ( ) =`) on focus (`VITE_ENABLE_INLINE_MATH !== 'false'` kill-switch).
+- [x] **2-Enter Submit/Save & Real-Time Dependent Previews (`2A`, `4A`, `5A`)**: Evaluates expressions on `Enter` (1st `Enter` evaluates without submitting/saving; 2nd `Enter` submits form or saves inline account row), `=` key, and `onBlur`, while dependent live previews (Split Allocated/Remaining, Transfer Fee Total Debit, Investment Net/Implied Price, Broker Lot Mismatch) recalculate dynamically via `resolveNumericDraft()`.
+- [x] **Validator & Ledger Safety Nets**: `validators.ts`, `transferFeeLedger.ts`, and `investmentLedger.ts` resolve expression drafts and surface explicit divide-by-zero / overflow / syntax messages before Firestore persistence (zero persisted schema changes).
+
+
+---
+
 ## Evaluation & Testing Spec
 
 ### Copilot Evals

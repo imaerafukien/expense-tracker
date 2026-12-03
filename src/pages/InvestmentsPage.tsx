@@ -60,10 +60,12 @@ import {
     type ProjectedInvestmentHistoryItem
 } from '../utils/investmentLedger';
 import { formatCurrency } from '../utils/formatters';
+import { evaluateMathExpression, resolveNumericDraft } from '../utils/mathExpression';
 import { PRIMER_CATEGORY_SWATCHES } from '../utils/categoryColors';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { MathNumericInput } from '../components/MathNumericInput';
 import { InvestmentLogModal } from '../components/investments/InvestmentLogModal';
 import { InvestmentHistoryList } from '../components/investments/InvestmentHistoryList';
 import { InvestmentHistoryModal } from '../components/investments/InvestmentHistoryModal';
@@ -90,6 +92,7 @@ const COLOR_PRESETS = PRIMER_CATEGORY_SWATCHES.map(s => s.value);
 
 interface BrokerAllocationDraft extends BrokerAllocation {
     sharesText?: string;
+    investedAmountText?: string;
 }
 
 /**
@@ -145,6 +148,7 @@ export default function InvestmentsPage() {
 
     // Form States - Valuation
     const [newValuationAmount, setNewValuationAmount] = useState('');
+    const [valuationError, setValuationError] = useState<string | null>(null);
 
     // Form States - Category Management
     const [newCatName, setNewCatName] = useState('');
@@ -277,7 +281,7 @@ export default function InvestmentsPage() {
 
     const brokerLotMismatch = useMemo(() => {
         if (!showMultiBroker || allocations.length === 0) return null;
-        const parsedTotal = holdingQuantity.trim() !== '' ? Number(holdingQuantity.trim()) : NaN;
+        const parsedTotal = resolveNumericDraft(holdingQuantity, { decimals: 8, allowNegative: false }) ?? NaN;
         if (!Number.isFinite(parsedTotal) || parsedTotal <= 0) return null;
         if (!allocations.some(a => a.shares !== undefined)) return null;
         const totalQty = roundQuantity8(parsedTotal);
@@ -316,6 +320,7 @@ export default function InvestmentsPage() {
         const existingAllocs: BrokerAllocationDraft[] = h.brokerAllocations && h.brokerAllocations.length > 0
             ? h.brokerAllocations.map(alloc => ({
                 ...alloc,
+                investedAmountText: alloc.investedAmount > 0 ? alloc.investedAmount.toString() : '',
                 sharesText: alloc.shares !== undefined ? formatQuantity8(alloc.shares) : ''
             }))
             : [];
@@ -327,10 +332,13 @@ export default function InvestmentsPage() {
 
     // Multi-Broker Handlers
     const handleAutoSplitShares = () => {
-        const totalSharesNum = parseFloat(holdingQuantity) || 0;
-        let totalInvestedNum = parseFloat(holdingInvested) || 0;
+        const totalSharesNum = resolveNumericDraft(holdingQuantity, { decimals: 8, allowNegative: false }) ?? 0;
+        let totalInvestedNum = resolveNumericDraft(holdingInvested, { decimals: 2, allowNegative: false }) ?? 0;
         if (totalInvestedNum <= 0 && allocations.length > 0) {
-            totalInvestedNum = allocations.reduce((sum, a) => sum + (a.investedAmount || 0), 0);
+            totalInvestedNum = allocations.reduce(
+                (sum, a) => sum + (resolveNumericDraft(a.investedAmountText ?? a.investedAmount, { decimals: 2, allowNegative: false }) ?? 0),
+                0
+            );
             if (totalInvestedNum > 0 && !holdingInvested) {
                 setHoldingInvested(totalInvestedNum.toString());
             }
@@ -338,8 +346,9 @@ export default function InvestmentsPage() {
         if (totalSharesNum <= 0 || totalInvestedNum <= 0) return;
         const distributed = autoDistributeBrokerShares(allocations, totalSharesNum, totalInvestedNum);
         setAllocations(
-            distributed.map(d => ({
+            distributed.map((d, idx) => ({
                 ...d,
+                investedAmountText: allocations[idx]?.investedAmountText ?? (d.investedAmount > 0 ? d.investedAmount.toString() : ''),
                 sharesText: d.shares !== undefined ? formatQuantity8(d.shares) : ''
             }))
         );
@@ -348,7 +357,7 @@ export default function InvestmentsPage() {
     const handleAddAllocationRow = () => {
         setAllocations(prev => [
             ...prev,
-            { institution: '', investedAmount: 0, sharesText: '', notes: '' }
+            { institution: '', investedAmount: 0, investedAmountText: '', sharesText: '', notes: '' }
         ]);
     };
 
@@ -364,10 +373,23 @@ export default function InvestmentsPage() {
         });
     };
 
+    const handleUpdateAllocationAmount = (index: number, rawText: string) => {
+        const resolved = resolveNumericDraft(rawText, { decimals: 2, allowNegative: false });
+        setHoldingFormError(null);
+        setAllocations(prev => {
+            const next = [...prev];
+            next[index] = {
+                ...next[index],
+                investedAmountText: rawText,
+                investedAmount: resolved ?? 0
+            };
+            return next;
+        });
+    };
+
     const handleUpdateAllocationShares = (index: number, rawText: string) => {
-        const trimmed = rawText.trim();
-        const parsed = trimmed !== '' ? Number(trimmed) : NaN;
-        const normalized = Number.isFinite(parsed) && parsed >= 0 ? roundQuantity8(parsed) : undefined;
+        const parsed = resolveNumericDraft(rawText, { decimals: 8, allowNegative: false });
+        const normalized = parsed !== null && parsed >= 0 ? roundQuantity8(parsed) : undefined;
         setHoldingFormError(null);
         setAllocations(prev => {
             const next = [...prev];
@@ -390,41 +412,78 @@ export default function InvestmentsPage() {
         if (!user || !holdingName.trim() || !holdingCategoryId) return;
 
         const cat = categories.find(c => c.id === holdingCategoryId);
-        const investedNum = parseFloat(holdingInvested) || 0;
-        const currentValNum = holdingCurrentVal ? parseFloat(holdingCurrentVal) : investedNum;
+        const investedRes = evaluateMathExpression(holdingInvested, { decimals: 2, allowNegative: false });
+        if (!investedRes.ok) {
+            setHoldingFormError(investedRes.error);
+            return;
+        }
+        const investedNum = investedRes.value;
+
+        let currentValNum = investedNum;
+        if (holdingCurrentVal.trim() !== '') {
+            const valRes = evaluateMathExpression(holdingCurrentVal, { decimals: 2, allowNegative: false });
+            if (!valRes.ok) {
+                setHoldingFormError(valRes.error);
+                return;
+            }
+            currentValNum = valRes.value;
+        }
 
         const trimmedQty = holdingQuantity.trim();
         let qtyNum: number | undefined;
         if (trimmedQty !== '') {
-            const parsedHoldingQty = Number(trimmedQty);
-            if (!Number.isFinite(parsedHoldingQty) || parsedHoldingQty < 0) {
+            const qtyRes = evaluateMathExpression(trimmedQty, { decimals: 8, allowNegative: false });
+            if (!qtyRes.ok) {
                 setHoldingFormError('Please enter a valid non-negative numeric Quantity / Units.');
                 return;
             }
-            qtyNum = roundQuantity8(parsedHoldingQty);
+            qtyNum = roundQuantity8(qtyRes.value);
         }
 
+        const resolvedAllocations: BrokerAllocationDraft[] = [];
         if (showMultiBroker) {
             for (const alloc of allocations) {
+                const rawAmt = (alloc.investedAmountText ?? (alloc.investedAmount > 0 ? alloc.investedAmount.toString() : '')).trim();
+                let resolvedInvested = alloc.investedAmount;
+                if (rawAmt !== '') {
+                    const amtRes = evaluateMathExpression(rawAmt, { decimals: 2, allowNegative: false });
+                    if (!amtRes.ok) {
+                        setHoldingFormError(
+                            `Please enter a valid non-negative numeric amount for ${alloc.institution.trim() || 'broker lot'}.`
+                        );
+                        return;
+                    }
+                    resolvedInvested = amtRes.value;
+                }
+
                 const rawShares = (alloc.sharesText ?? '').trim();
+                let resolvedShares = alloc.shares;
                 if (rawShares !== '') {
-                    const parsedShares = Number(rawShares);
-                    if (!Number.isFinite(parsedShares) || parsedShares < 0) {
+                    const sharesRes = evaluateMathExpression(rawShares, { decimals: 8, allowNegative: false });
+                    if (!sharesRes.ok) {
                         setHoldingFormError(
                             `Please enter a valid non-negative numeric share count for ${alloc.institution.trim() || 'broker lot'}.`
                         );
                         return;
                     }
+                    resolvedShares = roundQuantity8(sharesRes.value);
                 }
+
+                resolvedAllocations.push({
+                    ...alloc,
+                    investedAmount: resolvedInvested,
+                    shares: resolvedShares
+                });
             }
         }
         setHoldingFormError(null);
 
         const validAllocs: BrokerAllocation[] | undefined = showMultiBroker
-            ? allocations
+            ? resolvedAllocations
                 .filter(a => a.institution.trim() && a.investedAmount > 0)
-                .map(({ sharesText: _st, ...rest }) => {
+                .map(({ sharesText: _st, investedAmountText: _iat, ...rest }) => {
                     void _st;
+                    void _iat;
                     return {
                         ...rest,
                         ...(rest.shares !== undefined ? { shares: roundQuantity8(rest.shares) } : {})
@@ -553,15 +612,21 @@ export default function InvestmentsPage() {
     const handleOpenValuationModal = (h: InvestmentHolding) => {
         setActiveHoldingForVal(h);
         setNewValuationAmount(h.currentValue.toString());
+        setValuationError(null);
         setIsValuationModalOpen(true);
     };
 
     const handleSaveValuation = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!user || !activeHoldingForVal?.id || !newValuationAmount) return;
+        if (!user || !activeHoldingForVal?.id || !newValuationAmount.trim()) return;
 
-        const newAmount = parseFloat(newValuationAmount);
-        if (isNaN(newAmount) || newAmount < 0) return;
+        const valRes = evaluateMathExpression(newValuationAmount, { decimals: 2, allowNegative: false });
+        if (!valRes.ok) {
+            setValuationError(valRes.error);
+            return;
+        }
+        const newAmount = valRes.value;
+        setValuationError(null);
 
         try {
             await recordInvestmentLog(user.uid, {
@@ -576,6 +641,7 @@ export default function InvestmentsPage() {
             setIsValuationModalOpen(false);
         } catch (err) {
             console.error('Error updating valuation:', err);
+            setValuationError(err instanceof Error ? err.message : 'Failed to update valuation.');
         }
     };
 
@@ -1124,14 +1190,16 @@ export default function InvestmentsPage() {
                                         const nextVal = !showMultiBroker;
                                         setShowMultiBroker(nextVal);
                                         if (nextVal && allocations.length === 0) {
-                                            const parsedQty = parseFloat(holdingQuantity);
-                                            const initialShares = Number.isFinite(parsedQty) && parsedQty >= 0
+                                            const parsedQty = resolveNumericDraft(holdingQuantity, { decimals: 8, allowNegative: false });
+                                            const initialShares = parsedQty !== null && parsedQty >= 0
                                                 ? roundQuantity8(parsedQty)
                                                 : undefined;
+                                            const parsedInv = resolveNumericDraft(holdingInvested, { decimals: 2, allowNegative: false }) ?? 0;
                                             setAllocations([
                                                 {
                                                     institution: holdingInstitution.trim() || 'Direct',
-                                                    investedAmount: parseFloat(holdingInvested) || 0,
+                                                    investedAmount: parsedInv,
+                                                    investedAmountText: parsedInv > 0 ? parsedInv.toString() : '',
                                                     shares: initialShares,
                                                     sharesText: initialShares !== undefined ? formatQuantity8(initialShares) : '',
                                                     notes: ''
@@ -1166,21 +1234,18 @@ export default function InvestmentsPage() {
                                                         onChange={e => handleUpdateAllocationRow(idx, 'institution', e.target.value)}
                                                         required
                                                     />
-                                                    <input
-                                                        type="number"
-                                                        step="0.01"
+                                                    <MathNumericInput
                                                         placeholder="Amount (₱)"
-                                                        value={alloc.investedAmount || ''}
-                                                        onChange={e => handleUpdateAllocationRow(idx, 'investedAmount', parseFloat(e.target.value) || 0)}
+                                                        value={alloc.investedAmountText ?? (alloc.investedAmount > 0 ? alloc.investedAmount.toString() : '')}
+                                                        onChange={val => handleUpdateAllocationAmount(idx, val)}
                                                         required
                                                     />
-                                                    <input
-                                                        type="text"
-                                                        inputMode="decimal"
-                                                        autoComplete="off"
+                                                    <MathNumericInput
+                                                        decimals={8}
+                                                        currencyPrefix=""
                                                         placeholder="Shares"
                                                         value={alloc.sharesText ?? (alloc.shares !== undefined ? formatQuantity8(alloc.shares) : '')}
-                                                        onChange={e => handleUpdateAllocationShares(idx, e.target.value)}
+                                                        onChange={val => handleUpdateAllocationShares(idx, val)}
                                                     />
                                                     <input
                                                         type="text"
@@ -1218,24 +1283,18 @@ export default function InvestmentsPage() {
                             <div className="inv-form-row">
                                 <div className="form-group-inv">
                                     <label>Capital Invested (₱)</label>
-                                    <input
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
+                                    <MathNumericInput
                                         value={holdingInvested}
-                                        onChange={e => setHoldingInvested(e.target.value)}
+                                        onChange={setHoldingInvested}
                                         placeholder="0.00"
                                         required
                                     />
                                 </div>
                                 <div className="form-group-inv">
                                     <label>Current Value (₱)</label>
-                                    <input
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
+                                    <MathNumericInput
                                         value={holdingCurrentVal}
-                                        onChange={e => setHoldingCurrentVal(e.target.value)}
+                                        onChange={setHoldingCurrentVal}
                                         placeholder="Leave blank to match invested"
                                     />
                                 </div>
@@ -1243,13 +1302,12 @@ export default function InvestmentsPage() {
 
                             <div className="form-group-inv">
                                 <label>Quantity / Units (Optional)</label>
-                                <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    autoComplete="off"
+                                <MathNumericInput
+                                    decimals={8}
+                                    currencyPrefix=""
                                     value={holdingQuantity}
-                                    onChange={e => {
-                                        setHoldingQuantity(e.target.value);
+                                    onChange={(val) => {
+                                        setHoldingQuantity(val);
                                         setHoldingFormError(null);
                                     }}
                                     placeholder="e.g. 0.05 BTC or 250 shares"
@@ -1327,6 +1385,11 @@ export default function InvestmentsPage() {
                             </button>
                         </div>
                         <form onSubmit={handleSaveValuation} className="inv-form">
+                            {valuationError && (
+                                <div className="inv-form-error" role="alert">
+                                    {valuationError}
+                                </div>
+                            )}
                             <div className="form-group-inv">
                                 <label>Previous Book Value</label>
                                 <div style={{ fontSize: '1.125rem', color: '#94A3B8', padding: '0.5rem 0' }}>
@@ -1336,12 +1399,12 @@ export default function InvestmentsPage() {
 
                             <div className="form-group-inv">
                                 <label>New Market / Book Value (PHP)</label>
-                                <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
+                                <MathNumericInput
                                     value={newValuationAmount}
-                                    onChange={e => setNewValuationAmount(e.target.value)}
+                                    onChange={(val) => {
+                                        setNewValuationAmount(val);
+                                        setValuationError(null);
+                                    }}
                                     required
                                     autoFocus
                                 />

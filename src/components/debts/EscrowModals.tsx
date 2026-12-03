@@ -31,7 +31,9 @@ import {
     resolveDefaultPoolLeafAccountId,
     calculateMasterBillDrawdown
 } from '../../utils/escrowAccounting';
+import { evaluateMathExpression, resolveNumericDraft } from '../../utils/mathExpression';
 import AccountHierarchyOptions from './AccountHierarchyOptions';
+import { MathNumericInput } from '../MathNumericInput';
 
 /**
  * @purpose Imperative handle for opening the Pool creation/edit modal.
@@ -107,6 +109,7 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
     const [billingDay, setBillingDay] = useState('1');
     const [notes, setNotes] = useState('');
     const [members, setMembers] = useState<EscrowMember[]>([]);
+    const [memberShareDrafts, setMemberShareDrafts] = useState<Record<string, string>>({});
     const [error, setError] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -121,7 +124,11 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
             setDefaultAccountId(pool?.defaultAccountId || resolveDefaultPoolLeafAccountId(accounts) || '');
             setBillingDay(pool?.billingDay ? pool.billingDay.toString() : '1');
             setNotes(pool?.notes || '');
-            setMembers(pool?.members ? [...pool.members] : []);
+            const initialMembers = pool?.members ? [...pool.members] : [];
+            setMembers(initialMembers);
+            setMemberShareDrafts(
+                Object.fromEntries(initialMembers.map((m) => [m.contactId, m.monthlyShare.toString()]))
+            );
             setIsOpen(true);
         }
     }), [accounts]);
@@ -130,10 +137,24 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
         e.preventDefault();
         if (!user) return;
         setError(null);
-        const costNum = Number(monthlyCost);
-        const hostShareNum = Number(hostMonthlyShare);
+        const costRes = evaluateMathExpression(monthlyCost, { decimals: 2, allowNegative: false });
+        if (!costRes.ok) return setError(costRes.error);
+        const costNum = costRes.value;
+        const hostShareRes = evaluateMathExpression(hostMonthlyShare, { decimals: 2, allowNegative: false });
+        if (!hostShareRes.ok) return setError(hostShareRes.error);
+        const hostShareNum = hostShareRes.value;
         if (!name.trim()) return setError('Pool name is required.');
         if (costNum <= 0) return setError('Monthly cost must be greater than zero.');
+
+        const resolvedMembers: EscrowMember[] = [];
+        for (const m of members) {
+            const draftVal = memberShareDrafts[m.contactId] ?? m.monthlyShare.toString();
+            const shareRes = evaluateMathExpression(draftVal, { decimals: 2, allowNegative: false });
+            if (!shareRes.ok) {
+                return setError(`Invalid share for ${m.contactName}: ${shareRes.error}`);
+            }
+            resolvedMembers.push({ ...m, monthlyShare: shareRes.value });
+        }
 
         setIsSubmitting(true);
         try {
@@ -142,7 +163,7 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
                 name: name.trim(), monthlyCost: costNum, hostMonthlyShare: hostShareNum,
                 defaultCategory: defaultCategory.trim() || 'Subscriptions', defaultAccountId: defaultAccountId || undefined,
                 defaultAccountName: selectedAccount?.name, billingDay: billingDay ? Number(billingDay) : undefined,
-                notes: notes.trim() || undefined, members
+                notes: notes.trim() || undefined, members: resolvedMembers
             };
             if (editingPool?.id) {
                 await updateSubscriptionPool(user.uid, editingPool.id, payload);
@@ -165,8 +186,8 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
                     {error && <div className="modal-error-banner">{error}</div>}
                     <div className="form-group"><label>Pool Name *</label><input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. YouTube Family" required /></div>
                     <div className="form-row-2col">
-                        <div className="form-group"><label>Full Monthly Bill (₱) *</label><input type="number" step="0.01" min="0" value={monthlyCost} onChange={e => setMonthlyCost(e.target.value)} required /></div>
-                        <div className="form-group"><label>Host Monthly Share (₱) *</label><input type="number" step="0.01" min="0" value={hostMonthlyShare} onChange={e => setHostMonthlyShare(e.target.value)} required /></div>
+                        <div className="form-group"><label>Full Monthly Bill (₱) *</label><MathNumericInput value={monthlyCost} onChange={setMonthlyCost} required /></div>
+                        <div className="form-group"><label>Host Monthly Share (₱) *</label><MathNumericInput value={hostMonthlyShare} onChange={setHostMonthlyShare} required /></div>
                     </div>
                     <div className="form-row-2col">
                         <div className="form-group"><label>Billing Day of Month (1-31)</label><input type="number" min="1" max="31" value={billingDay} onChange={e => setBillingDay(e.target.value)} /></div>
@@ -184,7 +205,11 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
                         <select onChange={e => {
                             const c = contacts.find(x => x.id === e.target.value);
                             if (c && !members.some(m => m.contactId === c.id)) {
-                                setMembers([...members, { contactId: c.id!, contactName: c.name, monthlyShare: Number(hostMonthlyShare) || 64, escrowBalance: 0, isActive: true }]);
+                                const hostRes = evaluateMathExpression(hostMonthlyShare, { decimals: 2, allowNegative: false });
+                                const seedShare = hostRes.ok && hostRes.value > 0 ? hostRes.value : 64;
+                                const seedText = hostRes.ok && hostRes.value > 0 ? hostRes.formatted : '64';
+                                setMembers([...members, { contactId: c.id!, contactName: c.name, monthlyShare: seedShare, escrowBalance: 0, isActive: true }]);
+                                setMemberShareDrafts(prev => ({ ...prev, [c.id!]: seedText }));
                             }
                             e.target.value = '';
                         }} defaultValue="">
@@ -199,9 +224,36 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
                                         {members.map(m => (
                                             <tr key={m.contactId}>
                                                 <td>{m.contactName}</td>
-                                                <td><input type="number" step="0.01" min="0" value={m.monthlyShare} onChange={e => setMembers(members.map(x => x.contactId === m.contactId ? { ...x, monthlyShare: Number(e.target.value) } : x))} /></td>
+                                                <td>
+                                                    <MathNumericInput
+                                                        value={memberShareDrafts[m.contactId] ?? m.monthlyShare.toString()}
+                                                        onChange={(val) => {
+                                                            setMemberShareDrafts(prev => ({ ...prev, [m.contactId]: val }));
+                                                            const resolved = resolveNumericDraft(val, { decimals: 2, allowNegative: false });
+                                                            if (resolved !== null) {
+                                                                setMembers(prev => prev.map(x => x.contactId === m.contactId ? { ...x, monthlyShare: resolved } : x));
+                                                            }
+                                                        }}
+                                                        aria-label={`${m.contactName} monthly share`}
+                                                    />
+                                                </td>
                                                 <td>{formatCurrency(m.escrowBalance || 0)}</td>
-                                                <td><button type="button" className="btn-icon danger" onClick={() => setMembers(members.filter(x => x.contactId !== m.contactId))}><Trash2 size={14} /></button></td>
+                                                <td>
+                                                    <button
+                                                        type="button"
+                                                        className="btn-icon danger"
+                                                        onClick={() => {
+                                                            setMembers(members.filter(x => x.contactId !== m.contactId));
+                                                            setMemberShareDrafts(prev => {
+                                                                const next = { ...prev };
+                                                                delete next[m.contactId];
+                                                                return next;
+                                                            });
+                                                        }}
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                </td>
                                             </tr>
                                         ))}
                                     </tbody>
@@ -256,7 +308,9 @@ export function EscrowDepositModal({ ref, onSaved }: { ref: Ref<EscrowDepositMod
         e.preventDefault();
         if (!user || !pool?.id) return;
         setError(null);
-        const dep = Number(amount);
+        const depRes = evaluateMathExpression(amount, { decimals: 2, allowNegative: false });
+        if (!depRes.ok) return setError(depRes.error);
+        const dep = depRes.value;
         if (dep <= 0) return setError('Deposit amount must be greater than zero.');
         if (!accountId) return setError('Please select a leaf account.');
 
@@ -289,7 +343,7 @@ export function EscrowDepositModal({ ref, onSaved }: { ref: Ref<EscrowDepositMod
                     </div>
                     <div className="form-group">
                         <label>Deposit Amount (₱) *</label>
-                        <input type="number" step="0.01" min="0" value={amount} onChange={e => setAmount(e.target.value)} required />
+                        <MathNumericInput value={amount} onChange={setAmount} required />
                         <div className="preset-pill-row">
                             {[1, 3, 6, 12].map(mult => (
                                 <button key={mult} type="button" className="preset-pill" onClick={() => setAmount((share * mult).toString())}>
@@ -436,7 +490,9 @@ export function EscrowRefundModal({ ref, onSaved }: { ref: Ref<EscrowRefundModal
         e.preventDefault();
         if (!user || !pool?.id) return;
         setError(null);
-        const refAmount = Number(amount);
+        const refRes = evaluateMathExpression(amount, { decimals: 2, allowNegative: false });
+        if (!refRes.ok) return setError(refRes.error);
+        const refAmount = refRes.value;
         if (refAmount <= 0) return setError('Refund amount must be greater than zero.');
         if (refAmount > maxRefund + 0.005) return setError(`Cannot refund more than held balance (${formatCurrency(maxRefund)}).`);
         if (!accountId) return setError('Please select a leaf account.');
@@ -470,7 +526,7 @@ export function EscrowRefundModal({ ref, onSaved }: { ref: Ref<EscrowRefundModal
                     </div>
                     <div className="form-group">
                         <label>Refund Amount (₱) *</label>
-                        <input type="number" step="0.01" min="0" max={maxRefund} value={amount} onChange={e => setAmount(e.target.value)} required />
+                        <MathNumericInput value={amount} onChange={setAmount} required />
                         <div className="text-muted text-sm mt-1">Available credit: <strong>{formatCurrency(maxRefund)}</strong></div>
                     </div>
                     <div className="form-group"><label>Refund From Leaf Account *</label><select value={accountId} onChange={e => setAccountId(e.target.value)} required><AccountHierarchyOptions accounts={accounts} /></select></div>

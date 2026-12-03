@@ -38,6 +38,8 @@ import { resolvePreferredLeafAccount, writeCachedDefaultAccountId } from '../../
 import { buildCategoryTree, flattenCategoryTree } from '../../utils/categoryTree';
 import { isTransactableLeafAccount } from '../../utils/validators';
 import { Combobox, type ComboboxOption } from '../Combobox';
+import { resolveNumericDraft } from '../../utils/mathExpression';
+import { MathNumericInput } from '../MathNumericInput';
 
 /**
  * @purpose Props configuring InvestmentLogModal for creating or editing capital events on a holding.
@@ -234,10 +236,8 @@ export function InvestmentLogModal({
 
     const hasLinkedLogAccount = Boolean(logAccountId.trim());
     const parsedLogFee = useMemo(() => {
-        const trimmed = logFee.trim();
-        if (!trimmed) return 0;
-        const num = Number(trimmed);
-        return Number.isFinite(num) && num > 0 ? num : 0;
+        const resolved = resolveNumericDraft(logFee, { decimals: 2, allowNegative: false });
+        return resolved !== null && resolved > 0 ? resolved : 0;
     }, [logFee]);
 
     const showFeeCategoryPicker = !isLegacyLinkedEdit && hasLinkedLogAccount && parsedLogFee > 0;
@@ -512,14 +512,11 @@ export function InvestmentLogModal({
                     <div className="inv-form-row inv-form-row-pair">
                         <div className="form-group-inv">
                             <label htmlFor="inv-log-amount">Amount (PHP)</label>
-                            <input
+                            <MathNumericInput
                                 id="inv-log-amount"
-                                type="number"
-                                step="0.01"
-                                min="0.01"
                                 value={logAmount}
-                                onChange={e => {
-                                    setLogAmount(e.target.value);
+                                onChange={(val) => {
+                                    setLogAmount(val);
                                     setLogError(null);
                                 }}
                                 placeholder="0.00"
@@ -531,14 +528,11 @@ export function InvestmentLogModal({
                             <label htmlFor="inv-log-fee">
                                 Fee (PHP) {isLegacyLinkedEdit && <Lock size={12} className="inv-lock-inline" aria-hidden="true" />}
                             </label>
-                            <input
+                            <MathNumericInput
                                 id="inv-log-fee"
-                                type="number"
-                                step="0.01"
-                                min="0"
                                 value={isLegacyLinkedEdit ? logFee : (hasLinkedLogAccount ? logFee : '0')}
-                                onChange={e => {
-                                    setLogFee(e.target.value);
+                                onChange={(val) => {
+                                    setLogFee(val);
                                     setLogError(null);
                                 }}
                                 placeholder="0.00"
@@ -552,14 +546,13 @@ export function InvestmentLogModal({
                             <label htmlFor="inv-log-quantity">
                                 Units{holding.symbol ? ` (${holding.symbol})` : ''} (Optional)
                             </label>
-                            <input
+                            <MathNumericInput
                                 id="inv-log-quantity"
-                                type="text"
-                                inputMode="decimal"
-                                autoComplete="off"
+                                decimals={8}
+                                currencyPrefix=""
                                 value={logQuantity}
-                                onChange={e => {
-                                    setLogQuantity(e.target.value);
+                                onChange={(val) => {
+                                    setLogQuantity(val);
                                     setLogError(null);
                                 }}
                                 placeholder="e.g. 0.0025"

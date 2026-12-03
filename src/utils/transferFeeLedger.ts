@@ -28,6 +28,7 @@ import {
     roundCurrency2
 } from './investmentLedger.ts';
 import type { CategoryRefLike } from './validators';
+import { evaluateMathExpression, resolveNumericDraft } from './mathExpression.ts';
 
 /**
  * @purpose Default operating expense category assigned to transfer fees when none is specified (mirrors DEFAULT_INVESTMENT_FEE_CATEGORY).
@@ -155,12 +156,11 @@ function toCalendarDateKey(date: Date): string {
 }
 
 /**
- * @purpose Parses a raw optional monetary value into a finite number, returning 0 for blank/null/undefined.
+ * @purpose Parses a raw optional monetary value or expression into a finite number, returning 0 for blank/null/undefined/invalid.
  */
 function parsePreviewNumber(raw: string | number | null | undefined): number {
-    if (raw === undefined || raw === null) return 0;
-    const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
-    return Number.isFinite(num) && num > 0 ? num : 0;
+    const resolved = resolveNumericDraft(raw, { decimals: 2, allowNegative: false });
+    return resolved !== null && resolved > 0 ? resolved : 0;
 }
 
 /**
@@ -274,13 +274,24 @@ export function validateTransferFeeInput(
     let parsedFee = 0;
 
     if (rawFeeAmount !== undefined && rawFeeAmount !== null) {
-        let num: number;
+        let num = NaN;
         if (typeof rawFeeAmount === 'string') {
             const trimmed = rawFeeAmount.trim();
             if (trimmed === '') {
                 num = 0;
             } else {
-                num = Number(trimmed);
+                const evalRes = evaluateMathExpression(trimmed, { decimals: 8, allowNegative: true });
+                if (!evalRes.ok) {
+                    if (evalRes.errorCode === 'DIV_ZERO') {
+                        errors.feeAmount = 'Transfer fee cannot divide by zero.';
+                    } else if (evalRes.errorCode === 'OVERFLOW') {
+                        errors.feeAmount = 'Transfer fee cannot exceed ₱1,000,000,000.';
+                    } else {
+                        errors.feeAmount = 'Please enter a valid numeric transfer fee.';
+                    }
+                } else {
+                    num = evalRes.value;
+                }
             }
         } else if (typeof rawFeeAmount === 'number') {
             num = rawFeeAmount;
@@ -288,18 +299,20 @@ export function validateTransferFeeInput(
             num = NaN;
         }
 
-        if (!Number.isFinite(num)) {
-            errors.feeAmount = 'Please enter a valid numeric transfer fee.';
-        } else if (num < 0) {
-            errors.feeAmount = 'Transfer fee cannot be negative.';
-        } else if (num === 0) {
-            parsedFee = 0;
-        } else if (num < 0.01 || roundCurrency2(num) < 0.01) {
-            errors.feeAmount = 'Transfer fee must be at least ₱0.01.';
-        } else if (num > MAX_TRANSFER_FEE_AMOUNT) {
-            errors.feeAmount = 'Transfer fee cannot exceed ₱1,000,000,000.';
-        } else {
-            parsedFee = roundCurrency2(num);
+        if (!errors.feeAmount) {
+            if (!Number.isFinite(num)) {
+                errors.feeAmount = 'Please enter a valid numeric transfer fee.';
+            } else if (num < 0) {
+                errors.feeAmount = 'Transfer fee cannot be negative.';
+            } else if (num === 0) {
+                parsedFee = 0;
+            } else if (num < 0.01 || roundCurrency2(num) < 0.01) {
+                errors.feeAmount = 'Transfer fee must be at least ₱0.01.';
+            } else if (num > MAX_TRANSFER_FEE_AMOUNT) {
+                errors.feeAmount = 'Transfer fee cannot exceed ₱1,000,000,000.';
+            } else {
+                parsedFee = roundCurrency2(num);
+            }
         }
     }
 

@@ -5,6 +5,7 @@
 import React from 'react';
 import { CornerDownRight, Check, X } from 'lucide-react';
 import type { Account } from '../../firebase/accounts';
+import { MathNumericInput } from '../MathNumericInput';
 
 /**
  * @purpose Component properties for QuickAddSubAccountForm configuring parent account, field states, and submit callbacks.
@@ -71,22 +72,19 @@ export const QuickAddSubAccountForm: React.FC<QuickAddSubAccountFormProps> = ({
                     onKeyDown={handleKeyDown}
                     style={{ flex: '2 1 140px', padding: '0.2rem 0.4rem', fontSize: '0.8rem' }}
                 />
-                <input
-                    type="number"
-                    step="0.01"
+                <MathNumericInput
+                    allowNegative={true}
                     placeholder={isCredit ? "Debt (₱)" : "Balance (₱)"}
                     value={balance}
-                    onChange={(e) => onBalanceChange(e.target.value)}
+                    onChange={onBalanceChange}
                     onKeyDown={handleKeyDown}
                     style={{ flex: isCredit ? '1 1 70px' : '1 1 80px', padding: '0.2rem 0.4rem', fontSize: '0.8rem' }}
                 />
                 {isCredit && (
-                    <input
-                        type="number"
-                        step="1000"
+                    <MathNumericInput
                         placeholder="Limit (₱)"
                         value={creditLimit}
-                        onChange={(e) => onCreditLimitChange(e.target.value)}
+                        onChange={onCreditLimitChange}
                         onKeyDown={handleKeyDown}
                         style={{ flex: '1 1 70px', padding: '0.2rem 0.4rem', fontSize: '0.8rem' }}
                     />

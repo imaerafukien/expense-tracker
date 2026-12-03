@@ -26,6 +26,7 @@ import {
 } from '../../firebase/db';
 import { DEFAULT_CONTACT_CATEGORIES } from '../../types/accounting';
 import AccountHierarchyOptions from './AccountHierarchyOptions';
+import { MathNumericInput } from '../MathNumericInput';
 
 /**
  * @purpose Imperative handle for opening a parameterless modal.
@@ -267,12 +268,10 @@ export function NewContactModal({ ref, onSaved }: { ref: React.Ref<OpenableModal
                                         </div>
                                         <div className="form-group">
                                             <label>Amount (PHP) *</label>
-                                            <input
-                                                type="number"
-                                                step="0.01"
+                                            <MathNumericInput
                                                 placeholder="0.00"
                                                 value={openingDebtAmount}
-                                                onChange={(e) => setOpeningDebtAmount(e.target.value)}
+                                                onChange={(val) => setOpeningDebtAmount(val)}
                                             />
                                         </div>
                                     </div>

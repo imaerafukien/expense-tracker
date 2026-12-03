@@ -46,6 +46,8 @@ import {
     writeCachedDefaultAccountId
 } from '../utils/defaultAccountPreference';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
+import { resolveNumericDraft } from '../utils/mathExpression';
+import { MathNumericInput } from './MathNumericInput';
 import {
     createEmptyDraftRow,
     findMatchingCategory,
@@ -583,7 +585,7 @@ export default function AddTransactionModal({
             let initialSplits = r.splits || [];
 
             if (expanding && initialSplits.length === 0) {
-                const totalAmt = parseFloat(r.amount);
+                const totalAmt = resolveNumericDraft(r.amount, { decimals: 2, allowNegative: false }) ?? NaN;
                 const split1Amt = !isNaN(totalAmt) && totalAmt > 0 ? (Math.round(totalAmt * 100) / 100).toString() : '';
 
                 if (r.type === 'transfer') {
@@ -929,8 +931,11 @@ export default function AddTransactionModal({
                         <div className="batch-rows-container">
                             {rows.map((row, index) => {
                                 const isUntouched = index > 0 && isDraftRowUntouched(row) && Object.keys(row.errors).length === 0;
-                                const totalAmt = parseFloat(row.amount) || 0;
-                                const allocatedSum = (row.splits || []).reduce((sum, s) => sum + (parseFloat(s.amount) || 0), 0);
+                                const totalAmt = resolveNumericDraft(row.amount, { decimals: 2, allowNegative: false }) ?? 0;
+                                const allocatedSum = (row.splits || []).reduce(
+                                    (sum, s) => sum + (resolveNumericDraft(s.amount, { decimals: 2, allowNegative: false }) ?? 0),
+                                    0
+                                );
                                 const canSplit = !isRepaymentEdit && !isStructuralLockedEdit && (
                                     row.type === 'expense' ||
                                     row.type === 'income' ||
@@ -938,8 +943,8 @@ export default function AddTransactionModal({
                                     row.type === 'debt'
                                 );
                                 const canAttachTransferFee = row.type === 'transfer' && !isStructuralLockedEdit;
-                                const parsedFeeAmount = parseFloat(row.feeAmount || '');
-                                const hasPositiveFee = Number.isFinite(parsedFeeAmount) && parsedFeeAmount > 0;
+                                const parsedFeeAmount = resolveNumericDraft(row.feeAmount, { decimals: 2, allowNegative: false }) ?? 0;
+                                const hasPositiveFee = parsedFeeAmount > 0;
                                 const destAccType = !row.isSplitExpanded
                                     ? accountsList.find(
                                         (a) => (row.toAccountId && a.id === row.toAccountId) || (row.toAccount && a.name === row.toAccount)
@@ -1310,19 +1315,16 @@ export default function AddTransactionModal({
                                                 <span className="mobile-cell-label">Amount (PHP)</span>
                                                 <div className={`amount-input-wrapper ${isStructuralLockedEdit ? 'is-locked' : ''} ${row.errors.amount ? 'has-error' : ''}`}>
                                                     <span className="currency-symbol">₱</span>
-                                                    <input
-                                                        type="number"
+                                                    <MathNumericInput
                                                         value={row.amount}
                                                         disabled={isStructuralLockedEdit}
-                                                        onChange={(e) => {
-                                                            const val = e.target.value;
+                                                        onChange={(val) => {
                                                             updateRow(row.rowId, {
                                                                 amount: val,
                                                                 errors: { ...row.errors, amount: '' }
                                                             });
                                                         }}
                                                         placeholder="0.00"
-                                                        step="0.01"
                                                         autoFocus={index === 0}
                                                         aria-label="Amount in PHP"
                                                     />
@@ -1411,16 +1413,13 @@ export default function AddTransactionModal({
                                                     <div className="transfer-fee-amount-col">
                                                         <div className={`amount-input-wrapper ${row.errors.feeAmount ? 'has-error' : ''}`}>
                                                             <span className="currency-symbol">₱</span>
-                                                            <input
-                                                                type="number"
+                                                            <MathNumericInput
                                                                 value={row.feeAmount || ''}
-                                                                onChange={(e) => updateRow(row.rowId, {
-                                                                    feeAmount: e.target.value,
+                                                                onChange={(val) => updateRow(row.rowId, {
+                                                                    feeAmount: val,
                                                                     errors: { ...row.errors, feeAmount: '' }
                                                                 })}
                                                                 placeholder="Fee 0.00"
-                                                                step="0.01"
-                                                                min="0"
                                                                 aria-label="Transfer Fee Amount in PHP"
                                                             />
                                                         </div>
@@ -1524,12 +1523,10 @@ export default function AddTransactionModal({
                                                                     <div className="split-col-amount">
                                                                         <div className="amount-input-wrapper">
                                                                             <span className="currency-symbol">₱</span>
-                                                                            <input
-                                                                                type="number"
-                                                                                step="0.01"
+                                                                            <MathNumericInput
                                                                                 placeholder="0.00"
                                                                                 value={split.amount}
-                                                                                onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
+                                                                                onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
                                                                                 aria-label={`Split ${sIdx + 1} Amount`}
                                                                             />
                                                                         </div>
@@ -1579,12 +1576,10 @@ export default function AddTransactionModal({
                                                                     <div className="split-col-amount">
                                                                         <div className="amount-input-wrapper">
                                                                             <span className="currency-symbol">₱</span>
-                                                                            <input
-                                                                                type="number"
-                                                                                step="0.01"
+                                                                            <MathNumericInput
                                                                                 placeholder="0.00"
                                                                                 value={split.amount}
-                                                                                onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
+                                                                                onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
                                                                                 aria-label={`Split ${sIdx + 1} Amount`}
                                                                             />
                                                                         </div>
@@ -1651,13 +1646,11 @@ export default function AddTransactionModal({
                                                                     <div className="split-col-amount">
                                                                         <div className={`amount-input-wrapper ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
                                                                             <span className="currency-symbol">₱</span>
-                                                                            <input
-                                                                                type="number"
-                                                                                step="0.01"
+                                                                            <MathNumericInput
                                                                                 placeholder="0.00"
                                                                                 value={split.amount}
                                                                                 disabled={isSplitSettled}
-                                                                                onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
+                                                                                onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
                                                                                 aria-label={`Split ${sIdx + 1} Amount`}
                                                                             />
                                                                         </div>
@@ -1728,13 +1721,11 @@ export default function AddTransactionModal({
                                                                 <div className="split-col-amount">
                                                                     <div className={`amount-input-wrapper ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
                                                                         <span className="currency-symbol">₱</span>
-                                                                        <input
-                                                                            type="number"
-                                                                            step="0.01"
+                                                                        <MathNumericInput
                                                                             placeholder="0.00"
                                                                             value={split.amount}
                                                                             disabled={isSplitSettled}
-                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, { amount: e.target.value })}
+                                                                            onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
                                                                             aria-label={`Split ${sIdx + 1} Amount`}
                                                                         />
                                                                     </div>
