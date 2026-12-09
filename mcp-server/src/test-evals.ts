@@ -15,6 +15,7 @@ import { getExpenseAgentApp } from './agent/app.js';
 import { ConfigRegistry } from './config/registry.js';
 import { adminDb } from './firebase.js';
 import { Timestamp } from 'firebase-admin/firestore';
+import { createTzDate } from './analytics/timeframes.js';
 
 const FIRESTORE_BATCH_LIMIT = 450;
 
@@ -105,7 +106,8 @@ export function buildV2EvalFixtures(userId: string, now: Timestamp = Timestamp.n
         { id: 'acc_gcash', userId, name: 'GCash', type: 'wallet', class: 'asset', balance: 5000, isGroupHeader: false, isDefault: false, color: '#39C5CF', updatedAt: now },
         { id: 'acc_maya', userId, name: 'Maya', type: 'wallet', class: 'asset', balance: 10000, isGroupHeader: false, isDefault: false, color: '#BC8CFF', updatedAt: now },
         { id: 'acc_cash', userId, name: 'Cash on Hand', type: 'cash', class: 'asset', balance: 2000, isGroupHeader: false, isDefault: false, color: '#3FB950', updatedAt: now },
-        { id: 'acc_bpi_cc', userId, name: 'BPI Amore Visa', type: 'credit', class: 'liability', balance: 4500, creditLimit: 100000, statementClosingDay: 15, paymentDueDay: 5, isGroupHeader: false, isDefault: false, color: '#F85149', updatedAt: now }
+        { id: 'acc_bpi_cc', userId, name: 'BPI Amore Visa', type: 'credit', class: 'liability', balance: 4500, creditLimit: 100000, statementClosingDay: 15, paymentDueDay: 5, isGroupHeader: false, isDefault: false, color: '#F85149', updatedAt: now },
+        { id: 'acc_empty_group', userId, name: 'Empty Vault Group', type: 'bank', class: 'asset', balance: 0, isGroupHeader: true, isDefault: false, color: '#8B949E', updatedAt: now }
     ];
 
     const categories = [
@@ -127,7 +129,8 @@ export function buildV2EvalFixtures(userId: string, now: Timestamp = Timestamp.n
     const debt_records = [
         { id: 'debt-sample-01', userId, contactId: 'sarah_chen', contactName: 'Sarah Chen', type: 'receivable', amount: 1000, amountSettled: 0, remainingAmount: 1000, status: 'pending', updatedAt: now },
         { id: 'debt-sample-02', userId, contactId: 'marco_reyes', contactName: 'Marco Reyes', type: 'payable', amount: 1500, amountSettled: 0, remainingAmount: 1500, status: 'pending', updatedAt: now },
-        { id: 'debt-settled-01', userId, contactId: 'elena_cruz', contactName: 'Elena Cruz', type: 'receivable', amount: 800, amountSettled: 800, remainingAmount: 0, status: 'settled', updatedAt: now }
+        { id: 'debt-settled-01', userId, contactId: 'elena_cruz', contactName: 'Elena Cruz', type: 'receivable', amount: 800, amountSettled: 800, remainingAmount: 0, status: 'settled', updatedAt: now },
+        { id: 'debt-split-unsettled-01', userId, contactId: 'sarah_chen', contactName: 'Sarah Chen', type: 'receivable', amount: 300, amountSettled: 0, remainingAmount: 300, status: 'pending', isSplitItem: true, transactionId: 'tx-split-receivable-01', accountId: 'acc_maya', accountName: 'Maya', updatedAt: now }
     ];
 
     const transactions = [
@@ -150,7 +153,30 @@ export function buildV2EvalFixtures(userId: string, now: Timestamp = Timestamp.n
             ],
             updatedAt: now
         },
-        { id: 'tx-cc-01', userId, amount: 1200, type: 'expense', category: 'Coffee & Cafes', categoryId: 'cat_food_coffee', account: 'BPI Amore Visa', accountId: 'acc_bpi_cc', merchant: 'Starbucks', date: now, updatedAt: now }
+        { id: 'tx-cc-01', userId, amount: 1200, type: 'expense', category: 'Coffee & Cafes', categoryId: 'cat_food_coffee', account: 'BPI Amore Visa', accountId: 'acc_bpi_cc', merchant: 'Starbucks', date: now, updatedAt: now },
+        { id: 'tx-debt-settled-01', userId, amount: 800, type: 'expense', category: 'Debt / Receivable', account: 'Maya', accountId: 'acc_maya', debtRecordId: 'debt-settled-01', debtType: 'receivable', contactId: 'elena_cruz', contactName: 'Elena Cruz', date: now, updatedAt: now },
+        {
+            id: 'tx-split-receivable-01',
+            userId,
+            amount: 900,
+            type: 'expense',
+            category: 'Food & Dining',
+            categoryId: 'cat_food',
+            account: 'Maya',
+            accountId: 'acc_maya',
+            merchant: 'Wildflour',
+            date: now,
+            linkedDebtRecordIds: ['debt-split-unsettled-01'],
+            categorySplits: [
+                { category: 'Food & Dining', categoryId: 'cat_food', amount: 600 },
+                { category: 'Debt / Receivable', amount: 300, isReceivable: true, contactId: 'sarah_chen', contactName: 'Sarah Chen', debtRecordId: 'debt-split-unsettled-01' }
+            ],
+            updatedAt: now
+        },
+        { id: 'tx-transfer-parent-01', userId, amount: 1000, type: 'transfer', category: 'Transfer', account: 'Maya', accountId: 'acc_maya', toAccount: 'BPI - Savings', toAccountId: 'acc_bpi_savings', feeTransactionId: 'tx-transfer-fee-01', feeAmount: 15, feeCategory: 'Transaction Fees', date: now, updatedAt: now },
+        { id: 'tx-transfer-fee-01', userId, amount: 15, type: 'expense', category: 'Transaction Fees', account: 'Maya', accountId: 'acc_maya', transferFeeParentId: 'tx-transfer-parent-01', transferLegRole: 'fee', date: now, updatedAt: now },
+        { id: 'tx-escrow-consumed-01', userId, amount: 128, type: 'income', category: 'Subscription Escrow', account: 'BPI - Personal', accountId: 'acc_bpi_personal', contactId: 'elena_cruz', escrowPoolId: 'pool-yt-family', escrowEntryId: 'escrow-dep-consumed-01', escrowEntryType: 'deposit', date: now, updatedAt: now },
+        { id: 'tx-old-march-01', userId, amount: 420, type: 'expense', category: 'Food & Dining', categoryId: 'cat_food', account: 'Cash on Hand', accountId: 'acc_cash', merchant: 'Ramen Nagi', date: Timestamp.fromDate(createTzDate(2026, 3, 15, 12, 0, 0, 0, 'Asia/Manila')), updatedAt: now }
     ];
 
     const subscription_pools = [
@@ -167,6 +193,22 @@ export function buildV2EvalFixtures(userId: string, now: Timestamp = Timestamp.n
                 { contactId: 'elena_cruz', contactName: 'Elena Cruz', monthlyShare: 64, escrowBalance: 64 }
             ],
             totalEscrowBalance: 256,
+            updatedAt: now
+        }
+    ];
+
+    const escrow_entries = [
+        {
+            id: 'escrow-dep-consumed-01',
+            userId,
+            poolId: 'pool-yt-family',
+            type: 'deposit',
+            amount: 128,
+            contactId: 'elena_cruz',
+            contactName: 'Elena Cruz',
+            accountId: 'acc_bpi_personal',
+            transactionId: 'tx-escrow-consumed-01',
+            date: now,
             updatedAt: now
         }
     ];
@@ -190,6 +232,7 @@ export function buildV2EvalFixtures(userId: string, now: Timestamp = Timestamp.n
         debt_records,
         transactions,
         subscription_pools,
+        escrow_entries,
         investment_categories,
         investments,
         investment_logs

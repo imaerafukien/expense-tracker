@@ -11,7 +11,9 @@ import {
     CreateContactSchema,
     GetDebtsSchema,
     RecordDebtSchema,
-    roundCentavos
+    roundCentavos,
+    calculateSettlementReversal,
+    calculateDebtSettlementEdit
 } from '../tools/index.js';
 
 interface TestResult {
@@ -224,6 +226,100 @@ async function runContactsDebtsTests() {
     } catch (err: unknown) {
         results.push({
             name: 'Balance Delta: Receivable (+amount) vs Payable (-amount)',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // Test 8: calculateSettlementReversal status transitions (settled -> partial -> pending)
+    try {
+        const revToPartial = calculateSettlementReversal(
+            { amount: 1000, amountSettled: 1000, remainingAmount: 0 },
+            400
+        );
+        const revToPending = calculateSettlementReversal(
+            { amount: 1000, amountSettled: 400, remainingAmount: 600 },
+            400
+        );
+        const revClamped = calculateSettlementReversal(
+            { amount: 500, amountSettled: 200, remainingAmount: 300 },
+            250
+        );
+
+        const passed =
+            revToPartial.newAmountSettled === 600 &&
+            revToPartial.newRemainingAmount === 400 &&
+            revToPartial.newStatus === 'partial' &&
+            revToPending.newAmountSettled === 0 &&
+            revToPending.newRemainingAmount === 1000 &&
+            revToPending.newStatus === 'pending' &&
+            revClamped.newAmountSettled === 0 &&
+            revClamped.newRemainingAmount === 500 &&
+            revClamped.newStatus === 'pending';
+
+        results.push({
+            name: 'calculateSettlementReversal: settled->partial->pending',
+            passed,
+            details: passed
+                ? 'Verified settled->partial, partial->pending, and clamped reversal bounds'
+                : `Unexpected reversal: partial=${JSON.stringify(revToPartial)}, pending=${JSON.stringify(revToPending)}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'calculateSettlementReversal: settled->partial->pending',
+            passed: false,
+            details: `Exception: ${err instanceof Error ? err.message : String(err)}`
+        });
+    }
+
+    // Test 9: calculateDebtSettlementEdit headroom validation & status sync
+    try {
+        const validIncrease = calculateDebtSettlementEdit(
+            { amount: 1000, amountSettled: 400, remainingAmount: 600 },
+            400,
+            1000
+        );
+        const validDecrease = calculateDebtSettlementEdit(
+            { amount: 1000, amountSettled: 1000, remainingAmount: 0 },
+            600,
+            250
+        );
+        const overHeadroom = calculateDebtSettlementEdit(
+            { amount: 1000, amountSettled: 700, remainingAmount: 300 },
+            400,
+            701
+        );
+        const nonPositive = calculateDebtSettlementEdit(
+            { amount: 1000, amountSettled: 400, remainingAmount: 600 },
+            400,
+            0
+        );
+
+        const passed =
+            validIncrease.isValid &&
+            validIncrease.newAmountSettled === 1000 &&
+            validIncrease.newRemainingAmount === 0 &&
+            validIncrease.newStatus === 'settled' &&
+            validIncrease.maxAllowablePayment === 1000 &&
+            validDecrease.isValid &&
+            validDecrease.newAmountSettled === 650 &&
+            validDecrease.newRemainingAmount === 350 &&
+            validDecrease.newStatus === 'partial' &&
+            !overHeadroom.isValid &&
+            overHeadroom.maxAllowablePayment === 700 &&
+            Boolean(overHeadroom.error?.includes('headroom')) &&
+            !nonPositive.isValid;
+
+        results.push({
+            name: 'calculateDebtSettlementEdit: headroom & status sync',
+            passed,
+            details: passed
+                ? 'Verified valid increase/decrease, headroom rejection, and non-positive rejection'
+                : `Unexpected edit result: inc=${JSON.stringify(validIncrease)}, over=${JSON.stringify(overHeadroom)}`
+        });
+    } catch (err: unknown) {
+        results.push({
+            name: 'calculateDebtSettlementEdit: headroom & status sync',
             passed: false,
             details: `Exception: ${err instanceof Error ? err.message : String(err)}`
         });
