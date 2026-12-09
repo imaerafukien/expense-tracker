@@ -449,16 +449,50 @@ export class ExpenseTrackerAgentApp {
     }
 }
 
-// Global Singleton Application Instance
+// Global Singleton Application Instance & Single-Flight Boot Promise
 let globalAppInstance: ExpenseTrackerAgentApp | null = null;
+let globalInitPromise: Promise<ExpenseTrackerAgentApp> | null = null;
+let agentAppFactory: () => ExpenseTrackerAgentApp = () => new ExpenseTrackerAgentApp();
 
 /**
- * @purpose Returns the global singleton instance of the Expense Tracker agent application.
+ * @purpose Returns the global singleton instance of the Expense Tracker agent application,
+ *          coalescing concurrent cold-start initialization into a single in-flight promise.
+ * @invariant At most one initialize() call runs concurrently; rejected boots clear globalInitPromise for clean retry.
+ * @sideEffects Lazily instantiates and initializes ExpenseTrackerAgentApp on first call.
  */
 export async function getExpenseAgentApp(): Promise<ExpenseTrackerAgentApp> {
-    if (!globalAppInstance) {
-        globalAppInstance = new ExpenseTrackerAgentApp();
-        await globalAppInstance.initialize();
+    if (globalAppInstance) {
+        return globalAppInstance;
     }
-    return globalAppInstance;
+
+    if (!globalInitPromise) {
+        const instance = agentAppFactory();
+        globalInitPromise = instance
+            .initialize()
+            .then(() => {
+                globalAppInstance = instance;
+                return instance;
+            })
+            .catch((err) => {
+                globalInitPromise = null;
+                throw err;
+            });
+    }
+
+    return globalInitPromise;
+}
+
+/**
+ * @purpose Clears cached singleton instance and in-flight init promise for isolated unit tests.
+ */
+export function resetExpenseAgentAppForTesting(): void {
+    globalAppInstance = null;
+    globalInitPromise = null;
+}
+
+/**
+ * @purpose Overrides the ExpenseTrackerAgentApp constructor factory for deterministic boot tests.
+ */
+export function setAgentAppFactoryForTesting(factory: (() => ExpenseTrackerAgentApp) | null): void {
+    agentAppFactory = factory ?? (() => new ExpenseTrackerAgentApp());
 }

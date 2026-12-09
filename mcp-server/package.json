@@ -11,7 +11,7 @@
     "evals": "tsx src/test-evals.ts --tier smoke",
     "evals:domain": "tsx src/test-evals.ts --domain",
     "evals:all": "tsx src/test-evals.ts --all",
-    "test:unit": "tsx src/analytics/test-analytics.ts && tsx src/tests/test-contacts-debts.ts && tsx src/tests/anti-abuse.test.ts && tsx src/tests/test-staging.ts && tsx src/tests/test-transactions-lifecycle.ts && tsx src/tests/test-voice-transcription.ts",
+    "test:unit": "tsx src/analytics/test-analytics.ts && tsx src/tests/test-contacts-debts.ts && tsx src/tests/anti-abuse.test.ts && tsx src/tests/test-staging.ts && tsx src/tests/test-transactions-lifecycle.ts && tsx src/tests/test-voice-transcription.ts && tsx src/tests/test-tool-registry.ts && tsx src/tests/test-agent-boot.ts && tsx src/tests/test-eval-helpers.ts",
     "test:security": "tsx src/tests/anti-abuse.test.ts",
     "reset:usage": "tsx src/scripts/reset-usage.ts"
   },
@@ -25,7 +25,8 @@
     "express": "^4.21.2",
     "firebase-admin": "^13.1.0",
     "js-yaml": "^5.4.2",
-    "zod": "^3.24.2"
+    "zod": "^3.24.2",
+    "zod-to-json-schema": "^3.25.1"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",

@@ -43,8 +43,11 @@ interface Message {
     text: string;
     toolsExecuted?: string[];
     stagedAction?: StagedActionDto;
+    retryPrompt?: string;
     timestamp?: number;
 }
+
+const VOICE_DUPLICATE_WINDOW_MS = 1500;
 
 interface AiChatDrawerProps {
     isOpen: boolean;
@@ -175,8 +178,10 @@ export default function AiChatDrawer({
     const isLoadingRef = useRef(isLoading);
     isLoadingRef.current = isLoading;
 
-    // Track the last consumed prompt to guarantee single execution per prompt event
+    // Track the last consumed prompt, recent voice transcript, and manual mic clicks
     const handledPromptRef = useRef<string | null>(null);
+    const lastVoiceTranscriptRef = useRef<{ text: string; timestamp: number } | null>(null);
+    const manualVoiceTriggerRef = useRef(false);
 
     // Auto-scroll to bottom of chat
     const scrollToBottom = useCallback((smooth = true) => {
@@ -341,6 +346,10 @@ export default function AiChatDrawer({
         const userText = rawText.trim();
         if (!userText || isLoadingRef.current) return;
 
+        isLoadingRef.current = true;
+        if (autoSubmitVoice) {
+            onAutoSubmitConsumed?.();
+        }
         const currentMessages = messagesRef.current;
         const updatedMessages: Message[] = [...currentMessages, { role: 'user', text: userText, timestamp: Date.now() }];
         setMessages(updatedMessages);
@@ -374,16 +383,17 @@ export default function AiChatDrawer({
             // update prior messages containing those staged actions so their buttons are disabled and marked confirmed.
             const resolvedIds = new Set(data.resolvedActionIds || []);
             const finalUpdatedMessages = updatedMessages.map(m => {
-                if (m.stagedAction && (resolvedIds.has(m.stagedAction.id) || (data.resolvedActionIds && data.resolvedActionIds.length > 0 && m.stagedAction.status === 'pending'))) {
-                    return {
-                        ...m,
+                let next = m.retryPrompt ? { ...m, retryPrompt: undefined } : m;
+                if (next.stagedAction && (resolvedIds.has(next.stagedAction.id) || (data.resolvedActionIds && data.resolvedActionIds.length > 0 && next.stagedAction.status === 'pending'))) {
+                    next = {
+                        ...next,
                         stagedAction: {
-                            ...m.stagedAction,
+                            ...next.stagedAction,
                             status: 'confirmed' as const
                         }
                     };
                 }
-                return m;
+                return next;
             });
 
             setMessages([...finalUpdatedMessages, {
@@ -396,9 +406,14 @@ export default function AiChatDrawer({
         } catch (error: unknown) {
             console.error('Chat error:', error);
             let errText = 'Sorry, I encountered an issue connecting to the AI co-pilot service.';
+            let retryPrompt: string | undefined;
             if (error instanceof ApiError) {
                 if (error.isTimeout) {
-                    errText = 'The AI co-pilot request timed out. Please try again.';
+                    errText = 'The AI co-pilot request timed out. Tap Retry message below to send it again.';
+                    retryPrompt = userText;
+                } else if (error.status === 429) {
+                    errText = error.message || 'The AI co-pilot is temporarily busy (rate limit). Wait a moment and tap Retry message.';
+                    retryPrompt = userText;
                 } else if (error.isUnauthorized) {
                     errText = 'Your session has expired. Please refresh the page and log in again.';
                 } else {
@@ -407,17 +422,57 @@ export default function AiChatDrawer({
             } else if (error instanceof Error) {
                 errText = error.message;
             }
-            setMessages([...updatedMessages, { role: 'model', text: `⚠️ ${errText}`, timestamp: Date.now() }]);
+            setMessages([...updatedMessages, { role: 'model', text: `⚠️ ${errText}`, retryPrompt, timestamp: Date.now() }]);
         } finally {
+            isLoadingRef.current = false;
             setIsLoading(false);
         }
-    }, [user]);
+    }, [user, autoSubmitVoice, onAutoSubmitConsumed]);
+
+    const handleRetryMessage = useCallback((msgIndex: number, prompt: string) => {
+        if (isLoadingRef.current) return;
+        const current = messagesRef.current;
+        const hasOrphanedUserTurn =
+            msgIndex > 0 &&
+            current[msgIndex - 1]?.role === 'user' &&
+            current[msgIndex - 1]?.text.trim() === prompt.trim();
+
+        const cleanedMessages = current.reduce<Message[]>((acc, m, idx) => {
+            if (hasOrphanedUserTurn && idx === msgIndex - 1) {
+                return acc;
+            }
+            if (idx === msgIndex) {
+                acc.push({ ...m, retryPrompt: undefined });
+                return acc;
+            }
+            acc.push(m);
+            return acc;
+        }, []);
+
+        messagesRef.current = cleanedMessages;
+        setMessages(cleanedMessages);
+        void sendUserMessage(prompt);
+    }, [sendUserMessage]);
 
     const handleVoiceTranscribed = (text: string) => {
         const trimmed = text.trim();
         if (!trimmed) return;
-        if (autoSubmitVoice && !input.trim() && !pendingReceipt) {
+
+        const isManualTrigger = manualVoiceTriggerRef.current;
+        manualVoiceTriggerRef.current = false;
+
+        if (autoSubmitVoice) {
             onAutoSubmitConsumed?.();
+        }
+
+        const now = Date.now();
+        const lastVoice = lastVoiceTranscriptRef.current;
+        if (lastVoice && lastVoice.text === trimmed && now - lastVoice.timestamp < VOICE_DUPLICATE_WINDOW_MS) {
+            return;
+        }
+        lastVoiceTranscriptRef.current = { text: trimmed, timestamp: now };
+
+        if (autoSubmitVoice && !isManualTrigger && !input.trim() && !pendingReceipt && !isLoadingRef.current) {
             sendUserMessage(trimmed);
             return;
         }
@@ -614,6 +669,7 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
     useEffect(() => {
         if (!isOpen) {
             handledPromptRef.current = null;
+            lastVoiceTranscriptRef.current = null;
             return;
         }
 
@@ -630,11 +686,26 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
     // Clean up pending receipt preview and selection when drawer is closed
     useEffect(() => {
         if (!isOpen) {
+            manualVoiceTriggerRef.current = false;
             revokePendingPreview();
             setPendingReceipt(null);
             setReceiptAccountId('');
+        } else if (autoRecordVoice) {
+            manualVoiceTriggerRef.current = false;
         }
-    }, [isOpen, revokePendingPreview]);
+    }, [isOpen, autoRecordVoice, revokePendingPreview]);
+
+    // Clear one-shot autoSubmitVoice if the user cancels 1-tap recording with Escape
+    useEffect(() => {
+        if (!isOpen || !autoSubmitVoice) return;
+        const handleEscape = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                onAutoSubmitConsumed?.();
+            }
+        };
+        window.addEventListener('keydown', handleEscape);
+        return () => window.removeEventListener('keydown', handleEscape);
+    }, [isOpen, autoSubmitVoice, onAutoSubmitConsumed]);
 
     // Mount-only cleanup to revoke pending preview URL on unmount
     useEffect(() => {
@@ -754,6 +825,20 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                                 <div className="ai-message-bubble">
                                     <CopilotMarkdown content={msg.text} />
                                 </div>
+
+                                {msg.retryPrompt && (
+                                    <div className="ai-staged-actions">
+                                        <button
+                                            type="button"
+                                            className="ai-starter-chip"
+                                            disabled={isLoading}
+                                            onClick={() => handleRetryMessage(index, msg.retryPrompt!)}
+                                        >
+                                            <RotateCcw size={13} />
+                                            <span>Retry message</span>
+                                        </button>
+                                    </div>
+                                )}
 
                                 {/* Executed Tool Tags (Transparent Deterministic Grounding) */}
                                 {msg.toolsExecuted && msg.toolsExecuted.length > 0 && (
@@ -907,14 +992,26 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                             title="Capture or attach receipt photo"
                             disabled={isLoading || isProcessingReceipt}
                         />
-                        <VoiceInputButton
-                            onTranscribed={handleVoiceTranscribed}
-                            hints={hints}
-                            title="Dictate to Copilot (Voice input)"
-                            autoStart={autoRecordVoice}
-                            onAutoStartConsumed={onAutoRecordConsumed}
-                            disabled={isLoading || isProcessingReceipt}
-                        />
+                        <span
+                            style={{ display: 'contents' }}
+                            onClickCapture={(e) => {
+                                if (e.currentTarget.querySelector('button[aria-pressed="false"]')) {
+                                    manualVoiceTriggerRef.current = true;
+                                    if (autoSubmitVoice) {
+                                        onAutoSubmitConsumed?.();
+                                    }
+                                }
+                            }}
+                        >
+                            <VoiceInputButton
+                                onTranscribed={handleVoiceTranscribed}
+                                hints={hints}
+                                title="Dictate to Copilot (Voice input)"
+                                autoStart={autoRecordVoice}
+                                onAutoStartConsumed={onAutoRecordConsumed}
+                                disabled={isLoading || isProcessingReceipt}
+                            />
+                        </span>
                         <textarea
                             ref={textareaRef}
                             rows={1}

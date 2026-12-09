@@ -3,5 +3,7 @@
   "pacingDelayMs": 3500,
   "maxRetries": 5,
   "testUserId": "eval-test-user-001",
-  "suitesDir": "evals/suites"
+  "suitesDir": "evals/suites",
+  "fixtureVersion": "v2",
+  "resetFixturesPerRun": true
 }

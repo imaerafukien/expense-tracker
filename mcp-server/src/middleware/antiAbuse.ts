@@ -4,7 +4,7 @@
  *
  * @primitive Anti-Abuse Defense Shield
  *
- * @invariant 1. A user may have at most one concurrent in-flight query turn.
+ * @invariant 1. A user may have at most one concurrent in-flight query turn per endpoint bucket.
  * @invariant 2. Rapid bursts exceeding burst and rate limits must be rejected with HTTP 429.
  * @invariant 3. Three abuse strikes trigger a temporary 3-minute suspension and security alert.
  *
@@ -29,11 +29,28 @@ import { publishSecurityAlert } from '../services/telemetry.js';
 // cleanup interval evicts stale entries every 2 minutes.
 // -----------------------------------------------------------------------------
 
-// Active in-flight queries by userId (Mutex for concurrency lock)
+/**
+ * @purpose Endpoint bucket identifiers isolating turn mutexes and cooldowns across independent UX flows.
+ */
+export type AntiAbuseBucket = 'voice_transcription' | 'receipt_scan' | 'agent_chat' | 'action_staging' | 'mcp';
+
+/**
+ * @purpose Default anti-abuse bucket applied when callers omit an explicit bucket.
+ */
+export const DEFAULT_ANTI_ABUSE_BUCKET: AntiAbuseBucket = 'agent_chat';
+
+// Active in-flight queries keyed by `${userId}:${bucket}` (Mutex for concurrency lock)
 const activeTurns = new Set<string>();
 
-// Last completed query timestamp by userId (for 500ms human interval guard)
+// Last completed query timestamp keyed by `${userId}:${bucket}` (for 500ms inter-turn cooldown per bucket)
 const lastTurnCompletion = new Map<string, number>();
+
+/**
+ * @purpose Computes the bucket-scoped key for in-flight turn locks and cooldown timestamps.
+ */
+function getTurnKey(userId: string, bucket: AntiAbuseBucket): string {
+    return `${userId}:${bucket}`;
+}
 
 // Sliding window request timestamps by userId (for rate limiter)
 const userRequestTimestamps = new Map<string, number[]>();
@@ -55,9 +72,9 @@ setInterval(() => {
     const now = Date.now();
 
     // Prune stale turn completion timestamps
-    for (const [userId, timestamp] of lastTurnCompletion) {
+    for (const [turnKey, timestamp] of lastTurnCompletion) {
         if (now - timestamp > STALE_ENTRY_TTL_MS) {
-            lastTurnCompletion.delete(userId);
+            lastTurnCompletion.delete(turnKey);
         }
     }
 
@@ -128,7 +145,7 @@ export function isUserSuspended(userId: string): { suspended: boolean; remaining
 
 /**
  * @purpose Records an out-of-scope or injection strike against a user.
- *          3 strikes within 10 minutes triggers a 15-minute suspension and a Pub/Sub alert.
+ *          3 strikes within 10 minutes triggers a 3-minute suspension and a Pub/Sub alert.
  */
 export async function recordAbuseStrike(
     userId: string,
@@ -160,7 +177,7 @@ export async function recordAbuseStrike(
             details: {
                 strikes: existing.count,
                 reason,
-                actionTaken: '15_MINUTE_TEMPORARY_SUSPENSION'
+                actionTaken: '3_MINUTE_TEMPORARY_SUSPENSION'
             }
         });
         return true; // Newly suspended
@@ -171,22 +188,24 @@ export async function recordAbuseStrike(
 }
 
 /**
- * @purpose Attempts to acquire the in-flight mutex lock for a user's turn.
+ * @purpose Attempts to acquire the in-flight mutex lock for a user's turn in the specified bucket.
  */
-export function acquireInFlightTurn(userId: string): boolean {
-    if (activeTurns.has(userId)) {
+export function acquireInFlightTurn(userId: string, bucket: AntiAbuseBucket = DEFAULT_ANTI_ABUSE_BUCKET): boolean {
+    const turnKey = getTurnKey(userId, bucket);
+    if (activeTurns.has(turnKey)) {
         return false;
     }
-    activeTurns.add(userId);
+    activeTurns.add(turnKey);
     return true;
 }
 
 /**
- * @purpose Releases the in-flight mutex lock and records completion timestamp.
+ * @purpose Releases the in-flight mutex lock and records completion timestamp for the specified bucket.
  */
-export function releaseInFlightTurn(userId: string): void {
-    activeTurns.delete(userId);
-    lastTurnCompletion.set(userId, Date.now());
+export function releaseInFlightTurn(userId: string, bucket: AntiAbuseBucket = DEFAULT_ANTI_ABUSE_BUCKET): void {
+    const turnKey = getTurnKey(userId, bucket);
+    activeTurns.delete(turnKey);
+    lastTurnCompletion.set(turnKey, Date.now());
 }
 
 /**
@@ -238,15 +257,18 @@ export function checkPayloadLimits(body: Record<string, unknown> | null | undefi
 }
 
 /**
- * @purpose Evaluates sliding window rate limits and typing delays for a user.
+ * @purpose Evaluates bucket-scoped concurrency/cooldown guards and user-global sliding window rate limits.
+ * @invariant Concurrency and 500ms cooldowns isolate per `${userId}:${bucket}`; quotas and suspensions remain user-global.
  */
 export function checkRateLimits(
     userId: string,
-    _clientIp?: string
+    _clientIp?: string,
+    bucket: AntiAbuseBucket = DEFAULT_ANTI_ABUSE_BUCKET
 ): { allowed: boolean; status?: number; error?: string; alertType?: 'ALERT_BOT_CONCURRENCY_BURST' | 'ALERT_RATE_LIMIT_EXCEEDED' } {
     const now = Date.now();
+    const turnKey = getTurnKey(userId, bucket);
 
-    // 1. Check if user is suspended
+    // 1. Check if user is suspended (global across all buckets)
     const suspension = isUserSuspended(userId);
     if (suspension.suspended) {
         return {
@@ -256,8 +278,8 @@ export function checkRateLimits(
         };
     }
 
-    // 2. In-Flight Turn Lock (Anti-Concurrency Flooding)
-    if (activeTurns.has(userId)) {
+    // 2. In-Flight Turn Lock (Anti-Concurrency Flooding per bucket)
+    if (activeTurns.has(turnKey)) {
         return {
             allowed: false,
             status: 429,
@@ -266,8 +288,8 @@ export function checkRateLimits(
         };
     }
 
-    // 3. Minimum Turn Interval (1.5s human typing delay guard)
-    const lastCompleted = lastTurnCompletion.get(userId);
+    // 3. Minimum Turn Interval (500ms inter-turn cooldown per bucket)
+    const lastCompleted = lastTurnCompletion.get(turnKey);
     if (lastCompleted && now - lastCompleted < MIN_INTER_TURN_INTERVAL_MS) {
         return {
             allowed: false,
@@ -276,7 +298,7 @@ export function checkRateLimits(
         };
     }
 
-    // 4. Sliding Window Rate Limiting (Max 5 req/min, Max 2 req/10s)
+    // 4. Sliding Window Rate Limiting (Max 25 req/min, Max 6 req/10s — shared user-global)
     let timestamps = userRequestTimestamps.get(userId) || [];
     timestamps = timestamps.filter(t => now - t < 60_000); // Keep last 60 seconds
 
@@ -311,71 +333,80 @@ export function checkRateLimits(
 // -----------------------------------------------------------------------------
 
 /**
- * @purpose Express middleware applying multi-tier anti-abuse defenses, turn locking, and automated Pub/Sub alert dispatching.
+ * @purpose Express middleware factory applying bucket-scoped concurrency locks, user-global rate limits,
+ *          payload guards, and automated Pub/Sub alert dispatching.
+ * @sideEffects Acquires and releases per-bucket turn locks; emits Pub/Sub security alerts on violations.
  */
-export async function antiAbuseMiddleware(
-    req: AuthenticatedRequest,
-    res: Response,
-    next: NextFunction
-): Promise<void> {
-    const userId = req.userId;
-    if (!userId) {
-        res.status(401).json({ error: 'Authentication required before abuse verification.' });
-        return;
-    }
-
-    const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || 'unknown';
-
-    // 1. Payload validation
-    const payloadCheck = checkPayloadLimits(req.body);
-    if (!payloadCheck.allowed) {
-        const isInjection = payloadCheck.error?.includes('disallowed prompt pattern');
-        if (isInjection) {
-            await recordAbuseStrike(userId, 'PROMPT_INJECTION_PATTERN', 2, clientIp);
+export function antiAbuseMiddleware(
+    bucket: AntiAbuseBucket = DEFAULT_ANTI_ABUSE_BUCKET
+): (req: AuthenticatedRequest, res: Response, next: NextFunction) => Promise<void> {
+    return async (
+        req: AuthenticatedRequest,
+        res: Response,
+        next: NextFunction
+    ): Promise<void> => {
+        const userId = req.userId;
+        if (!userId) {
+            res.status(401).json({ error: 'Authentication required before abuse verification.' });
+            return;
         }
 
-        await publishSecurityAlert({
-            alertType: isInjection ? 'ALERT_PROMPT_INJECTION_PROBE' : 'ALERT_MALICIOUS_PAYLOAD',
-            timestamp: new Date().toISOString(),
-            userId,
-            severity: 'WARNING',
-            clientIp,
-            details: { error: payloadCheck.error }
-        });
+        const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || 'unknown';
 
-        res.status(400).json({ error: payloadCheck.error });
-        return;
-    }
+        // 1. Payload validation
+        const payloadCheck = checkPayloadLimits(req.body);
+        if (!payloadCheck.allowed) {
+            const isInjection = payloadCheck.error?.includes('disallowed prompt pattern');
+            if (isInjection) {
+                await recordAbuseStrike(userId, 'PROMPT_INJECTION_PATTERN', 2, clientIp);
+            }
 
-    // 2. Rate and concurrency checks
-    const rateCheck = checkRateLimits(userId, clientIp);
-    if (!rateCheck.allowed) {
-        if (rateCheck.alertType) {
             await publishSecurityAlert({
-                alertType: rateCheck.alertType,
+                alertType: isInjection ? 'ALERT_PROMPT_INJECTION_PROBE' : 'ALERT_MALICIOUS_PAYLOAD',
                 timestamp: new Date().toISOString(),
                 userId,
                 severity: 'WARNING',
                 clientIp,
-                details: { error: rateCheck.error }
+                details: { bucket, error: payloadCheck.error }
             });
+
+            res.status(400).json({ error: payloadCheck.error });
+            return;
         }
-        res.status(rateCheck.status || 429).json({ error: rateCheck.error });
-        return;
-    }
 
-    // 3. Lock this user's turn
-    acquireInFlightTurn(userId);
+        // 2. Rate and concurrency checks
+        const rateCheck = checkRateLimits(userId, clientIp, bucket);
+        if (!rateCheck.allowed) {
+            if (rateCheck.alertType) {
+                await publishSecurityAlert({
+                    alertType: rateCheck.alertType,
+                    timestamp: new Date().toISOString(),
+                    userId,
+                    severity: 'WARNING',
+                    clientIp,
+                    details: { bucket, error: rateCheck.error }
+                });
+            }
+            res.status(rateCheck.status || 429).json({ error: rateCheck.error });
+            return;
+        }
 
-    // Release turn lock when response finishes or closes
-    const releaseLock = () => {
-        releaseInFlightTurn(userId);
-        res.removeListener('finish', releaseLock);
-        res.removeListener('close', releaseLock);
+        // 3. Lock this user's turn for the active bucket
+        acquireInFlightTurn(userId, bucket);
+
+        // Release turn lock once when response finishes or closes
+        let released = false;
+        const releaseLock = () => {
+            if (released) return;
+            released = true;
+            releaseInFlightTurn(userId, bucket);
+            res.removeListener('finish', releaseLock);
+            res.removeListener('close', releaseLock);
+        };
+
+        res.on('finish', releaseLock);
+        res.on('close', releaseLock);
+
+        next();
     };
-
-    res.on('finish', releaseLock);
-    res.on('close', releaseLock);
-
-    next();
 }
