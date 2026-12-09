@@ -10,7 +10,7 @@
  * @whyNot decompose: End-to-end integration test suite verifying transaction, split, and balance lifecycle invariants.
  */
 
-import { Timestamp } from 'firebase-admin/firestore';
+import { Timestamp, FieldValue } from 'firebase-admin/firestore';
 import {
     GetTransactionsSchema,
     UpdateTransactionSchema,
@@ -39,7 +39,14 @@ import { roundCentavos } from '../tools/contacts.js';
 import {
     handleAddTransaction,
     setIndexFirestoreDbForTesting,
-    resetIndexFirestoreDbForTesting
+    resetIndexFirestoreDbForTesting,
+    getTransactionAccountDeltas,
+    mergeAccountDeltas,
+    assertLeafAccountDoc,
+    isGroupHeaderAccount,
+    handleGetAccounts,
+    setAccountsDbForTesting,
+    resetAccountsDbForTesting
 } from '../tools/index.js';
 import {
     enrichAccountsWithHierarchy,
@@ -47,11 +54,76 @@ import {
     resolveAccountFromList,
     type AccountDoc
 } from '../tools/accounts.js';
+import { createTzDate } from '../analytics/timeframes.js';
 
 interface TestResult {
     name: string;
     passed: boolean;
     details: string;
+}
+
+/**
+ * @purpose Deep-clones mock Firestore payloads while preserving Firestore Timestamp instances.
+ */
+function cloneMockData<T>(value: T): T {
+    if (value === null || value === undefined || typeof value !== 'object') {
+        return value;
+    }
+    if (value instanceof Timestamp) {
+        return new Timestamp(value.seconds, value.nanoseconds) as unknown as T;
+    }
+    if (value instanceof Date) {
+        return new Date(value.getTime()) as unknown as T;
+    }
+    if (Array.isArray(value)) {
+        return value.map(item => cloneMockData(item)) as unknown as T;
+    }
+    const copy: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        copy[k] = cloneMockData(v);
+    }
+    return copy as T;
+}
+
+/**
+ * @purpose Normalizes mock comparable values (Timestamp -> epoch ms, number, string) for query predicates & sorting.
+ */
+function toComparableValue(val: unknown): { kind: 'number' | 'string' | 'other'; value: number | string | unknown } {
+    if (val instanceof Timestamp) {
+        return { kind: 'number', value: val.toMillis() };
+    }
+    if (val instanceof Date) {
+        return { kind: 'number', value: val.getTime() };
+    }
+    if (typeof val === 'number') {
+        return { kind: 'number', value: val };
+    }
+    if (typeof val === 'string') {
+        return { kind: 'string', value: val };
+    }
+    return { kind: 'other', value: val };
+}
+
+function matchesMockFilter(docVal: unknown, op: string, targetVal: unknown): boolean {
+    if (op === '==') {
+        const a = toComparableValue(docVal);
+        const b = toComparableValue(targetVal);
+        if (a.kind !== b.kind) return false;
+        return a.value === b.value;
+    }
+    if (op === '>=' || op === '<=' || op === '>' || op === '<') {
+        const a = toComparableValue(docVal);
+        const b = toComparableValue(targetVal);
+        // Firestore never matches Timestamp bounds against string values (T4)
+        if (a.kind !== b.kind || (a.kind !== 'number' && a.kind !== 'string')) {
+            return false;
+        }
+        if (op === '>=') return (a.value as number | string) >= (b.value as number | string);
+        if (op === '<=') return (a.value as number | string) <= (b.value as number | string);
+        if (op === '>') return (a.value as number | string) > (b.value as number | string);
+        return (a.value as number | string) < (b.value as number | string);
+    }
+    return false;
 }
 
 // -----------------------------------------------------------------------------
@@ -65,7 +137,7 @@ class MockDocRef {
         const data = this.store.get(this.id);
         return {
             exists: !!data,
-            data: () => (data ? JSON.parse(JSON.stringify(data)) : undefined),
+            data: () => (data ? cloneMockData(data) : undefined),
             id: this.id,
             ref: this
         };
@@ -73,20 +145,23 @@ class MockDocRef {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     async set(data: any) {
-        this.store.set(this.id, JSON.parse(JSON.stringify(data)));
+        this.store.set(this.id, cloneMockData(data));
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     async update(partial: any) {
         const existing = this.store.get(this.id);
         if (!existing) throw new Error(`Document ${this.id} not found`);
-        const updated = { ...existing };
+        const deleteSentinel = FieldValue.delete();
+        const updated = cloneMockData(existing);
         for (const [key, val] of Object.entries(partial)) {
-            if (val && typeof val === 'object' && 'operand' in (val as Record<string, unknown>)) {
+            if (deleteSentinel.isEqual(val as FieldValue)) {
+                delete updated[key];
+            } else if (val && typeof val === 'object' && 'operand' in (val as Record<string, unknown>)) {
                 const operand = Number((val as { operand: number }).operand);
                 updated[key] = roundCentavos((Number(updated[key] || 0)) + operand);
             } else {
-                updated[key] = val;
+                updated[key] = cloneMockData(val);
             }
         }
         this.store.set(this.id, updated);
@@ -106,79 +181,81 @@ class MockCollectionRef {
         return new MockDocRef(this.store, docId);
     }
 
-    async get() {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const docs: any[] = [];
-        for (const [id, data] of this.store.entries()) {
-            docs.push({
-                id,
-                data: () => JSON.parse(JSON.stringify(data)),
-                ref: new MockDocRef(this.store, id)
-            });
-        }
-        return { docs, empty: docs.length === 0 };
-    }
-
-    orderBy(_field?: string, _dir?: string) {
-        return {
-            orderBy: (f?: string, d?: string) => this.orderBy(f, d),
-            limit: (n?: number) => ({
-                get: async () => {
-                    const snap = await this.get();
-                    return { ...snap, docs: typeof n === 'number' ? snap.docs.slice(0, n) : snap.docs };
+    private buildQuery(
+        filters: Array<{ field: string; op: string; value: unknown }> = [],
+        orders: Array<{ field: string; dir: string }> = [],
+        limitNum?: number
+    ) {
+        const execute = async () => {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            let entries: Array<[string, any]> = [];
+            for (const [id, data] of this.store.entries()) {
+                let match = true;
+                for (const filter of filters) {
+                    if (!matchesMockFilter(data[filter.field], filter.op, filter.value)) {
+                        match = false;
+                        break;
+                    }
                 }
-            }),
-            get: () => this.get()
+                if (match) {
+                    entries.push([id, data]);
+                }
+            }
+            if (orders.length > 0) {
+                entries = [...entries].sort(([, aData], [, bData]) => {
+                    for (const ord of orders) {
+                        const aComp = toComparableValue(aData[ord.field]);
+                        const bComp = toComparableValue(bData[ord.field]);
+                        const aVal = aComp.kind === 'number' ? Number(aComp.value) : String(aComp.value ?? '');
+                        const bVal = bComp.kind === 'number' ? Number(bComp.value) : String(bComp.value ?? '');
+                        if (aVal < bVal) return ord.dir === 'desc' ? 1 : -1;
+                        if (aVal > bVal) return ord.dir === 'desc' ? -1 : 1;
+                    }
+                    return 0;
+                });
+            }
+            if (typeof limitNum === 'number') {
+                entries = entries.slice(0, limitNum);
+            }
+            const docs = entries.map(([id, data]) => ({
+                id,
+                data: () => cloneMockData(data),
+                ref: new MockDocRef(this.store, id)
+            }));
+            return { docs, empty: docs.length === 0 };
         };
+
+        const queryObj = {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            where: (f: string, o: string, v: any) => this.buildQuery([...filters, { field: f, op: o, value: v }], orders, limitNum),
+            orderBy: (f: string, d: string = 'asc') => this.buildQuery(filters, [...orders, { field: f, dir: d }], limitNum),
+            limit: (n: number) => this.buildQuery(filters, orders, n),
+            get: execute
+        };
+        return queryObj;
     }
 
-    limit(n?: number) {
-        return {
-            get: async () => {
-                const snap = await this.get();
-                return { ...snap, docs: typeof n === 'number' ? snap.docs.slice(0, n) : snap.docs };
-            }
-        };
+    async get() {
+        return this.buildQuery().get();
+    }
+
+    orderBy(field: string, dir: string = 'asc') {
+        return this.buildQuery([], [{ field, dir }]);
+    }
+
+    limit(n: number) {
+        return this.buildQuery([], [], n);
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     where(field: string, op: string, value: any) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const filters: Array<{ field: string; op: string; value: any }> = [{ field, op, value }];
-        const query = {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            where: (f2: string, op2: string, val2: any) => {
-                filters.push({ field: f2, op: op2, value: val2 });
-                return query;
-            },
-            get: async () => {
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                const docs: any[] = [];
-                for (const [id, data] of this.store.entries()) {
-                    let match = true;
-                    for (const filter of filters) {
-                        if (filter.op === '==' && data[filter.field] !== filter.value) {
-                            match = false;
-                            break;
-                        }
-                    }
-                    if (match) {
-                        docs.push({
-                            id,
-                            data: () => JSON.parse(JSON.stringify(data)),
-                            ref: new MockDocRef(this.store, id)
-                        });
-                    }
-                }
-                return { docs, empty: docs.length === 0 };
-            }
-        };
-        return query;
+        return this.buildQuery([{ field, op, value }]);
     }
 }
 
 function createMockLifecycleFirestore() {
     const collections = new Map<string, MockCollectionRef>();
+    const updateCounts = new Map<string, number>();
 
     const getCollection = (path: string): MockCollectionRef => {
         if (!collections.has(path)) {
@@ -219,6 +296,7 @@ function createMockLifecycleFirestore() {
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
                 update: (ref: any, partial: any) => {
                     hasWritten = true;
+                    updateCounts.set(ref.id, (updateCounts.get(ref.id) || 0) + 1);
                     return ref.update(partial);
                 },
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -245,7 +323,8 @@ function createMockLifecycleFirestore() {
                 }
             };
         },
-        getCollection
+        getCollection,
+        updateCounts
     };
 
     return mockDb;
@@ -560,7 +639,8 @@ async function runTransactionsLifecycleTests() {
         });
 
         const delRes = await handleDeleteTransaction(userId, {
-            transactionId: 'tx_to_delete'
+            transactionId: 'tx_to_delete',
+            confirmed: true
         });
 
         const bpiBal = (await accountsCol.doc('acc_bpi').get()).data()?.balance;
@@ -827,7 +907,7 @@ async function runTransactionsLifecycleTests() {
         const txCol = mockDb.getCollection(`users/${userId}/transactions`);
         txCol.doc('tx_disc_01').set({
             userId,
-            date: '2026-10-15',
+            date: Timestamp.fromDate(createTzDate(2026, 10, 15, 12, 0, 0, 0, 'Asia/Manila')),
             type: 'expense',
             amount: 35000,
             category: 'Electronics',
@@ -837,7 +917,7 @@ async function runTransactionsLifecycleTests() {
         });
         txCol.doc('tx_disc_02').set({
             userId,
-            date: '2026-10-14',
+            date: Timestamp.fromDate(createTzDate(2026, 10, 14, 12, 0, 0, 0, 'Asia/Manila')),
             type: 'expense',
             amount: 450,
             category: 'Food & Dining',
@@ -847,7 +927,7 @@ async function runTransactionsLifecycleTests() {
         });
         txCol.doc('tx_disc_03').set({
             userId,
-            date: '2026-10-10',
+            date: Timestamp.fromDate(createTzDate(2026, 10, 10, 12, 0, 0, 0, 'Asia/Manila')),
             type: 'income',
             amount: 75000,
             category: 'Salary',
@@ -1190,6 +1270,855 @@ async function runTransactionsLifecycleTests() {
         });
     } finally {
         resetIndexFirestoreDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 15. AGE-54.1: STRICT LEAF-ACCOUNT & EMPTY-GROUP GUARDS
+    // -------------------------------------------------------------------------
+    try {
+        const rawGroupAccounts: AccountDoc[] = [
+            { id: 'acc_empty_grp', name: 'Empty Vault Group', type: 'bank', isGroupHeader: true, isDefault: true, balance: 0 },
+            { id: 'acc_child_shell', name: 'Children Shell', type: 'bank', children: ['c1'], balance: 0 },
+            { id: 'acc_a0_leaf', name: 'Wallet A0', type: 'wallet', balance: 500 }
+        ];
+        const enriched = enrichAccountsWithHierarchy(rawGroupAccounts);
+        const emptyGrpEnriched = enriched.find(a => a.id === 'acc_empty_grp');
+        const childShellEnriched = enriched.find(a => a.id === 'acc_child_shell');
+        const a0LeafEnriched = enriched.find(a => a.id === 'acc_a0_leaf');
+
+        const resEmptyByName = resolveAccountFromList(enriched, 'Empty Vault Group');
+        const resChildShell = resolveAccountFromList(enriched, 'acc_child_shell');
+        const resA0Leaf = resolveAccountFromList(enriched, 'Wallet A0');
+
+        const onlyGroups = enrichAccountsWithHierarchy([
+            { id: 'acc_empty_only', name: 'Empty Only', type: 'bank', isGroupHeader: true }
+        ]);
+        const resNoLeaf = resolveAccountFromList(onlyGroups, 'Unknown');
+
+        let assertLeafThrew = false;
+        try {
+            assertLeafAccountDoc({ id: 'acc_empty_grp', name: 'Empty Vault Group', isGroupHeader: true }, 'test transaction');
+        } catch {
+            assertLeafThrew = true;
+        }
+
+        const emptyDb = createMockLifecycleFirestore();
+        setAccountsDbForTesting(emptyDb);
+        const emptyGetAccounts = await handleGetAccounts(userId);
+        resetAccountsDbForTesting();
+
+        const passed =
+            emptyGrpEnriched?.isParent === true &&
+            emptyGrpEnriched?.isDefault === undefined &&
+            isGroupHeaderAccount(emptyGrpEnriched) &&
+            childShellEnriched?.isParent === true &&
+            !isGroupHeaderAccount(a0LeafEnriched!) &&
+            !resEmptyByName.account &&
+            Boolean(resEmptyByName.error?.includes('empty parent group header')) &&
+            !resChildShell.account &&
+            Boolean(resChildShell.error?.includes('empty parent group header')) &&
+            resA0Leaf.account?.id === 'acc_a0_leaf' &&
+            !resNoLeaf.account &&
+            Boolean(resNoLeaf.error?.includes('No leaf accounts are configured')) &&
+            assertLeafThrew &&
+            Array.isArray(emptyGetAccounts) &&
+            emptyGetAccounts.length === 0;
+
+        results.push({
+            name: 'AGE-54.1: Strict leaf-account & empty-group guards + empty get_accounts',
+            passed,
+            details: passed
+                ? 'Blocked isGroupHeader/children shells, stripped isDefault, resolved A0 leaf, and returned [] on empty accounts'
+                : `Failed leaf guard: emptyErr=${resEmptyByName.error}, emptyGetAccounts=${emptyGetAccounts.length}`
+        });
+    } catch (err) {
+        resetAccountsDbForTesting();
+        results.push({
+            name: 'AGE-54.1: Strict leaf-account & empty-group guards + empty get_accounts',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // 16. AGE-54.2: IN-HANDLER CONFIRMATION & ACID INVARIANTS
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        await accountsCol.doc('acc_cash').set({ name: 'Cash', type: 'cash', balance: 5000 });
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        await txCol.doc('tx_conf_01').set({ userId, type: 'expense', amount: 100, accountId: 'acc_cash' });
+
+        let delOmittedRejected = false;
+        try {
+            await handleDeleteTransaction(userId, { transactionId: 'tx_conf_01' });
+        } catch (e) {
+            delOmittedRejected = String(e).includes('Confirmation required');
+        }
+
+        let delFalseRejected = false;
+        try {
+            await handleDeleteTransaction(userId, { transactionId: 'tx_conf_01', confirmed: false });
+        } catch (e) {
+            delFalseRejected = String(e).includes('Confirmation required');
+        }
+
+        let updFalseRejected = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_conf_01', amount: 150, confirmed: false });
+        } catch (e) {
+            updFalseRejected = String(e).includes('requires explicit user confirmation');
+        }
+
+        const delTrue = await handleDeleteTransaction(userId, { transactionId: 'tx_conf_01', confirmed: true });
+        const cashAfter = (await accountsCol.doc('acc_cash').get()).data()?.balance;
+
+        const passed = delOmittedRejected && delFalseRejected && updFalseRejected && delTrue.success && cashAfter === 5100;
+        results.push({
+            name: 'AGE-54.2: In-handler confirmation guards on delete & update',
+            passed,
+            details: passed
+                ? 'Rejected omitted/false confirmed on delete, confirmed:false on update, and succeeded on confirmed:true'
+                : `delOmitted=${delOmittedRejected}, delFalse=${delFalseRejected}, updFalse=${updFalseRejected}, cashAfter=${cashAfter}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-54.2: In-handler confirmation guards on delete & update',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 17. AGE-54.3: 1-TO-N SPLIT TRANSFER DELTAS & <=1 UPDATE PER ACCOUNT
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        await accountsCol.doc('acc_bpi').set({ name: 'BPI', type: 'bank', balance: 9000 });
+        await accountsCol.doc('acc_gcash').set({ name: 'GCash', type: 'wallet', balance: 600 });
+        await accountsCol.doc('acc_cc').set({ name: 'Card', type: 'credit', balance: 1600 });
+
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        await txCol.doc('tx_split_xfer').set({
+            userId,
+            type: 'transfer',
+            amount: 1000,
+            accountId: 'acc_bpi',
+            category: 'Transfer',
+            categorySplits: [
+                { category: 'Transfer', amount: 600, toAccountId: 'acc_gcash', toAccount: 'GCash' },
+                { category: 'Transfer', amount: 400, toAccountId: 'acc_cc', toAccount: 'Card' }
+            ]
+        });
+
+        // Update split transfer account from acc_bpi to acc_bpi? No, switch amount isn't allowed on splits, switch source? No splits have no linked debts -> source switch allowed!
+        // Let's test update source on split transfer without linked debts, or test pure getTransactionAccountDeltas + delete!
+        const pureDeltas = getTransactionAccountDeltas(
+            {
+                type: 'transfer',
+                amount: 1000,
+                accountId: 'acc_bpi',
+                categorySplits: [
+                    { toAccountId: 'acc_gcash', amount: 600 },
+                    { toAccountId: 'acc_cc', amount: 400 }
+                ]
+            },
+            id => (id === 'acc_cc' ? 'credit' : 'bank'),
+            false
+        );
+        const mergedSelf = mergeAccountDeltas(
+            new Map([['acc_bpi', -1000], ['acc_cc', -400]]),
+            new Map([['acc_bpi', 200], ['acc_cc', 400]])
+        );
+
+        await handleDeleteTransaction(userId, { transactionId: 'tx_split_xfer', confirmed: true });
+
+        const bpiBal = (await accountsCol.doc('acc_bpi').get()).data()?.balance;
+        const gcashBal = (await accountsCol.doc('acc_gcash').get()).data()?.balance;
+        const ccBal = (await accountsCol.doc('acc_cc').get()).data()?.balance;
+
+        const passed =
+            pureDeltas.get('acc_bpi') === -1000 &&
+            pureDeltas.get('acc_gcash') === 600 &&
+            pureDeltas.get('acc_cc') === -400 &&
+            mergedSelf.get('acc_bpi') === -800 &&
+            !mergedSelf.has('acc_cc') &&
+            bpiBal === 10000 &&
+            gcashBal === 0 &&
+            ccBal === 2000 &&
+            (mockDb.updateCounts.get('acc_bpi') || 0) <= 1 &&
+            (mockDb.updateCounts.get('acc_gcash') || 0) <= 1 &&
+            (mockDb.updateCounts.get('acc_cc') || 0) <= 1;
+
+        results.push({
+            name: 'AGE-54.3: 1-to-N split transfer GAAP deltas & <=1 update/account',
+            passed,
+            details: passed
+                ? 'Verified 1-to-N split transfer reversal (incl. credit dest GAAP sign) with <=1 update per doc'
+                : `bpi=${bpiBal}, gcash=${gcashBal}, cc=${ccBal}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-54.3: 1-to-N split transfer GAAP deltas & <=1 update/account',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 18. AGE-54.4: TRANSFER+FEE PAIR DELETE, T2 MISSING SIBLING, LOCK & SYNC
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        await accountsCol.doc('acc_maya').set({ name: 'Maya', type: 'wallet', balance: 10000 });
+        await accountsCol.doc('acc_bpi').set({ name: 'BPI', type: 'bank', balance: 15000 });
+        await accountsCol.doc('acc_gcash').set({ name: 'GCash', type: 'wallet', balance: 5000 });
+
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        await txCol.doc('tx_p1').set({
+            userId,
+            type: 'transfer',
+            amount: 1000,
+            accountId: 'acc_maya',
+            account: 'Maya',
+            toAccountId: 'acc_bpi',
+            toAccount: 'BPI',
+            feeTransactionId: 'tx_f1',
+            feeAmount: 15,
+            feeCategory: 'Transaction Fees',
+            date: Timestamp.fromDate(createTzDate(2026, 5, 1, 12, 0, 0, 0, 'Asia/Manila'))
+        });
+        await txCol.doc('tx_f1').set({
+            userId,
+            type: 'expense',
+            amount: 15,
+            category: 'Transaction Fees',
+            accountId: 'acc_maya',
+            account: 'Maya',
+            transferFeeParentId: 'tx_p1',
+            transferLegRole: 'fee',
+            date: Timestamp.fromDate(createTzDate(2026, 5, 1, 12, 0, 0, 0, 'Asia/Manila'))
+        });
+
+        // 4a. Fee leg update blocks amount, allows notes
+        let feeAmountBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_f1', amount: 500 });
+        } catch (e) {
+            feeAmountBlocked = String(e).includes('linked transfer fee');
+        }
+        await handleUpdateTransaction(userId, { transactionId: 'tx_f1', notes: 'InstaPay fee note' });
+
+        // 4b. Parent source account switch syncs fee leg + updates balances cleanly
+        await handleUpdateTransaction(userId, { transactionId: 'tx_p1', accountId: 'acc_gcash' });
+        const mayaAfterSwitch = (await accountsCol.doc('acc_maya').get()).data()?.balance; // +1015 -> 11015
+        const gcashAfterSwitch = (await accountsCol.doc('acc_gcash').get()).data()?.balance; // -1015 -> 3985
+        const feeAfterSwitch = (await txCol.doc('tx_f1').get()).data();
+
+        // 4c. Parent type -> 'expense' deletes fee leg, reverts fee, clears 4 FKs & toAccount FKs
+        await handleUpdateTransaction(userId, { transactionId: 'tx_p1', type: 'expense', category: 'Food & Dining' });
+        const gcashAfterExpense = (await accountsCol.doc('acc_gcash').get()).data()?.balance; // +15 fee reverted -> 4000
+        const bpiAfterExpense = (await accountsCol.doc('acc_bpi').get()).data()?.balance; // -1000 dest reverted -> 14000
+        const feeDeletedSnap = await txCol.doc('tx_f1').get();
+        const p1AfterExpense = (await txCol.doc('tx_p1').get()).data();
+
+        // 4d. Symmetric pair delete from fee leg + T2 missing sibling skips double-refund
+        await txCol.doc('tx_p2').set({
+            userId, type: 'transfer', amount: 500, accountId: 'acc_maya', toAccountId: 'acc_bpi',
+            feeTransactionId: 'tx_f2', feeAmount: 10, feeCategory: 'Transaction Fees'
+        });
+        await txCol.doc('tx_f2').set({
+            userId, type: 'expense', amount: 10, accountId: 'acc_maya',
+            transferFeeParentId: 'tx_p2', transferLegRole: 'fee'
+        });
+        await handleDeleteTransaction(userId, { transactionId: 'tx_f2', confirmed: true });
+        const p2Exists = (await txCol.doc('tx_p2').get()).exists;
+        const f2Exists = (await txCol.doc('tx_f2').get()).exists;
+        const mayaAfterPairDel = (await accountsCol.doc('acc_maya').get()).data()?.balance; // 11015 + 510 = 11525
+
+        // T2: stale feeTransactionId (sibling missing)
+        await txCol.doc('tx_p3_stale').set({
+            userId, type: 'transfer', amount: 200, accountId: 'acc_maya', toAccountId: 'acc_bpi',
+            feeTransactionId: 'tx_missing_fee', feeAmount: 25
+        });
+        await handleDeleteTransaction(userId, { transactionId: 'tx_p3_stale', confirmed: true });
+        const mayaAfterT2 = (await accountsCol.doc('acc_maya').get()).data()?.balance; // 11525 + 200 (NO +25!) = 11725
+
+        const passed =
+            feeAmountBlocked &&
+            mayaAfterSwitch === 11015 &&
+            gcashAfterSwitch === 3985 &&
+            feeAfterSwitch?.accountId === 'acc_gcash' &&
+            gcashAfterExpense === 4000 &&
+            bpiAfterExpense === 14000 &&
+            !feeDeletedSnap.exists &&
+            p1AfterExpense?.feeTransactionId === undefined &&
+            p1AfterExpense?.feeAmount === undefined &&
+            p1AfterExpense?.toAccountId === undefined &&
+            !p2Exists &&
+            !f2Exists &&
+            mayaAfterPairDel === 11525 &&
+            mayaAfterT2 === 11725;
+
+        results.push({
+            name: 'AGE-54.4: Transfer+Fee pair delete, T2 no double-refund, lock & sync',
+            passed,
+            details: passed
+                ? 'Verified fee lock, parent source sync, transfer->expense fee delete + FK clear, symmetric delete & T2 guard'
+                : `mayaSwitch=${mayaAfterSwitch}, gcashExp=${gcashAfterExpense}, mayaT2=${mayaAfterT2}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-54.4: Transfer+Fee pair delete, T2 no double-refund, lock & sync',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 19. AGE-54.5: WHOLE & SPLIT DEBT GUARDS, REVERSALS & SYNC
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        await accountsCol.doc('acc_maya').set({ name: 'Maya', type: 'wallet', balance: 5000 });
+        await accountsCol.doc('acc_bpi').set({ name: 'BPI', type: 'bank', balance: 8000 });
+
+        const contactsCol = mockDb.getCollection(`users/${userId}/contacts`);
+        await contactsCol.doc('c_elena').set({ name: 'Elena', currentBalance: 800 });
+        await contactsCol.doc('c_sarah').set({ name: 'Sarah', currentBalance: 500 });
+
+        const debtsCol = mockDb.getCollection(`users/${userId}/debt_records`);
+        await debtsCol.doc('d_settled').set({
+            userId, contactId: 'c_elena', contactName: 'Elena', type: 'receivable',
+            amount: 800, amountSettled: 800, remainingAmount: 0, status: 'settled'
+        });
+        await debtsCol.doc('d_unsettled').set({
+            userId, contactId: 'c_elena', contactName: 'Elena', type: 'receivable',
+            amount: 500, amountSettled: 0, remainingAmount: 500, status: 'pending'
+        });
+        await debtsCol.doc('d_split_settled').set({
+            userId, contactId: 'c_sarah', contactName: 'Sarah', type: 'receivable',
+            amount: 300, amountSettled: 100, remainingAmount: 200, status: 'partial', isSplitItem: true
+        });
+        await debtsCol.doc('d_split_unsettled').set({
+            userId, contactId: 'c_sarah', contactName: 'Sarah', type: 'receivable',
+            amount: 200, amountSettled: 0, remainingAmount: 200, status: 'pending', isSplitItem: true
+        });
+
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        await txCol.doc('tx_whole_settled').set({
+            userId, type: 'expense', amount: 800, category: 'Debt / Receivable',
+            accountId: 'acc_maya', debtRecordId: 'd_settled', debtType: 'receivable', contactId: 'c_elena'
+        });
+        await txCol.doc('tx_whole_unsettled').set({
+            userId, type: 'expense', amount: 500, category: 'Debt / Receivable',
+            accountId: 'acc_maya', debtRecordId: 'd_unsettled', debtType: 'receivable', contactId: 'c_elena', contactName: 'Elena'
+        });
+        await txCol.doc('tx_split_settled').set({
+            userId, type: 'expense', amount: 600, category: 'Food & Dining', accountId: 'acc_maya',
+            linkedDebtRecordIds: ['d_split_settled'],
+            categorySplits: [{ category: 'Debt / Receivable', amount: 300, isReceivable: true, contactId: 'c_sarah', debtRecordId: 'd_split_settled' }]
+        });
+        await txCol.doc('tx_split_unsettled').set({
+            userId, type: 'expense', amount: 400, category: 'Food & Dining', accountId: 'acc_maya',
+            linkedDebtRecordIds: ['d_split_unsettled'],
+            categorySplits: [{ category: 'Debt / Receivable', amount: 200, isReceivable: true, contactId: 'c_sarah', debtRecordId: 'd_split_unsettled' }]
+        });
+
+        // 5a. Settled whole debt delete blocked
+        let settledDelBlocked = false;
+        try {
+            await handleDeleteTransaction(userId, { transactionId: 'tx_whole_settled', confirmed: true });
+        } catch (e) {
+            settledDelBlocked = String(e).includes('settlement payments');
+        }
+
+        // 5b. Settled whole debt update blocks amount, allows notes
+        let settledUpdAmountBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_whole_settled', amount: 900 });
+        } catch {
+            settledUpdAmountBlocked = true;
+        }
+        await handleUpdateTransaction(userId, { transactionId: 'tx_whole_settled', notes: 'Verified settled' });
+
+        // 5c. Unsettled whole debt -> 'Food & Dining' deletes debt, reverses contact, deletes 4 FKs
+        await handleUpdateTransaction(userId, { transactionId: 'tx_whole_unsettled', category: 'Food & Dining' });
+        const unsettledDebtExists = (await debtsCol.doc('d_unsettled').get()).exists;
+        const elenaAfterUnsettleConvert = (await contactsCol.doc('c_elena').get()).data()?.currentBalance; // 800 - 500 = 300
+        const wholeConvertedData = (await txCol.doc('tx_whole_unsettled').get()).data();
+
+        // 5d. Settled split blocks type/accountId/amount, allows category/notes
+        let splitSettledAccBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_split_settled', accountId: 'acc_bpi' });
+        } catch {
+            splitSettledAccBlocked = true;
+        }
+        let splitSettledAmtBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_split_settled', amount: 700 });
+        } catch {
+            splitSettledAmtBlocked = true;
+        }
+        await handleUpdateTransaction(userId, { transactionId: 'tx_split_settled', category: 'Travel', notes: 'Safe edit' });
+
+        // 5e. Unsettled split accountId change syncs linked debt record
+        await handleUpdateTransaction(userId, { transactionId: 'tx_split_unsettled', accountId: 'acc_bpi' });
+        const syncedSplitDebt = (await debtsCol.doc('d_split_unsettled').get()).data();
+
+        // 5f. Unsettled split delete removes debt & updates contact
+        await handleDeleteTransaction(userId, { transactionId: 'tx_split_unsettled', confirmed: true });
+        const sarahAfterDel = (await contactsCol.doc('c_sarah').get()).data()?.currentBalance; // 500 - 200 = 300
+
+        const passed =
+            settledDelBlocked &&
+            settledUpdAmountBlocked &&
+            !unsettledDebtExists &&
+            elenaAfterUnsettleConvert === 300 &&
+            wholeConvertedData?.debtRecordId === undefined &&
+            wholeConvertedData?.debtType === undefined &&
+            wholeConvertedData?.contactId === undefined &&
+            wholeConvertedData?.contactName === undefined &&
+            splitSettledAccBlocked &&
+            splitSettledAmtBlocked &&
+            syncedSplitDebt?.accountId === 'acc_bpi' &&
+            sarahAfterDel === 300;
+
+        results.push({
+            name: 'AGE-54.5: Whole & Split debt guards, conversions, reversals & sync',
+            passed,
+            details: passed
+                ? 'Verified settled blocks, whole->Food&Dining FK cleanup, settled split locks, and unsettled split sync/delete'
+                : `elena=${elenaAfterUnsettleConvert}, sarah=${sarahAfterDel}, syncedAcc=${syncedSplitDebt?.accountId}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-54.5: Whole & Split debt guards, conversions, reversals & sync',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 20. AGE-54.6: DEBT REPAYMENTS (T1 MISSING FK REJECT, LINKED EDIT & DELETE)
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        await accountsCol.doc('acc_bpi').set({ name: 'BPI', type: 'bank', balance: 5400 });
+        const contactsCol = mockDb.getCollection(`users/${userId}/contacts`);
+        await contactsCol.doc('c_dave').set({ name: 'Dave', currentBalance: 600 });
+        const debtsCol = mockDb.getCollection(`users/${userId}/debt_records`);
+        await debtsCol.doc('d_dave').set({
+            userId, contactId: 'c_dave', contactName: 'Dave', type: 'receivable',
+            amount: 1000, amountSettled: 400, remainingAmount: 600, status: 'partial'
+        });
+        const paymentsCol = mockDb.getCollection(`users/${userId}/debt_payments`);
+        await paymentsCol.doc('pay_dave_1').set({
+            userId, debtRecordId: 'd_dave', contactId: 'c_dave', amount: 400, accountId: 'acc_bpi', transactionId: 'tx_repay_ok'
+        });
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        await txCol.doc('tx_repay_t1').set({
+            userId, type: 'income', amount: 200, category: 'Debt Repayment', accountId: 'acc_bpi'
+        });
+        await txCol.doc('tx_repay_ok').set({
+            userId, type: 'income', amount: 400, category: 'Debt Repayment', accountId: 'acc_bpi',
+            debtRecordId: 'd_dave', debtPaymentId: 'pay_dave_1', contactId: 'c_dave', debtType: 'receivable'
+        });
+
+        // T1: Reject update & delete missing debtRecordId
+        let t1UpdBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_repay_t1', amount: 300 });
+        } catch (e) {
+            t1UpdBlocked = String(e).includes('/debts');
+        }
+        let t1DelBlocked = false;
+        try {
+            await handleDeleteTransaction(userId, { transactionId: 'tx_repay_t1', confirmed: true });
+        } catch (e) {
+            t1DelBlocked = String(e).includes('/debts');
+        }
+
+        // Over-headroom edit rejected
+        let headroomBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_repay_ok', amount: 1200 });
+        } catch (e) {
+            headroomBlocked = String(e).includes('headroom');
+        }
+
+        // Valid edit 400 -> 1000 settles debt
+        await handleUpdateTransaction(userId, { transactionId: 'tx_repay_ok', amount: 1000 });
+        const debtAfterEdit = (await debtsCol.doc('d_dave').get()).data();
+        const payAfterEdit = (await paymentsCol.doc('pay_dave_1').get()).data();
+        const daveAfterEdit = (await contactsCol.doc('c_dave').get()).data()?.currentBalance; // 600 - 600 = 0
+        const bpiAfterEdit = (await accountsCol.doc('acc_bpi').get()).data()?.balance; // 5400 + 600 = 6000
+
+        // Delete repayment reverses settled -> pending + deletes payment + restores contact & account
+        await handleDeleteTransaction(userId, { transactionId: 'tx_repay_ok', confirmed: true });
+        const debtAfterDel = (await debtsCol.doc('d_dave').get()).data();
+        const payAfterDelExists = (await paymentsCol.doc('pay_dave_1').get()).exists;
+        const daveAfterDel = (await contactsCol.doc('c_dave').get()).data()?.currentBalance; // 1000
+        const bpiAfterDel = (await accountsCol.doc('acc_bpi').get()).data()?.balance; // 5000
+
+        const passed =
+            t1UpdBlocked &&
+            t1DelBlocked &&
+            headroomBlocked &&
+            debtAfterEdit?.status === 'settled' &&
+            debtAfterEdit?.remainingAmount === 0 &&
+            payAfterEdit?.amount === 1000 &&
+            daveAfterEdit === 0 &&
+            bpiAfterEdit === 6000 &&
+            debtAfterDel?.status === 'pending' &&
+            debtAfterDel?.amountSettled === 0 &&
+            debtAfterDel?.remainingAmount === 1000 &&
+            !payAfterDelExists &&
+            daveAfterDel === 1000 &&
+            bpiAfterDel === 5000;
+
+        results.push({
+            name: 'AGE-54.6: Debt repayments T1 reject, headroom edit & full reversal delete',
+            passed,
+            details: passed
+                ? 'Verified T1 /debts reject, headroom guard, edit sync to settled, and delete reversal to pending'
+                : `t1U=${t1UpdBlocked}, t1D=${t1DelBlocked}, daveDel=${daveAfterDel}, bpiDel=${bpiAfterDel}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-54.6: Debt repayments T1 reject, headroom edit & full reversal delete',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 21. AGE-54.7: ESCROW CONSUMED-DEPOSIT GUARD, REVERSALS & UPDATE LOCKS
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        await accountsCol.doc('acc_bpi').set({ name: 'BPI', type: 'bank', balance: 10000 });
+        const contactsCol = mockDb.getCollection(`users/${userId}/contacts`);
+        await contactsCol.doc('c_sarah').set({ name: 'Sarah', currentBalance: 50 });
+
+        const poolsCol = mockDb.getCollection(`users/${userId}/subscription_pools`);
+        await poolsCol.doc('pool_yt').set({
+            userId,
+            name: 'YT Family',
+            members: [
+                { contactId: 'c_elena', contactName: 'Elena', monthlyShare: 64, escrowBalance: 64 },
+                { contactId: 'c_sarah', contactName: 'Sarah', monthlyShare: 64, escrowBalance: 100 }
+            ],
+            totalEscrowBalance: 164
+        });
+        const entriesCol = mockDb.getCollection(`users/${userId}/escrow_entries`);
+        await entriesCol.doc('ent_consumed').set({ type: 'deposit', amount: 128, contactId: 'c_elena' });
+        await entriesCol.doc('ent_bill').set({
+            type: 'bill_drawdown', amount: 100,
+            memberDrawdowns: [{ contactId: 'c_sarah', escrowDrawn: 50 }]
+        });
+        const debtsCol = mockDb.getCollection(`users/${userId}/debt_records`);
+        await debtsCol.doc('d_shortfall_unset').set({
+            userId, contactId: 'c_sarah', contactName: 'Sarah', type: 'receivable',
+            amount: 50, amountSettled: 0, remainingAmount: 50, status: 'pending'
+        });
+        await debtsCol.doc('d_shortfall_settled').set({
+            userId, contactId: 'c_sarah', contactName: 'Sarah', type: 'receivable',
+            amount: 50, amountSettled: 50, remainingAmount: 0, status: 'settled'
+        });
+
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        await txCol.doc('tx_esc_consumed').set({
+            userId, type: 'income', amount: 128, category: 'Subscription Escrow', accountId: 'acc_bpi',
+            escrowPoolId: 'pool_yt', escrowEntryId: 'ent_consumed', escrowEntryType: 'deposit', contactId: 'c_elena'
+        });
+        await txCol.doc('tx_esc_bill_ok').set({
+            userId, type: 'expense', amount: 300, category: 'Subscriptions', accountId: 'acc_bpi',
+            escrowPoolId: 'pool_yt', escrowEntryId: 'ent_bill', escrowEntryType: 'bill_drawdown',
+            linkedDebtRecordIds: ['d_shortfall_unset']
+        });
+        await txCol.doc('tx_esc_bill_locked').set({
+            userId, type: 'expense', amount: 300, category: 'Subscriptions', accountId: 'acc_bpi',
+            escrowPoolId: 'pool_yt', escrowEntryId: 'ent_bill', escrowEntryType: 'bill_drawdown',
+            linkedDebtRecordIds: ['d_shortfall_settled']
+        });
+
+        // 7a. Consumed deposit delete throws with 0 writes
+        let consumedBlocked = false;
+        try {
+            await handleDeleteTransaction(userId, { transactionId: 'tx_esc_consumed', confirmed: true });
+        } catch (e) {
+            consumedBlocked = String(e).includes('already consumed');
+        }
+        const bpiStill10k = (await accountsCol.doc('acc_bpi').get()).data()?.balance === 10000;
+
+        // 7b. Escrow deposit update blocks category change, allows notes
+        let depositCatBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_esc_consumed', category: 'Food & Dining' });
+        } catch {
+            depositCatBlocked = true;
+        }
+        await handleUpdateTransaction(userId, { transactionId: 'tx_esc_consumed', notes: 'Escrow note' });
+
+        // 7c. Bill drawdown allows category edit, blocks delete if shortfall settled
+        await handleUpdateTransaction(userId, { transactionId: 'tx_esc_bill_ok', category: 'Utilities & Bills' });
+        let settledShortfallBlocked = false;
+        try {
+            await handleDeleteTransaction(userId, { transactionId: 'tx_esc_bill_locked', confirmed: true });
+        } catch {
+            settledShortfallBlocked = true;
+        }
+
+        // 7d. Unsettled bill_drawdown deletes cleanly, restores pool escrow & reverses shortfall debt/contact
+        await handleDeleteTransaction(userId, { transactionId: 'tx_esc_bill_ok', confirmed: true });
+        const poolAfterBillDel = (await poolsCol.doc('pool_yt').get()).data();
+        const sarahAfterBillDel = (await contactsCol.doc('c_sarah').get()).data()?.currentBalance; // 50 - 50 = 0
+        const bpiAfterBillDel = (await accountsCol.doc('acc_bpi').get()).data()?.balance; // 10300
+
+        const passed =
+            consumedBlocked &&
+            bpiStill10k &&
+            depositCatBlocked &&
+            settledShortfallBlocked &&
+            poolAfterBillDel?.totalEscrowBalance === 214 &&
+            sarahAfterBillDel === 0 &&
+            bpiAfterBillDel === 10300;
+
+        results.push({
+            name: 'AGE-54.7: Escrow consumed-deposit guard, bill_drawdown reversal & update locks',
+            passed,
+            details: passed
+                ? 'Blocked consumed deposit & settled shortfall, verified deposit/bill update rules and atomic reversal'
+                : `consumed=${consumedBlocked}, pool=${poolAfterBillDel?.totalEscrowBalance}, bpi=${bpiAfterBillDel}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-54.7: Escrow consumed-deposit guard, bill_drawdown reversal & update locks',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 22. AGE-54.8: INVESTMENTS UPDATE LOCKS & BIDIRECTIONAL/T2/T3 DELETES
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        await accountsCol.doc('acc_bpi').set({ name: 'BPI', type: 'bank', balance: 49900 });
+        const holdingsCol = mockDb.getCollection(`users/${userId}/investments`);
+        await holdingsCol.doc('hold_btc').set({
+            userId, name: 'Bitcoin', totalInvested: 50000, currentValue: 50000, quantity: 0.5
+        });
+        const logsCol = mockDb.getCollection(`users/${userId}/investment_logs`);
+        await logsCol.doc('log_contrib').set({
+            userId, holdingId: 'hold_btc', type: 'contribution', amount: 50000, fee: 100,
+            quantityDelta: 0.5, sourceAccountId: 'acc_bpi', transactionId: 'tx_inv_prin', feeTransactionId: 'tx_inv_fee'
+        });
+        await logsCol.doc('log_neg_qty').set({
+            userId, holdingId: 'hold_btc', type: 'contribution', amount: 60000,
+            quantityDelta: 0.8, sourceAccountId: 'acc_bpi', transactionId: 'tx_inv_neg'
+        });
+
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        await txCol.doc('tx_inv_prin').set({
+            userId, type: 'expense', amount: 50000, category: 'Investments', accountId: 'acc_bpi',
+            investmentLogId: 'log_contrib', investmentHoldingId: 'hold_btc'
+        });
+        await txCol.doc('tx_inv_fee').set({
+            userId, type: 'expense', amount: 100, category: 'Transaction Fees', accountId: 'acc_bpi',
+            investmentLogId: 'log_contrib', investmentHoldingId: 'hold_btc'
+        });
+        await txCol.doc('tx_inv_neg').set({
+            userId, type: 'expense', amount: 60000, category: 'Investments', accountId: 'acc_bpi',
+            investmentLogId: 'log_neg_qty', investmentHoldingId: 'hold_btc'
+        });
+        await txCol.doc('tx_inv_t3').set({
+            userId, type: 'expense', amount: 250, category: 'Investments', accountId: 'acc_bpi'
+        });
+        await txCol.doc('tx_inv_t2').set({
+            userId, type: 'expense', amount: 300, category: 'Investments', accountId: 'acc_bpi',
+            investmentLogId: 'log_missing_id'
+        });
+
+        // 8a. Update locked on modern & T3 (notes allowed)
+        let modLocked = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_inv_prin', amount: 1000, confirmed: true });
+        } catch (e) {
+            modLocked = String(e).includes('/investments');
+        }
+        let t3Locked = false;
+        try {
+            await handleUpdateTransaction(userId, { transactionId: 'tx_inv_t3', category: 'Food & Dining' });
+        } catch (e) {
+            t3Locked = String(e).includes('/investments');
+        }
+        await handleUpdateTransaction(userId, { transactionId: 'tx_inv_t3', notes: 'Legacy inv note' });
+
+        // 8b. Negative projected qty throws
+        let negQtyBlocked = false;
+        try {
+            await handleDeleteTransaction(userId, { transactionId: 'tx_inv_neg', confirmed: true });
+        } catch (e) {
+            negQtyBlocked = String(e).includes('reduce holding quantity below 0');
+        }
+
+        // 8c. Bidirectional delete w/ fee reverses holding + log + tx pair + merged bank delta (+50100)
+        await handleDeleteTransaction(userId, { transactionId: 'tx_inv_prin', confirmed: true });
+        const holdAfterDel = (await holdingsCol.doc('hold_btc').get()).data();
+        const logExists = (await logsCol.doc('log_contrib').get()).exists;
+        const feeTxExists = (await txCol.doc('tx_inv_fee').get()).exists;
+        const bpiAfterInvDel = (await accountsCol.doc('acc_bpi').get()).data()?.balance; // 49900 + 50100 = 100000
+
+        // 8d. T2 missing log falls back cleanly to bank reversal only
+        await handleDeleteTransaction(userId, { transactionId: 'tx_inv_t2', confirmed: true });
+        const bpiAfterT2 = (await accountsCol.doc('acc_bpi').get()).data()?.balance; // 100300
+
+        const passed =
+            modLocked &&
+            t3Locked &&
+            negQtyBlocked &&
+            holdAfterDel?.totalInvested === 0 &&
+            holdAfterDel?.quantity === 0 &&
+            !logExists &&
+            !feeTxExists &&
+            bpiAfterInvDel === 100000 &&
+            bpiAfterT2 === 100300;
+
+        results.push({
+            name: 'AGE-54.8: Investments update locks, qty guard, bidirectional & T2/T3 delete',
+            passed,
+            details: passed
+                ? 'Verified modern & T3 locks, negative qty guard, paired fee+holding+log reversal, and T2 fallback'
+                : `mod=${modLocked}, t3=${t3Locked}, neg=${negQtyBlocked}, bpi=${bpiAfterInvDel}, bpiT2=${bpiAfterT2}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-54.8: Investments update locks, qty guard, bidirectional & T2/T3 delete',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 23. AGE-54.9: HANDLEGETTRANSACTIONS MANILA TIMESTAMP BOUNDS & CAP 500
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+
+        // Seed 120 newer docs in Nov 2026
+        for (let i = 0; i < 120; i++) {
+            await txCol.doc(`tx_newer_${i}`).set({
+                userId,
+                type: 'expense',
+                amount: 100 + i,
+                category: 'Food & Dining',
+                account: 'GCash',
+                merchant: `Newer ${i}`,
+                date: Timestamp.fromDate(createTzDate(2026, 11, (i % 28) + 1, 12, 0, 0, 0, 'Asia/Manila'))
+            });
+        }
+        // Seed older in-range match at 2026-10-15 00:30+08:00 (2026-10-14T16:30:00.000Z!)
+        await txCol.doc('tx_manila_midnight').set({
+            userId,
+            type: 'expense',
+            amount: 420,
+            category: 'Food & Dining',
+            account: 'Cash on Hand',
+            merchant: 'Ramen Nagi Manila',
+            date: Timestamp.fromDate(new Date('2026-10-14T16:30:00.000Z'))
+        });
+        // Seed T4 string date
+        await txCol.doc('tx_t4_string').set({
+            userId,
+            type: 'expense',
+            amount: 55,
+            category: 'Food & Dining',
+            account: 'Cash on Hand',
+            merchant: 'T4 String Bakery',
+            date: '2026-10-15'
+        });
+
+        const bounded = await handleGetTransactions(userId, {
+            startDate: '2026-10-15',
+            endDate: '2026-10-15'
+        });
+        const unbounded = await handleGetTransactions(userId, {
+            searchQuery: 'T4 String Bakery'
+        });
+
+        let invertedThrew = false;
+        try {
+            await handleGetTransactions(userId, {
+                startDate: '2026-10-20',
+                endDate: '2026-10-10'
+            });
+        } catch {
+            invertedThrew = true;
+        }
+
+        const passed =
+            bounded.transactions.length === 1 &&
+            bounded.transactions[0].id === 'tx_manila_midnight' &&
+            bounded.transactions[0].date === '2026-10-15' &&
+            unbounded.transactions.length === 1 &&
+            unbounded.transactions[0].id === 'tx_t4_string' &&
+            invertedThrew;
+
+        results.push({
+            name: 'AGE-54.9: handleGetTransactions Manila Timestamp bounds (>100 docs, UTC midnight, T4, inverted)',
+            passed,
+            details: passed
+                ? 'Bypassed >100 newer docs, formatted 10-14T16:30Z as 2026-10-15 Manila, handled T4 & inverted range'
+                : `boundedLen=${bounded.transactions.length}, date=${bounded.transactions[0]?.date}, inv=${invertedThrew}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-54.9: handleGetTransactions Manila Timestamp bounds (>100 docs, UTC midnight, T4, inverted)',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
     }
 
     console.table(results.map((r, idx) => ({

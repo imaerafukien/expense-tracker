@@ -21,7 +21,11 @@ import {
     enrichAccountsWithHierarchy,
     getDefaultLeafAccount,
     resolveAccountFromList,
-    handleGetAccounts
+    handleGetAccounts,
+    isGroupHeaderAccount,
+    assertLeafAccountDoc,
+    setAccountsDbForTesting,
+    resetAccountsDbForTesting
 } from './accounts.js';
 
 export type { AccountDoc };
@@ -30,7 +34,11 @@ export {
     enrichAccountsWithHierarchy,
     getDefaultLeafAccount,
     resolveAccountFromList,
-    handleGetAccounts
+    handleGetAccounts,
+    isGroupHeaderAccount,
+    assertLeafAccountDoc,
+    setAccountsDbForTesting,
+    resetAccountsDbForTesting
 };
 
 // -----------------------------------------------------------------------------
@@ -606,6 +614,7 @@ export * from './debts.js';
 // 5. TRANSACTION LIFECYCLE & DEBT REPAYMENT TOOLS (PHASE 4)
 // -----------------------------------------------------------------------------
 export * from './transactions.js';
+export * from './transactionReversalHelpers.js';
 
 
 

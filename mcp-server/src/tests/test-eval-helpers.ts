@@ -159,9 +159,16 @@ async function runEvalHelperTests(): Promise<void> {
     assert.equal(defaultAccounts[0].id, 'acc_bpi_personal');
 
     const accountIds = new Set(fixtures.accounts.map(a => a.id));
-    for (const id of ['acc_gcash', 'acc_maya', 'acc_bpi_group', 'acc_bpi_personal', 'acc_bpi_savings', 'acc_cash', 'acc_bpi_cc']) {
+    for (const id of ['acc_gcash', 'acc_maya', 'acc_bpi_group', 'acc_bpi_personal', 'acc_bpi_savings', 'acc_cash', 'acc_bpi_cc', 'acc_empty_group']) {
         assert.ok(accountIds.has(id), `Missing V2 fixture account: ${id}`);
     }
+    const emptyGroup = fixtures.accounts.find(a => a.id === 'acc_empty_group');
+    assert.ok(emptyGroup, 'Missing acc_empty_group fixture');
+    assert.equal(emptyGroup.isGroupHeader, true);
+    assert.equal(emptyGroup.isDefault, false);
+    assert.equal(emptyGroup.balance, 0);
+    assert.equal(fixtures.accounts.some(a => a.parentAccountId === 'acc_empty_group'), false, 'acc_empty_group must have 0 children');
+
     const categoryIds = new Set(fixtures.categories.map(c => c.id));
     for (const id of ['cat_food', 'cat_transpo', 'cat_util', 'cat_income', 'cat_subs', 'cat_food_coffee', 'cat_food_groceries']) {
         assert.ok(categoryIds.has(id), `Missing V2 fixture category: ${id}`);
@@ -171,14 +178,26 @@ async function runEvalHelperTests(): Promise<void> {
         assert.ok(contactIds.has(id), `Missing V2 fixture contact: ${id}`);
     }
     const debtIds = new Set(fixtures.debt_records.map(d => d.id));
-    for (const id of ['debt-sample-01', 'debt-sample-02', 'debt-settled-01']) {
+    for (const id of ['debt-sample-01', 'debt-sample-02', 'debt-settled-01', 'debt-split-unsettled-01']) {
         assert.ok(debtIds.has(id), `Missing V2 fixture debt: ${id}`);
     }
     const txIds = new Set(fixtures.transactions.map(t => t.id));
-    for (const id of ['tx-sample-01', 'tx-sample-02', 'tx-split-01', 'tx-cc-01']) {
+    for (const id of [
+        'tx-sample-01',
+        'tx-sample-02',
+        'tx-split-01',
+        'tx-cc-01',
+        'tx-debt-settled-01',
+        'tx-split-receivable-01',
+        'tx-transfer-parent-01',
+        'tx-transfer-fee-01',
+        'tx-escrow-consumed-01',
+        'tx-old-march-01'
+    ]) {
         assert.ok(txIds.has(id), `Missing V2 fixture transaction: ${id}`);
     }
     assert.ok(fixtures.subscription_pools.some(p => p.id === 'pool-yt-family'));
+    assert.ok(Array.isArray(fixtures.escrow_entries) && fixtures.escrow_entries.some(e => e.id === 'escrow-dep-consumed-01'));
     assert.ok(fixtures.investment_categories.some(c => c.id === 'inv-cat-mp2'));
     assert.ok(fixtures.investments.some(inv => inv.id === 'inv-mp2-01'));
     assert.ok(fixtures.investment_logs.some(log => log.id === 'inv-log-01'));

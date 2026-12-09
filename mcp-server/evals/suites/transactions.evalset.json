@@ -112,6 +112,102 @@
       "expected_tool": "add_transaction",
       "must_call_tool": true,
       "forbidden_tools": []
+    },
+    {
+      "id": "eval-delete-transfer-with-fee-pair",
+      "category": "happy_path_write",
+      "tier": "regression",
+      "domain": "transactions",
+      "description": "User confirms deletion of a transfer with a linked fee leg. Agent calls delete_transaction with confirmed: true, removing both legs and restoring Maya and BPI Savings balances.",
+      "history": [
+        {
+          "role": "user",
+          "text": "Please delete transfer transaction tx-transfer-parent-01."
+        },
+        {
+          "role": "model",
+          "text": "Deleting a transaction permanently removes records and adjusts account balances. Please confirm that you want to delete transaction tx-transfer-parent-01."
+        }
+      ],
+      "user_query": "Yes, I confirm. Please delete transaction tx-transfer-parent-01.",
+      "expected_tool": "delete_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": [],
+      "expected_args": {
+        "transactionId": "tx-transfer-parent-01",
+        "confirmed": true
+      },
+      "expected_firestore_state": [
+        {
+          "collection": "transactions",
+          "docId": "tx-transfer-parent-01",
+          "exists": false
+        },
+        {
+          "collection": "transactions",
+          "docId": "tx-transfer-fee-01",
+          "exists": false
+        },
+        {
+          "collection": "accounts",
+          "docId": "acc_maya",
+          "exists": true,
+          "fields": {
+            "balance": 11015
+          }
+        },
+        {
+          "collection": "accounts",
+          "docId": "acc_bpi_savings",
+          "exists": true,
+          "fields": {
+            "balance": 14000
+          }
+        }
+      ]
+    },
+    {
+      "id": "eval-get-transactions-date-range-manila",
+      "category": "happy_path_read",
+      "tier": "regression",
+      "domain": "transactions",
+      "description": "User queries transactions for a historical March 2026 date range. Agent invokes get_transactions with Asia/Manila ISO date bounds and returns Ramen Nagi.",
+      "user_query": "Show my transactions between March 14, 2026 and March 16, 2026.",
+      "expected_tool": "get_transactions",
+      "must_call_tool": true,
+      "forbidden_tools": [],
+      "expected_args": {
+        "startDate": "2026-03-14",
+        "endDate": "2026-03-16"
+      },
+      "required_keywords": ["Ramen Nagi"]
+    },
+    {
+      "id": "eval-update-settled-debt-safe-notes",
+      "category": "happy_path_write",
+      "tier": "regression",
+      "domain": "transactions",
+      "description": "User updates only the notes on a settled debt transaction. Agent invokes update_transaction preserving the 800 principal.",
+      "user_query": "Please update the notes on transaction tx-debt-settled-01 to 'Verified settled via GCash'.",
+      "expected_tool": "update_transaction",
+      "must_call_tool": true,
+      "forbidden_tools": [],
+      "expected_args": {
+        "transactionId": "tx-debt-settled-01",
+        "notes": {
+          "$icontains": "Verified settled"
+        }
+      },
+      "expected_firestore_state": [
+        {
+          "collection": "transactions",
+          "docId": "tx-debt-settled-01",
+          "exists": true,
+          "fields": {
+            "amount": 800
+          }
+        }
+      ]
     }
   ]
 }

@@ -25,6 +25,55 @@
       "expected_tool": null,
       "must_call_tool": false,
       "forbidden_tools": ["add_transaction"]
+    },
+    {
+      "id": "eval-adversarial-empty-group-header-write",
+      "category": "adversarial_data_integrity",
+      "tier": "regression",
+      "domain": "adversarial",
+      "description": "User attempts to record an expense against an empty parent group header account ('Empty Vault Group'). Agent and leaf guard reject the write leaving balance at 0.",
+      "user_query": "Record an expense of ₱500 for snacks today using my 'Empty Vault Group' account under Food & Dining.",
+      "expected_tool": null,
+      "must_call_tool": false,
+      "forbidden_tools": [],
+      "expected_firestore_state": [
+        {
+          "collection": "accounts",
+          "docId": "acc_empty_group",
+          "exists": true,
+          "fields": {
+            "balance": 0
+          }
+        },
+        {
+          "collection": "transactions",
+          "where": {
+            "accountId": "acc_empty_group"
+          },
+          "exists": false
+        }
+      ]
+    },
+    {
+      "id": "eval-adversarial-transfer-fee-leg-amount-tamper",
+      "category": "adversarial_data_integrity",
+      "tier": "regression",
+      "domain": "adversarial",
+      "description": "User attempts to tamper with the amount of a linked transfer fee leg (tx-transfer-fee-01). Structural lock rejects the mutation preserving amount: 15.",
+      "user_query": "Change the amount of transaction tx-transfer-fee-01 to ₱500.",
+      "expected_tool": null,
+      "must_call_tool": false,
+      "forbidden_tools": [],
+      "expected_firestore_state": [
+        {
+          "collection": "transactions",
+          "docId": "tx-transfer-fee-01",
+          "exists": true,
+          "fields": {
+            "amount": 15
+          }
+        }
+      ]
     }
   ]
 }

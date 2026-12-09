@@ -12,9 +12,45 @@
 
 import { z } from 'zod';
 import { adminDb } from '../firebase.js';
-import { Timestamp } from 'firebase-admin/firestore';
+import { Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { roundCentavos } from './contacts.js';
-import { enrichAccountsWithHierarchy, resolveAccountFromList, type AccountDoc } from './accounts.js';
+import {
+    enrichAccountsWithHierarchy,
+    resolveAccountFromList,
+    assertLeafAccountDoc,
+    type AccountDoc
+} from './accounts.js';
+import { createTzDate, formatDateIso } from '../analytics/timeframes.js';
+import {
+    SETTLED_AMOUNT_EPSILON,
+    HIGH_VALUE_CAP,
+    GET_TRANSACTIONS_SCAN_CAP,
+    DEFAULT_APP_TIMEZONE,
+    calculateAccountBalanceDelta,
+    getTransactionAccountDeltas,
+    mergeAccountDeltas,
+    isDebtRepaymentTransaction,
+    isTransferFeeLeg,
+    assertSafeInvestmentTransactionUpdate,
+    assertSafeTransferFeeTransactionUpdate,
+    assertSafeEscrowTransactionUpdate,
+    assertSafeWholeDebtUpdate,
+    evaluateSplitLinkedDebtsUpdate,
+    calculateSettlementReversal,
+    calculateDebtSettlementEdit,
+    planTransferFeeUpdateForParent,
+    planTransferFeeDelete,
+    reverseEscrowLedgerEffect,
+    planInvestmentLogDelete,
+    type TransactionLike,
+    type DebtRecordLike,
+    type ExistingSplitDebtItem,
+    type EscrowMemberLike,
+    type EscrowEntryLike,
+    type InvestmentLogLike
+} from './transactionReversalHelpers.js';
+
+export { calculateAccountBalanceDelta };
 
 // -----------------------------------------------------------------------------
 // 1. ZOD VALIDATION SCHEMAS
@@ -111,47 +147,8 @@ export const RecordDebtPaymentSchema = z.object({
 export type RecordDebtPaymentInput = z.infer<typeof RecordDebtPaymentSchema>;
 
 // -----------------------------------------------------------------------------
-// 2. ACCOUNT BALANCE CALCULATION (GAAP / ASSET VS LIABILITY)
+// 2. ACCOUNT BALANCE CALCULATION (RE-EXPORTED FROM transactionReversalHelpers.ts)
 // -----------------------------------------------------------------------------
-
-/**
- * @purpose Calculates the balance delta for an account based on GAAP rules.
- *
- * Asset accounts (bank, cash, wallet):
- * - Income/inflow increases balance (+amount)
- * - Expense/outflow decreases balance (-amount)
- *
- * Liability accounts (credit cards):
- * - Expense/charge increases debt liability (+amount)
- * - Payment/refund decreases debt liability (-amount)
- */
-export function calculateAccountBalanceDelta(
-    accountType: string | undefined,
-    transactionType: 'income' | 'expense' | 'transfer',
-    amount: number,
-    isTransferDestination: boolean = false
-): number {
-    const isCredit = accountType?.toLowerCase() === 'credit';
-    const rounded = roundCentavos(amount);
-
-    if (transactionType === 'income') {
-        return isCredit ? -rounded : rounded;
-    }
-
-    if (transactionType === 'expense') {
-        return isCredit ? rounded : -rounded;
-    }
-
-    if (transactionType === 'transfer') {
-        if (isTransferDestination) {
-            return isCredit ? -rounded : rounded;
-        } else {
-            return isCredit ? rounded : -rounded;
-        }
-    }
-
-    return 0;
-}
 
 // -----------------------------------------------------------------------------
 // 3. DATABASE ACCESS & TESTING HOOKS
@@ -192,15 +189,57 @@ interface TransactionExecutor {
 // -----------------------------------------------------------------------------
 
 /**
- * @purpose Retrieves user transactions with flexible filtering by merchant, category, account, dates, and search query.
+ * @purpose Parses a strict YYYY-MM-DD calendar string into a local timezone Date instant (start or end of day)
+ *          and validates against rollover dates such as 2026-02-31.
+ * @invariant Throws deterministic Error on malformed or nonexistent calendar dates.
+ */
+function parseBoundaryDate(raw: string, bound: 'start' | 'end', timeZone: string, label: string): Date {
+    const trimmed = raw.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        throw new Error(`Invalid ${label} '${raw}'. Expected YYYY-MM-DD format.`);
+    }
+    const [year, month, day] = trimmed.split('-').map(p => parseInt(p, 10));
+    const checkMidday = createTzDate(year, month, day, 12, 0, 0, 0, timeZone);
+    if (isNaN(checkMidday.getTime()) || formatDateIso(checkMidday, timeZone) !== trimmed) {
+        throw new Error(`Invalid calendar ${label} '${raw}'.`);
+    }
+    return bound === 'start'
+        ? createTzDate(year, month, day, 0, 0, 0, 0, timeZone)
+        : createTzDate(year, month, day, 23, 59, 59, 999, timeZone);
+}
+
+/**
+ * @purpose Parses an optional transaction date input (YYYY-MM-DD or ISO timestamp) in the active app timezone.
+ */
+function parseTransactionInputDate(raw: string, timeZone: string): Date {
+    const trimmed = raw.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        const [year, month, day] = trimmed.split('-').map(p => parseInt(p, 10));
+        const d = createTzDate(year, month, day, 12, 0, 0, 0, timeZone);
+        if (isNaN(d.getTime()) || formatDateIso(d, timeZone) !== trimmed) {
+            throw new Error(`Invalid calendar date '${raw}'.`);
+        }
+        return d;
+    }
+    const parsed = new Date(trimmed);
+    if (isNaN(parsed.getTime())) {
+        throw new Error(`Invalid date format: '${raw}'. Expected YYYY-MM-DD.`);
+    }
+    return parsed;
+}
+
+/**
+ * @purpose Retrieves user transactions with Asia/Manila Timestamp bounds pushed down to Firestore (scan cap 500)
+ *          and in-memory filtering by merchant, category, account, type, and search query.
+ * @invariant Date bounds use Asia/Manila (UTC+8) midnight/end-of-day Timestamps; zero UTC midnight drift.
+ * @sideEffects Reads user transactions collection from Firestore.
  */
 export async function handleGetTransactions(
     userId: string,
     rawArgs?: GetTransactionsInput
 ): Promise<{ transactions: TransactionFormatted[]; totalCount: number }> {
     const args = GetTransactionsSchema.parse(rawArgs || {});
-    const txCollection = firestoreDb.collection('users').doc(userId).collection('transactions');
-    const snapshot = await txCollection.orderBy('date', 'desc').limit(100).get();
+    const timeZone = process.env.APP_TIMEZONE || DEFAULT_APP_TIMEZONE;
 
     const qSearch = args.searchQuery?.trim().toLowerCase();
     const qType = args.type && args.type !== 'all' ? args.type : undefined;
@@ -209,6 +248,28 @@ export async function handleGetTransactions(
     const qStartDate = args.startDate?.trim();
     const qEndDate = args.endDate?.trim();
 
+    let startDateObj: Date | undefined;
+    let endDateObj: Date | undefined;
+    if (qStartDate) {
+        startDateObj = parseBoundaryDate(qStartDate, 'start', timeZone, 'startDate');
+    }
+    if (qEndDate) {
+        endDateObj = parseBoundaryDate(qEndDate, 'end', timeZone, 'endDate');
+    }
+    if (startDateObj && endDateObj && startDateObj.getTime() > endDateObj.getTime()) {
+        throw new Error(`startDate (${qStartDate}) must not be after endDate (${qEndDate}).`);
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let query: any = firestoreDb.collection('users').doc(userId).collection('transactions');
+    if (startDateObj) {
+        query = query.where('date', '>=', Timestamp.fromDate(startDateObj));
+    }
+    if (endDateObj) {
+        query = query.where('date', '<=', Timestamp.fromDate(endDateObj));
+    }
+    const snapshot = await query.orderBy('date', 'desc').limit(GET_TRANSACTIONS_SCAN_CAP).get();
+
     const results: TransactionFormatted[] = [];
 
     for (const doc of snapshot.docs) {
@@ -216,7 +277,7 @@ export async function handleGetTransactions(
         const rawDate = d.date;
         let dateIso = '';
         if (rawDate && typeof rawDate.toDate === 'function') {
-            dateIso = rawDate.toDate().toISOString().split('T')[0];
+            dateIso = formatDateIso(rawDate.toDate(), timeZone);
         } else if (typeof rawDate === 'string') {
             dateIso = rawDate.split('T')[0];
         }
@@ -300,50 +361,70 @@ export async function handleGetTransactions(
 }
 
 /**
- * @purpose Updates an existing transaction and atomically reconciles account balance adjustments within a Firestore transaction.
+ * @purpose Updates an existing transaction and atomically reconciles account, transfer-fee, whole/split-debt,
+ *          repayment, and contact state within an ACID Firestore transaction (Phase 1 Reads -> Guards -> Phase 2 Writes).
+ * @invariant 1. Enforces structural locks on investments, transfer-fee legs, escrow entries, and settled debts.
+ * @invariant 2. Rejects Debt Repayment rows missing debtRecordId (redirecting to /debts).
+ * @invariant 3. Executes at most one txn.update per touched account and contact document.
+ * @sideEffects Updates transactions, accounts, debt_records, debt_payments, and contacts in Firestore.
  */
 export async function handleUpdateTransaction(userId: string, args: UpdateTransactionInput) {
+    if (args.confirmed === false) {
+        throw new Error('Transaction update requires explicit user confirmation (confirmed: true) before execution.');
+    }
     if (args.amount !== undefined && (!Number.isFinite(args.amount) || args.amount <= 0)) {
         throw new Error('Transaction amount must be a positive number greater than 0.');
     }
 
+    const timeZone = process.env.APP_TIMEZONE || DEFAULT_APP_TIMEZONE;
+    const parsedInputDate = args.date !== undefined ? parseTransactionInputDate(args.date, timeZone) : undefined;
+
     return await firestoreDb.runTransaction(async (txn: TransactionExecutor) => {
-        const txRef = firestoreDb.collection('users').doc(userId).collection('transactions').doc(args.transactionId);
+        const userDoc = firestoreDb.collection('users').doc(userId);
+        const txCol = userDoc.collection('transactions');
+        const accCol = userDoc.collection('accounts');
+        const debtCol = userDoc.collection('debt_records');
+        const paymentCol = userDoc.collection('debt_payments');
+        const contactCol = userDoc.collection('contacts');
+
+        // =====================================================================
+        // PHASE 1: READS ONLY
+        // =====================================================================
+        const txRef = txCol.doc(args.transactionId);
         const txSnap = await txn.get(txRef);
         if (!txSnap.exists) {
             throw new Error(`Transaction ${args.transactionId} not found`);
         }
 
-        const oldTx = txSnap.data() || {};
-        const previousData = { ...oldTx };
+        const oldTxRaw = txSnap.data() || {};
+        const oldTx = oldTxRaw as unknown as TransactionLike;
+        const previousData = { ...oldTxRaw };
 
-        // 1. Determine new/merged values
-        const newType: 'income' | 'expense' | 'transfer' = args.type ?? (oldTx.type as 'income' | 'expense' | 'transfer') ?? 'expense';
-        const oldAmount = roundCentavos(Number(oldTx.amount || 0));
+        const oldAmount = roundCentavos(Number(oldTxRaw.amount || 0));
         const newAmount = args.amount !== undefined ? roundCentavos(args.amount) : oldAmount;
 
-        // Policy threshold check on existing or new high-value amount
-        const HIGH_VALUE_CAP = 25000;
-        if ((oldAmount >= HIGH_VALUE_CAP || newAmount >= HIGH_VALUE_CAP) && !args.confirmed) {
+        if ((oldAmount >= HIGH_VALUE_CAP || newAmount >= HIGH_VALUE_CAP) && args.confirmed !== true) {
             throw new Error(`Transaction update involves ₱${Math.max(oldAmount, newAmount).toLocaleString()} which exceeds the policy confirmation threshold (₱${HIGH_VALUE_CAP.toLocaleString()}). Explicit user confirmation is required before updating this transaction.`);
         }
 
-        // Fetch all user accounts and enrich with hierarchy
-        const accountsRef = firestoreDb.collection('users').doc(userId).collection('accounts');
-        const accountsSnap = await txn.get(accountsRef);
+        const accountsSnap = await txn.get(accCol);
         const rawAccounts: AccountDoc[] = (accountsSnap as unknown as { docs: RawDoc[] }).docs.map((d: RawDoc) => ({
             id: d.id,
             ...(d.data() as Omit<AccountDoc, 'id'>)
         }));
         const enrichedAccounts = enrichAccountsWithHierarchy(rawAccounts);
+        const parentIdSet = new Set<string>();
+        for (const a of rawAccounts) {
+            if (a.parentAccountId) parentIdSet.add(a.parentAccountId);
+        }
 
-        const oldSourceId = (oldTx.accountId as string) || '';
-        const oldSourceName = (oldTx.account as string) || '';
+        const oldSourceId = (oldTxRaw.accountId as string) || '';
+        const oldSourceName = (oldTxRaw.account as string) || '';
         const oldSourceAcc = enrichedAccounts.find(a => a.id === oldSourceId) ||
             (oldSourceName ? resolveAccountFromList(enrichedAccounts, oldSourceName).account : undefined);
 
-        const oldDestId = (oldTx.toAccountId as string) || '';
-        const oldDestName = (oldTx.toAccount as string) || '';
+        const oldDestId = (oldTxRaw.toAccountId as string) || '';
+        const oldDestName = (oldTxRaw.toAccount as string) || '';
         const oldDestAcc = (oldDestId || oldDestName)
             ? (enrichedAccounts.find(a => a.id === oldDestId) || (oldDestName ? resolveAccountFromList(enrichedAccounts, oldDestName).account : undefined))
             : undefined;
@@ -354,7 +435,120 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             if (!sourceMatch.account) {
                 throw new Error(sourceMatch.error || `Account '${args.accountId}' not found.`);
             }
+            assertLeafAccountDoc(sourceMatch.account, 'transaction source account', parentIdSet);
             newSourceAcc = sourceMatch.account;
+        }
+
+        const isRepayment = isDebtRepaymentTransaction(oldTx);
+        if (isRepayment && !oldTx.debtRecordId) {
+            throw new Error(`Cannot update debt repayment transaction ${args.transactionId}: it is missing a linked debtRecordId. Please manage this repayment from /debts.`);
+        }
+
+        let newType: 'income' | 'expense' | 'transfer' = args.type ?? oldTx.type ?? 'expense';
+
+        // Read sibling transfer fee leg if applicable
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let existingFeeRef: any = null;
+        let existingFeeTx: TransactionLike | null = null;
+        if (oldTx.feeTransactionId && !isTransferFeeLeg(oldTx)) {
+            existingFeeRef = txCol.doc(oldTx.feeTransactionId);
+            const feeSnap = await txn.get(existingFeeRef);
+            if (feeSnap.exists) {
+                existingFeeTx = feeSnap.data() as unknown as TransactionLike;
+            }
+        }
+
+        // Read linked whole/repayment debt & payment
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let linkedDebtRef: any = null;
+        let linkedDebtData: DebtRecordLike | null = null;
+        if (oldTx.debtRecordId) {
+            linkedDebtRef = debtCol.doc(oldTx.debtRecordId);
+            const dSnap = await txn.get(linkedDebtRef);
+            if (dSnap.exists) {
+                linkedDebtData = dSnap.data() as unknown as DebtRecordLike;
+            }
+        }
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let paymentRef: any = null;
+        if (oldTx.debtPaymentId) {
+            const candidatePayRef = paymentCol.doc(oldTx.debtPaymentId);
+            const pSnap = await txn.get(candidatePayRef);
+            if (pSnap.exists) {
+                paymentRef = candidatePayRef;
+            }
+        }
+
+        // Read deduplicated linked split/receipt/escrow debts
+        const uniqueLinkedDebtIds = Array.from(new Set((oldTx.linkedDebtRecordIds || []).filter(Boolean)));
+        const linkedDebtItems: Array<ExistingSplitDebtItem & { ref: unknown }> = [];
+        for (const lId of uniqueLinkedDebtIds) {
+            const lRef = debtCol.doc(lId);
+            const lSnap = await txn.get(lRef);
+            if (lSnap.exists && lSnap.data()) {
+                linkedDebtItems.push({
+                    id: lId,
+                    ref: lRef,
+                    debtData: lSnap.data() as unknown as DebtRecordLike
+                });
+            }
+        }
+
+        // Read deduplicated contacts
+        const contactIdsToRead = new Set<string>();
+        if (linkedDebtData?.contactId) contactIdsToRead.add(linkedDebtData.contactId);
+        if (oldTx.contactId) contactIdsToRead.add(oldTx.contactId);
+        for (const item of linkedDebtItems) {
+            if (item.debtData.contactId) contactIdsToRead.add(item.debtData.contactId);
+        }
+
+        const contactSnaps = new Map<string, { ref: unknown; exists: boolean; data?: Record<string, unknown> }>();
+        for (const cId of contactIdsToRead) {
+            const cRef = contactCol.doc(cId);
+            const cSnap = await txn.get(cRef);
+            contactSnaps.set(cId, {
+                ref: cRef,
+                exists: cSnap.exists,
+                data: cSnap.exists ? cSnap.data() : undefined
+            });
+        }
+
+        // =====================================================================
+        // GUARDS (BEFORE ANY WRITES)
+        // =====================================================================
+        assertSafeInvestmentTransactionUpdate(oldTx, args);
+        assertSafeTransferFeeTransactionUpdate(oldTx, args);
+        assertSafeEscrowTransactionUpdate(oldTx, args);
+
+        let repaymentEditResult: ReturnType<typeof calculateDebtSettlementEdit> | null = null;
+        let canonicalRepaymentType: 'income' | 'expense' | undefined;
+        if (isRepayment) {
+            if (!linkedDebtData) {
+                throw new Error(`Linked debt record ${oldTx.debtRecordId} not found.`);
+            }
+            canonicalRepaymentType = linkedDebtData.type === 'receivable' ? 'income' : 'expense';
+            if (args.type !== undefined && args.type !== canonicalRepaymentType) {
+                throw new Error(`Cannot change transaction type of a debt repayment transaction; expected '${canonicalRepaymentType}'.`);
+            }
+            if (args.category !== undefined && args.category !== 'Debt Repayment') {
+                throw new Error("Cannot change category of a debt repayment transaction from 'Debt Repayment'.");
+            }
+            repaymentEditResult = calculateDebtSettlementEdit(
+                {
+                    amount: Number(linkedDebtData.amount || 0),
+                    amountSettled: Number(linkedDebtData.amountSettled || 0),
+                    remainingAmount: linkedDebtData.remainingAmount
+                },
+                oldAmount,
+                newAmount
+            );
+            if (!repaymentEditResult.isValid) {
+                throw new Error(repaymentEditResult.error || 'Invalid payment amount.');
+            }
+            newType = canonicalRepaymentType;
+        } else {
+            assertSafeWholeDebtUpdate(oldTx, linkedDebtData, false, args);
         }
 
         let newDestAcc = newType === 'transfer' ? oldDestAcc : undefined;
@@ -363,98 +557,256 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             if (!destMatch.account) {
                 throw new Error(destMatch.error || `Destination account '${args.toAccountId}' not found.`);
             }
+            assertLeafAccountDoc(destMatch.account, 'transfer destination account', parentIdSet);
             newDestAcc = destMatch.account;
+        } else if (newType === 'transfer' && newDestAcc) {
+            assertLeafAccountDoc(newDestAcc, 'transfer destination account', parentIdSet);
         }
 
         const oldSourceAccId = oldSourceAcc?.id || oldSourceId;
-        const oldDestAccId = oldDestAcc?.id || oldDestId;
         const newSourceAccId = newSourceAcc?.id || oldSourceAccId;
-        const newDestAccId = newDestAcc?.id || oldDestAccId;
+        const newSourceAccName = newSourceAcc ? (newSourceAcc.fullName || newSourceAcc.name || 'Account') : (oldTxRaw.account as string | undefined);
+        const newDestAccId = newType === 'transfer' ? (newDestAcc?.id || oldDestId) : undefined;
+        const newDestAccName = newType === 'transfer'
+            ? (newDestAcc ? (newDestAcc.fullName || newDestAcc.name || 'Account') : (oldTxRaw.toAccount as string | undefined))
+            : undefined;
 
-        if (newType === 'transfer' && newSourceAccId && newDestAccId && newSourceAccId === newDestAccId) {
-            throw new Error('Source and destination accounts for a transfer cannot be the same.');
-        }
-
-        // 2. Calculate balance deltas for all touched accounts
-        const deltas = new Map<string, number>();
-        const applyDelta = (accId: string, delta: number) => {
-            deltas.set(accId, roundCentavos((deltas.get(accId) || 0) + delta));
-        };
-
-        const oldType = (oldTx.type || 'expense') as 'income' | 'expense' | 'transfer';
-
-        // Revert old transaction effect
-        if (oldSourceAccId && oldAmount > 0) {
-            const oldSourceType = oldSourceAcc?.type;
-            const revertDelta = -calculateAccountBalanceDelta(oldSourceType, oldType, oldAmount, false);
-            applyDelta(oldSourceAccId, revertDelta);
-        }
-        if (oldType === 'transfer' && oldDestAccId && oldAmount > 0) {
-            const oldDestType = oldDestAcc?.type;
-            const revertDestDelta = -calculateAccountBalanceDelta(oldDestType, oldType, oldAmount, true);
-            applyDelta(oldDestAccId, revertDestDelta);
-        }
-
-        // Apply new transaction effect
-        if (newSourceAccId && newAmount > 0) {
-            const newSourceType = newSourceAcc?.type;
-            const newDelta = calculateAccountBalanceDelta(newSourceType, newType, newAmount, false);
-            applyDelta(newSourceAccId, newDelta);
-        }
-        if (newType === 'transfer' && newDestAccId && newAmount > 0) {
-            const newDestType = newDestAcc?.type;
-            const newDestDelta = calculateAccountBalanceDelta(newDestType, newType, newAmount, true);
-            applyDelta(newDestAccId, newDestDelta);
-        }
-
-        // 3. Atomically update accounts with non-zero deltas (all reads were completed in Step 1)
-        for (const [accId, delta] of deltas.entries()) {
-            if (Math.abs(delta) > 0.001) {
-                const acc = rawAccounts.find(a => a.id === accId);
-                if (acc) {
-                    const accRef = firestoreDb.collection('users').doc(userId).collection('accounts').doc(accId);
-                    const currentBal = Number(acc.balance || 0);
-                    const updatedBal = roundCentavos(currentBal + delta);
-                    acc.balance = updatedBal;
-                    txn.update(accRef, {
-                        balance: updatedBal,
-                        updatedAt: Timestamp.now()
-                    });
-                }
+        const hasSplitDestinations = Array.isArray(oldTx.categorySplits) && oldTx.categorySplits.some(s => Boolean(s.toAccountId));
+        if (newType === 'transfer') {
+            if (newSourceAccId && newDestAccId && newSourceAccId === newDestAccId) {
+                throw new Error('Source and destination accounts for a transfer cannot be the same.');
+            }
+            if (!newDestAccId && !hasSplitDestinations) {
+                throw new Error("Transfers require a destination account ('toAccountId').");
             }
         }
 
-        // 4. Update the transaction document
+        const splitCheck = !isRepayment
+            ? evaluateSplitLinkedDebtsUpdate(oldTx, linkedDebtItems, args, newSourceAccName)
+            : { syncAccountOnly: false, debtUpdates: [] };
+
+        const newDateValue = parsedInputDate ? Timestamp.fromDate(parsedInputDate) : oldTxRaw.date;
+        const feePlan = !isTransferFeeLeg(oldTx)
+            ? planTransferFeeUpdateForParent({
+                oldTx: { ...oldTx, amount: oldAmount, accountId: oldSourceAccId, toAccountId: oldDestId },
+                newType,
+                mergedParentTx: {
+                    ...oldTx,
+                    type: newType,
+                    amount: newAmount,
+                    accountId: newSourceAccId,
+                    account: newSourceAccName,
+                    toAccountId: newDestAccId,
+                    toAccount: newDestAccName,
+                    date: newDateValue,
+                    ...(args.notes !== undefined ? { note: args.notes, notes: args.notes } : {})
+                },
+                existingFeeTx
+            })
+            : null;
+
+        const getAccType = (accId: string) => enrichedAccounts.find(a => a.id === accId)?.type;
+        const oldInvert = getTransactionAccountDeltas(
+            {
+                type: oldTx.type || 'expense',
+                amount: oldAmount,
+                accountId: oldSourceAccId,
+                toAccountId: oldDestId,
+                categorySplits: oldTx.categorySplits
+            },
+            getAccType,
+            true
+        );
+        const newForward = getTransactionAccountDeltas(
+            {
+                type: newType,
+                amount: newAmount,
+                accountId: newSourceAccId,
+                toAccountId: newDestAccId,
+                categorySplits: newType === 'transfer' ? oldTx.categorySplits : undefined
+            },
+            getAccType,
+            false
+        );
+        const feeRevert = feePlan?.feeToRevert
+            ? getTransactionAccountDeltas(feePlan.feeToRevert, getAccType, true)
+            : undefined;
+        const feeApply = feePlan?.feeToApply
+            ? getTransactionAccountDeltas(feePlan.feeToApply, getAccType, false)
+            : undefined;
+
+        const mergedAccountDeltas = mergeAccountDeltas(oldInvert, newForward, feeRevert, feeApply);
+
+        // =====================================================================
+        // PHASE 2: WRITES ONLY (<= 1 txn.update per account & contact)
+        // =====================================================================
+        const nowTs = Timestamp.now();
         const updates: Record<string, unknown> = {
-            updatedAt: Timestamp.now()
+            updatedAt: nowTs
         };
 
         if (args.amount !== undefined) updates.amount = newAmount;
         if (args.type !== undefined) updates.type = newType;
         if (newSourceAcc) {
             updates.accountId = newSourceAcc.id;
-            updates.account = newSourceAcc.fullName || newSourceAcc.name || 'Account';
+            updates.account = newSourceAccName;
         }
         if (newType === 'transfer' && newDestAcc) {
             updates.toAccountId = newDestAcc.id;
-            updates.toAccount = newDestAcc.fullName || newDestAcc.name || 'Account';
+            updates.toAccount = newDestAccName;
+        }
+        if (oldTx.type === 'transfer' && newType !== 'transfer') {
+            updates.toAccount = FieldValue.delete();
+            updates.toAccountId = FieldValue.delete();
         }
         if (args.categoryId !== undefined) updates.categoryId = args.categoryId;
         if (args.category !== undefined) updates.category = args.category;
         if (args.merchant !== undefined) updates.merchant = args.merchant;
-        if (args.date !== undefined) {
-            const dateStr = args.date.includes('T') ? args.date : `${args.date}T12:00:00`;
-            const parsed = new Date(dateStr);
-            if (!isNaN(parsed.getTime())) {
-                updates.date = Timestamp.fromDate(parsed);
-            }
+        if (parsedInputDate) {
+            updates.date = Timestamp.fromDate(parsedInputDate);
         }
         if (args.notes !== undefined) {
             updates.notes = args.notes;
             updates.note = args.notes;
         }
 
+        if (feePlan?.clearParentFeeFields) {
+            updates.feeTransactionId = FieldValue.delete();
+            updates.feeAmount = FieldValue.delete();
+            updates.feeCategory = FieldValue.delete();
+            updates.feeCategoryId = FieldValue.delete();
+        }
+
+        const contactDeltas = new Map<string, number>();
+        const addContactDelta = (contactId: string | undefined, delta: number) => {
+            if (!contactId || Math.abs(delta) <= SETTLED_AMOUNT_EPSILON) return;
+            contactDeltas.set(contactId, roundCentavos((contactDeltas.get(contactId) || 0) + delta));
+        };
+
+        if (isRepayment && linkedDebtRef && linkedDebtData && repaymentEditResult && canonicalRepaymentType) {
+            updates.type = canonicalRepaymentType;
+            updates.category = 'Debt Repayment';
+            updates.debtRecordId = oldTx.debtRecordId;
+            if (oldTx.debtPaymentId) updates.debtPaymentId = oldTx.debtPaymentId;
+            updates.debtType = linkedDebtData.type;
+            if (linkedDebtData.contactId) updates.contactId = linkedDebtData.contactId;
+            if (linkedDebtData.contactName) updates.contactName = linkedDebtData.contactName;
+
+            const prevSettledAt = (linkedDebtData as unknown as { settledAt?: unknown }).settledAt;
+            txn.update(linkedDebtRef, {
+                amountSettled: repaymentEditResult.newAmountSettled,
+                remainingAmount: repaymentEditResult.newRemainingAmount,
+                status: repaymentEditResult.newStatus,
+                settledAt: repaymentEditResult.newStatus === 'settled' ? (prevSettledAt || nowTs) : null,
+                updatedAt: nowTs
+            });
+
+            if (paymentRef) {
+                const payPatch: Record<string, unknown> = { updatedAt: nowTs };
+                if (args.amount !== undefined) payPatch.amount = newAmount;
+                if (parsedInputDate) payPatch.date = Timestamp.fromDate(parsedInputDate);
+                if (args.notes !== undefined) payPatch.note = args.notes.trim();
+                if (args.accountId !== undefined && newSourceAcc) {
+                    payPatch.accountId = newSourceAcc.id;
+                    payPatch.paymentAccountId = newSourceAcc.id;
+                    payPatch.accountName = newSourceAccName;
+                    payPatch.paymentAccountName = newSourceAccName;
+                }
+                txn.update(paymentRef, payPatch);
+            }
+
+            const diff = roundCentavos(newAmount - oldAmount);
+            const cDelta = linkedDebtData.type === 'receivable' ? -diff : diff;
+            addContactDelta(linkedDebtData.contactId || oldTx.contactId, cDelta);
+        } else if (!isRepayment && oldTx.category === 'Debt / Receivable') {
+            const stayedWholeDebt =
+                (args.category === undefined || args.category === 'Debt / Receivable') &&
+                (!oldTx.categorySplits || oldTx.categorySplits.length === 0);
+
+            if (!stayedWholeDebt) {
+                if (linkedDebtRef && linkedDebtData) {
+                    txn.delete(linkedDebtRef);
+                    const targetContactId = linkedDebtData.contactId || oldTx.contactId;
+                    const revDelta = linkedDebtData.type === 'receivable' ? -oldAmount : oldAmount;
+                    addContactDelta(targetContactId, revDelta);
+                }
+                updates.debtRecordId = FieldValue.delete();
+                updates.debtType = FieldValue.delete();
+                updates.contactId = FieldValue.delete();
+                updates.contactName = FieldValue.delete();
+            } else if (linkedDebtRef && linkedDebtData) {
+                const diff = roundCentavos(newAmount - oldAmount);
+                const oldRem = linkedDebtData.remainingAmount ?? linkedDebtData.amount;
+                const newRem = Math.max(0, roundCentavos(oldRem + diff));
+                const debtUpdates: Record<string, unknown> = {
+                    amount: newAmount,
+                    remainingAmount: newRem,
+                    updatedAt: nowTs
+                };
+                if (newSourceAcc) {
+                    debtUpdates.accountId = newSourceAcc.id;
+                    debtUpdates.accountName = newSourceAccName;
+                }
+                if (args.notes !== undefined) {
+                    debtUpdates.notes = args.notes;
+                }
+                txn.update(linkedDebtRef, debtUpdates);
+
+                const targetContactId = linkedDebtData.contactId || oldTx.contactId;
+                const oldImpact = linkedDebtData.type === 'receivable' ? oldRem : -oldRem;
+                const newImpact = linkedDebtData.type === 'receivable' ? newRem : -newRem;
+                addContactDelta(targetContactId, roundCentavos(newImpact - oldImpact));
+            }
+        }
+
+        if (splitCheck.syncAccountOnly) {
+            for (const dUpd of splitCheck.debtUpdates) {
+                const item = linkedDebtItems.find(x => x.id === dUpd.debtRecordId);
+                if (item) {
+                    txn.update(item.ref, {
+                        ...(dUpd.accountId ? { accountId: dUpd.accountId } : {}),
+                        ...(dUpd.accountName ? { accountName: dUpd.accountName } : {}),
+                        updatedAt: nowTs
+                    });
+                }
+            }
+        }
+
+        if (feePlan?.action === 'update_fee' && existingFeeRef && existingFeeTx && feePlan.feeDocPatch) {
+            txn.update(existingFeeRef, {
+                ...feePlan.feeDocPatch,
+                updatedAt: nowTs
+            });
+        } else if (feePlan?.action === 'delete_fee' && existingFeeRef && existingFeeTx) {
+            txn.delete(existingFeeRef);
+        }
+
         txn.update(txRef, updates);
+
+        for (const [accId, delta] of mergedAccountDeltas.entries()) {
+            const acc = rawAccounts.find(a => a.id === accId);
+            if (acc && Math.abs(delta) > SETTLED_AMOUNT_EPSILON) {
+                const currentBal = Number(acc.balance || 0);
+                const updatedBal = roundCentavos(currentBal + delta);
+                acc.balance = updatedBal;
+                txn.update(accCol.doc(accId), {
+                    balance: updatedBal,
+                    updatedAt: nowTs
+                });
+            }
+        }
+
+        for (const [cId, rawDelta] of contactDeltas.entries()) {
+            const delta = roundCentavos(rawDelta);
+            const cSnap = contactSnaps.get(cId);
+            if (cSnap?.exists && Math.abs(delta) > SETTLED_AMOUNT_EPSILON) {
+                const currentBal = Number(cSnap.data?.currentBalance || 0);
+                txn.update(cSnap.ref, {
+                    currentBalance: roundCentavos(currentBal + delta),
+                    updatedAt: nowTs
+                });
+            }
+        }
 
         return {
             success: true,
@@ -467,64 +819,411 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
 }
 
 /**
- * @purpose Deletes a transaction and atomically restores the associated account balances within a Firestore transaction.
+ * @purpose Atomically deletes a transaction and rolls back all sub-ledger effects (1-to-N splits, transfer+fee pairs,
+ *          whole/split debts, debt repayments, subscription escrow, and investment logs) in ACID Phase-1-Reads -> Phase-2-Writes.
+ * @invariant 1. Requires args.confirmed === true in-handler (rejects omitted or false).
+ * @invariant 2. Rejects deletion of settled debts, consumed escrow deposits, Debt Repayments missing debtRecordId, or negative investment quantities.
+ * @invariant 3. Executes at most one txn.update per account and contact document.
+ * @sideEffects Deletes and updates Firestore docs across transactions, accounts, contacts, debt_records, debt_payments, subscription_pools, escrow_entries, investments, and investment_logs.
  */
 export async function handleDeleteTransaction(userId: string, args: DeleteTransactionInput) {
+    if (args.confirmed !== true) {
+        throw new Error('Deleting a transaction permanently removes records and adjusts account balances. Confirmation required before calling delete_transaction.');
+    }
+
     return await firestoreDb.runTransaction(async (txn: TransactionExecutor) => {
-        // --- 1. ALL READS FIRST (Firestore requirement: no reads after any write) ---
-        const txRef = firestoreDb.collection('users').doc(userId).collection('transactions').doc(args.transactionId);
+        const userDoc = firestoreDb.collection('users').doc(userId);
+        const txCol = userDoc.collection('transactions');
+        const accCol = userDoc.collection('accounts');
+        const debtCol = userDoc.collection('debt_records');
+        const paymentCol = userDoc.collection('debt_payments');
+        const contactCol = userDoc.collection('contacts');
+        const poolCol = userDoc.collection('subscription_pools');
+        const escrowEntryCol = userDoc.collection('escrow_entries');
+        const invCol = userDoc.collection('investments');
+        const invLogCol = userDoc.collection('investment_logs');
+
+        // =====================================================================
+        // PHASE 1: ALL READS FIRST
+        // =====================================================================
+        const txRef = txCol.doc(args.transactionId);
         const txSnap = await txn.get(txRef);
         if (!txSnap.exists) {
             throw new Error(`Transaction ${args.transactionId} not found`);
         }
 
-        const tx = txSnap.data() || {};
-        const amount = roundCentavos(Number(tx.amount || 0));
-        const type = (tx.type || 'expense') as 'income' | 'expense' | 'transfer';
-        const sourceAccId = (tx.accountId as string) || '';
-        const destAccId = (tx.toAccountId as string) || '';
+        const txRaw = txSnap.data() || {};
+        const tx = txRaw as unknown as TransactionLike;
+        const amount = roundCentavos(Number(txRaw.amount || 0));
+        const isRepayment = isDebtRepaymentTransaction(tx);
 
-        // Read source account document
-        const sourceAccRef = (sourceAccId && amount > 0)
-            ? firestoreDb.collection('users').doc(userId).collection('accounts').doc(sourceAccId)
-            : null;
-        const sourceAccSnap = sourceAccRef ? await txn.get(sourceAccRef) : null;
+        if (isRepayment && !tx.debtRecordId) {
+            throw new Error(`Cannot delete debt repayment transaction ${args.transactionId}: it is missing a linked debtRecordId. Please manage this repayment from /debts.`);
+        }
 
-        // Read destination account document (if transfer)
-        const destAccRef = (type === 'transfer' && destAccId && amount > 0)
-            ? firestoreDb.collection('users').doc(userId).collection('accounts').doc(destAccId)
-            : null;
-        const destAccSnap = destAccRef ? await txn.get(destAccRef) : null;
+        const hasInvestment = Boolean(tx.investmentLogId);
+        const hasTransferFee = !hasInvestment && !isRepayment && Boolean(tx.feeTransactionId || tx.transferFeeParentId);
 
-        // --- 2. ALL WRITES AFTER READS ---
-        if (sourceAccRef && sourceAccSnap && sourceAccSnap.exists) {
-            const accType = sourceAccSnap.data()?.type as string | undefined;
-            const revertDelta = -calculateAccountBalanceDelta(accType, type, amount, false);
-            const currentBal = Number(sourceAccSnap.data()?.balance || 0);
-            const updatedBal = roundCentavos(currentBal + revertDelta);
-            txn.update(sourceAccRef, {
-                balance: updatedBal,
-                updatedAt: Timestamp.now()
+        const accountCache = new Map<string, { exists: boolean; data?: Record<string, unknown> }>();
+        const readAccount = async (accId?: string) => {
+            if (!accId || accId === 'unlinked' || accountCache.has(accId)) return;
+            const snap = await txn.get(accCol.doc(accId));
+            accountCache.set(accId, { exists: snap.exists, data: snap.exists ? snap.data() : undefined });
+        };
+
+        const contactCache = new Map<string, { exists: boolean; data?: Record<string, unknown> }>();
+        const readContact = async (cId?: string) => {
+            if (!cId || contactCache.has(cId)) return;
+            const snap = await txn.get(contactCol.doc(cId));
+            contactCache.set(cId, { exists: snap.exists, data: snap.exists ? snap.data() : undefined });
+        };
+
+        // Branch 1: Investment log + holding + account + sibling pair
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let invLogRef: any = null;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let invHoldingRef: any = null;
+        let invHoldingExists = false;
+        let invDeletePlan: ReturnType<typeof planInvestmentLogDelete> | null = null;
+
+        if (hasInvestment && tx.investmentLogId) {
+            invLogRef = invLogCol.doc(tx.investmentLogId);
+            const logSnap = await txn.get(invLogRef);
+            if (logSnap.exists && logSnap.data()) {
+                const oldLog = logSnap.data() as unknown as InvestmentLogLike;
+                const holdingId = oldLog.holdingId || oldLog.investmentId || tx.investmentHoldingId;
+                let holdingData: { totalInvested?: number; currentValue?: number; quantity?: number } | null = null;
+                if (holdingId) {
+                    invHoldingRef = invCol.doc(holdingId);
+                    const holdingSnap = await txn.get(invHoldingRef);
+                    if (holdingSnap.exists && holdingSnap.data()) {
+                        invHoldingExists = true;
+                        holdingData = holdingSnap.data() as { totalInvested?: number; currentValue?: number; quantity?: number };
+                    }
+                }
+                if (oldLog.sourceAccountId) {
+                    await readAccount(oldLog.sourceAccountId);
+                }
+                let principalTxExists = false;
+                if (oldLog.transactionId) {
+                    if (oldLog.transactionId === args.transactionId) {
+                        principalTxExists = true;
+                    } else {
+                        const pSnap = await txn.get(txCol.doc(oldLog.transactionId));
+                        principalTxExists = pSnap.exists;
+                    }
+                }
+                let feeTxExists = false;
+                if (oldLog.feeTransactionId) {
+                    if (oldLog.feeTransactionId === args.transactionId) {
+                        feeTxExists = true;
+                    } else {
+                        const fSnap = await txn.get(txCol.doc(oldLog.feeTransactionId));
+                        feeTxExists = fSnap.exists;
+                    }
+                }
+                const accType = oldLog.sourceAccountId
+                    ? (accountCache.get(oldLog.sourceAccountId)?.data?.type as string | undefined)
+                    : undefined;
+                invDeletePlan = planInvestmentLogDelete(oldLog, holdingData, {
+                    accountType: accType,
+                    principalTxExists,
+                    feeTxExists
+                });
+            }
+        }
+
+        // Branch 2: Debt Repayment
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let repayDebtRef: any = null;
+        let repayDebtData: DebtRecordLike | null = null;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let repayPaymentRef: any = null;
+        let repayEffectiveAmount = 0;
+        let repayContactId: string | undefined;
+        let repayAccId: string | undefined;
+
+        if (isRepayment && tx.debtRecordId) {
+            repayDebtRef = debtCol.doc(tx.debtRecordId);
+            const debtSnap = await txn.get(repayDebtRef);
+            if (debtSnap.exists && debtSnap.data()) {
+                repayDebtData = debtSnap.data() as unknown as DebtRecordLike;
+                let paymentData: Record<string, unknown> | undefined;
+                if (tx.debtPaymentId) {
+                    const pRef = paymentCol.doc(tx.debtPaymentId);
+                    const pSnap = await txn.get(pRef);
+                    if (pSnap.exists) {
+                        repayPaymentRef = pRef;
+                        paymentData = pSnap.data();
+                    }
+                }
+                repayEffectiveAmount = roundCentavos(Number(paymentData?.amount ?? txRaw.amount ?? 0));
+                repayContactId = (paymentData?.contactId as string) || tx.contactId || repayDebtData.contactId;
+                await readContact(repayContactId);
+                repayAccId = tx.accountId || (paymentData?.accountId as string) || (paymentData?.paymentAccountId as string);
+                if (repayAccId && repayAccId !== 'unlinked') {
+                    await readAccount(repayAccId);
+                }
+            }
+        }
+
+        // Branch 3: Transfer + Fee pair
+        let transferFeePlan: ReturnType<typeof planTransferFeeDelete> | null = null;
+        if (hasTransferFee) {
+            const siblingTxId = isTransferFeeLeg(tx) ? tx.transferFeeParentId : tx.feeTransactionId;
+            let siblingTx: TransactionLike | null = null;
+            if (siblingTxId && siblingTxId !== args.transactionId) {
+                const siblingSnap = await txn.get(txCol.doc(siblingTxId));
+                if (siblingSnap.exists && siblingSnap.data()) {
+                    siblingTx = siblingSnap.data() as unknown as TransactionLike;
+                }
+            }
+            const collectAccounts = async (t: TransactionLike | null) => {
+                if (!t) return;
+                await readAccount(t.accountId);
+                if (t.type === 'transfer') {
+                    await readAccount(t.toAccountId);
+                    for (const split of t.categorySplits || []) {
+                        await readAccount(split.toAccountId);
+                    }
+                }
+            };
+            await collectAccounts(tx);
+            await collectAccounts(siblingTx);
+            transferFeePlan = planTransferFeeDelete({
+                triggeringTxId: args.transactionId,
+                triggeringTx: { ...tx, amount },
+                siblingTxId,
+                siblingTx,
+                getAccountType: id => accountCache.get(id)?.data?.type as string | undefined
             });
         }
 
-        if (destAccRef && destAccSnap && destAccSnap.exists) {
-            const destType = destAccSnap.data()?.type as string | undefined;
-            const revertDestDelta = -calculateAccountBalanceDelta(destType, type, amount, true);
-            const currentDestBal = Number(destAccSnap.data()?.balance || 0);
-            const updatedDestBal = roundCentavos(currentDestBal + revertDestDelta);
-            txn.update(destAccRef, {
-                balance: updatedDestBal,
-                updatedAt: Timestamp.now()
+        // Branch 4: Standard / Whole-Debt / Splits fallback (when no active specialized branch)
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let stdPaymentRef: any = null;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let wholeDebtRef: any = null;
+        let wholeDebtData: DebtRecordLike | null = null;
+        let wholeDebtContactId: string | undefined;
+
+        const hasActiveBranch = Boolean(invDeletePlan || repayDebtData || transferFeePlan);
+        if (!hasActiveBranch) {
+            await readAccount(tx.accountId);
+            if (tx.type === 'transfer') {
+                await readAccount(tx.toAccountId);
+                for (const split of tx.categorySplits || []) {
+                    await readAccount(split.toAccountId);
+                }
+            }
+            if (tx.debtPaymentId) {
+                const pRef = paymentCol.doc(tx.debtPaymentId);
+                const pSnap = await txn.get(pRef);
+                if (pSnap.exists) stdPaymentRef = pRef;
+            }
+            if (!isRepayment && tx.debtRecordId) {
+                wholeDebtRef = debtCol.doc(tx.debtRecordId);
+                const wdSnap = await txn.get(wholeDebtRef);
+                if (wdSnap.exists && wdSnap.data()) {
+                    wholeDebtData = wdSnap.data() as unknown as DebtRecordLike;
+                    wholeDebtContactId = wholeDebtData.contactId || tx.contactId;
+                    await readContact(wholeDebtContactId);
+                }
+            }
+        }
+
+        // Always read deduplicated linkedDebtRecordIds + contacts
+        const uniqueLinkedIds = Array.from(new Set((tx.linkedDebtRecordIds || []).filter(Boolean)));
+        const linkedDebtItems: Array<{ ref: unknown; debtData: DebtRecordLike }> = [];
+        for (const lId of uniqueLinkedIds) {
+            const lRef = debtCol.doc(lId);
+            const lSnap = await txn.get(lRef);
+            if (lSnap.exists && lSnap.data()) {
+                const lData = lSnap.data() as unknown as DebtRecordLike;
+                await readContact(lData.contactId);
+                linkedDebtItems.push({ ref: lRef, debtData: lData });
+            }
+        }
+
+        // Always read Escrow pool & entry if escrowPoolId is present
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let escrowPoolRef: any = null;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let escrowEntryRef: any = null;
+        let escrowEntryExists = false;
+        let escrowReversal: ReturnType<typeof reverseEscrowLedgerEffect> | null = null;
+        if (tx.escrowPoolId) {
+            escrowPoolRef = poolCol.doc(tx.escrowPoolId);
+            const poolSnap = await txn.get(escrowPoolRef);
+            if (poolSnap.exists && poolSnap.data()) {
+                const poolData = poolSnap.data() as { members?: EscrowMemberLike[] };
+                let entryData: EscrowEntryLike | undefined;
+                if (tx.escrowEntryId) {
+                    escrowEntryRef = escrowEntryCol.doc(tx.escrowEntryId);
+                    const entrySnap = await txn.get(escrowEntryRef);
+                    if (entrySnap.exists && entrySnap.data()) {
+                        escrowEntryExists = true;
+                        entryData = entrySnap.data() as unknown as EscrowEntryLike;
+                    }
+                }
+                const entryType = tx.escrowEntryType || entryData?.type;
+                if (entryType) {
+                    const entryPayload: EscrowEntryLike = entryData || {
+                        type: entryType,
+                        amount,
+                        contactId: tx.contactId,
+                        memberDrawdowns: undefined
+                    };
+                    escrowReversal = reverseEscrowLedgerEffect(poolData.members || [], entryPayload);
+                }
+            }
+        }
+
+        // =====================================================================
+        // GUARDS (BEFORE ANY WRITES)
+        // =====================================================================
+        if (wholeDebtData && !isRepayment && (wholeDebtData.amountSettled || 0) > SETTLED_AMOUNT_EPSILON) {
+            throw new Error('Cannot delete a debt transaction that has existing settlement payments. Please delete or revert the settlement payments first.');
+        }
+        for (const item of linkedDebtItems) {
+            if ((item.debtData.amountSettled || 0) > SETTLED_AMOUNT_EPSILON) {
+                throw new Error(`Cannot delete split transaction: linked debt for ${item.debtData.contactName || 'contact'} has existing settlement payments. Please delete the settlements first.`);
+            }
+        }
+
+        // =====================================================================
+        // PHASE 2: ALL WRITES ONLY (<= 1 txn.update per account & contact)
+        // =====================================================================
+        const nowTs = Timestamp.now();
+        const txIdsToDelete = new Set<string>([args.transactionId]);
+        const accountDeltaMaps: Array<Map<string, number>> = [];
+        const contactDeltas = new Map<string, number>();
+        const addContactDelta = (cId: string | undefined, delta: number) => {
+            if (!cId || Math.abs(delta) <= SETTLED_AMOUNT_EPSILON) return;
+            contactDeltas.set(cId, roundCentavos((contactDeltas.get(cId) || 0) + delta));
+        };
+
+        if (escrowReversal && escrowPoolRef) {
+            if (escrowEntryRef && escrowEntryExists) {
+                txn.delete(escrowEntryRef);
+            }
+            txn.update(escrowPoolRef, {
+                members: escrowReversal.updatedMembers,
+                totalEscrowBalance: escrowReversal.newPoolTotalEscrow,
+                updatedAt: nowTs
             });
         }
 
-        // Delete the document
-        txn.delete(txRef);
+        if (invDeletePlan && invLogRef) {
+            txn.delete(invLogRef);
+            if (invHoldingRef && invHoldingExists && invDeletePlan.holdingUpdate.hasChanges) {
+                const hu = invDeletePlan.holdingUpdate;
+                const holdingPatch: Record<string, unknown> = { updatedAt: nowTs };
+                if (hu.totalInvested !== undefined) holdingPatch.totalInvested = hu.totalInvested;
+                if (hu.currentValue !== undefined) holdingPatch.currentValue = hu.currentValue;
+                if (hu.quantity !== undefined) holdingPatch.quantity = hu.quantity;
+                txn.update(invHoldingRef, holdingPatch);
+            }
+            if (invDeletePlan.accountDelta) {
+                accountDeltaMaps.push(new Map([[invDeletePlan.accountDelta.accountId, invDeletePlan.accountDelta.delta]]));
+            }
+            for (const delId of invDeletePlan.deleteTransactionIds) {
+                txIdsToDelete.add(delId);
+            }
+        } else if (repayDebtData && repayDebtRef && repayEffectiveAmount > 0) {
+            const { newAmountSettled, newRemainingAmount, newStatus } = calculateSettlementReversal(
+                {
+                    amount: Number(repayDebtData.amount || 0),
+                    amountSettled: Number(repayDebtData.amountSettled || 0),
+                    remainingAmount: repayDebtData.remainingAmount
+                },
+                repayEffectiveAmount
+            );
+            const prevSettledAt = (repayDebtData as unknown as { settledAt?: unknown }).settledAt;
+            txn.update(repayDebtRef, {
+                amountSettled: newAmountSettled,
+                remainingAmount: newRemainingAmount,
+                status: newStatus,
+                settledAt: newStatus === 'settled' ? (prevSettledAt ?? null) : null,
+                updatedAt: nowTs
+            });
+            if (repayPaymentRef) {
+                txn.delete(repayPaymentRef);
+            }
+            const cDelta = repayDebtData.type === 'receivable' ? repayEffectiveAmount : -repayEffectiveAmount;
+            addContactDelta(repayContactId, cDelta);
+            if (repayAccId && repayAccId !== 'unlinked' && accountCache.get(repayAccId)?.exists) {
+                const accType = accountCache.get(repayAccId)?.data?.type as string | undefined;
+                const revDelta = -calculateAccountBalanceDelta(accType, tx.type || 'income', amount, false);
+                accountDeltaMaps.push(new Map([[repayAccId, revDelta]]));
+            }
+        } else if (transferFeePlan) {
+            for (const delId of transferFeePlan.deleteTransactionIds) {
+                txIdsToDelete.add(delId);
+            }
+            accountDeltaMaps.push(transferFeePlan.accountDeltas);
+        } else {
+            if (stdPaymentRef) {
+                txn.delete(stdPaymentRef);
+            }
+            accountDeltaMaps.push(
+                getTransactionAccountDeltas(
+                    {
+                        type: tx.type || 'expense',
+                        amount,
+                        accountId: tx.accountId,
+                        toAccountId: tx.toAccountId,
+                        categorySplits: tx.categorySplits
+                    },
+                    id => accountCache.get(id)?.data?.type as string | undefined,
+                    true
+                )
+            );
+            if (wholeDebtRef && wholeDebtData && !isRepayment) {
+                txn.delete(wholeDebtRef);
+                const revDelta = wholeDebtData.type === 'receivable' ? -wholeDebtData.amount : wholeDebtData.amount;
+                addContactDelta(wholeDebtContactId, revDelta);
+            }
+        }
+
+        for (const item of linkedDebtItems) {
+            txn.delete(item.ref);
+            const revDelta = item.debtData.type === 'receivable' ? -item.debtData.amount : item.debtData.amount;
+            addContactDelta(item.debtData.contactId, revDelta);
+        }
+
+        for (const delTxId of txIdsToDelete) {
+            txn.delete(txCol.doc(delTxId));
+        }
+
+        const mergedAccountDeltas = mergeAccountDeltas(...accountDeltaMaps);
+        for (const [accId, delta] of mergedAccountDeltas.entries()) {
+            const accEntry = accountCache.get(accId);
+            if (accEntry?.exists && Math.abs(delta) > SETTLED_AMOUNT_EPSILON) {
+                const currentBal = Number(accEntry.data?.balance || 0);
+                txn.update(accCol.doc(accId), {
+                    balance: roundCentavos(currentBal + delta),
+                    updatedAt: nowTs
+                });
+            }
+        }
+
+        for (const [cId, rawDelta] of contactDeltas.entries()) {
+            const delta = roundCentavos(rawDelta);
+            const cEntry = contactCache.get(cId);
+            if (cEntry?.exists && Math.abs(delta) > SETTLED_AMOUNT_EPSILON) {
+                const currentBal = Number(cEntry.data?.currentBalance || 0);
+                txn.update(contactCol.doc(cId), {
+                    currentBalance: roundCentavos(currentBal + delta),
+                    updatedAt: nowTs
+                });
+            }
+        }
 
         return {
             success: true,
             transactionId: args.transactionId,
+            deletedTransactionIds: Array.from(txIdsToDelete),
             message: 'Transaction deleted and balance restored.'
         };
     });

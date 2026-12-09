@@ -24,7 +24,56 @@ export interface AccountDoc {
     parentAccountName?: string;
     fullName?: string;
     isParent?: boolean;
+    isGroupHeader?: boolean;
+    children?: unknown[];
     isDefault?: boolean;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let accountsFirestoreDb: any = adminDb;
+
+/**
+ * @purpose Injects a custom Firestore mock database for account tool operations during unit testing.
+ * @sideEffects Mutates module-scoped Firestore reference for isolated tests.
+ */
+export function setAccountsDbForTesting(customDb: unknown): void {
+    accountsFirestoreDb = customDb;
+}
+
+/**
+ * @purpose Resets the accounts Firestore database reference back to production adminDb.
+ * @sideEffects Restores module-scoped Firestore reference.
+ */
+export function resetAccountsDbForTesting(): void {
+    accountsFirestoreDb = adminDb;
+}
+
+/**
+ * @purpose Determines whether an account document represents a non-transactable parent group header.
+ * @primitive AccountHierarchy (Domain: EXP)
+ * @invariant Returns true if isGroupHeader, isParent, non-empty children array, or parentIdSet membership holds.
+ */
+export function isGroupHeaderAccount(acc: AccountDoc, parentIdSet?: Set<string>): boolean {
+    return Boolean(
+        acc.isGroupHeader ||
+        acc.isParent ||
+        (Array.isArray(acc.children) && acc.children.length > 0) ||
+        parentIdSet?.has(acc.id)
+    );
+}
+
+/**
+ * @purpose Enforces the leaf-account invariant by throwing if a target account is a parent group header.
+ * @primitive AccountHierarchy (Domain: EXP)
+ * @invariant Never permits linking transactions to group headers, including empty isGroupHeader shells.
+ * @sideEffects Throws deterministic Error when acc is a group header.
+ */
+export function assertLeafAccountDoc(acc: AccountDoc, label: string, parentIdSet?: Set<string>): void {
+    if (isGroupHeaderAccount(acc, parentIdSet)) {
+        throw new Error(
+            `Cannot link ${label} to a parent group header account ('${acc.fullName || acc.name || acc.id}'). Please select a leaf account.`
+        );
+    }
 }
 
 /**
@@ -35,6 +84,7 @@ export const GetAccountsSchema = z.object({});
 /**
  * @purpose Enriches a flat list of account documents with parent bank group names,
  *          composite display names (e.g. "BPI - Personal"), and parent flags.
+ * @invariant Parent group headers (including empty isGroupHeader shells and children arrays) have isParent: true and isDefault: undefined.
  */
 export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountDoc[] {
     const accountMap = new Map<string, AccountDoc>();
@@ -48,7 +98,11 @@ export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountD
     }
 
     return rawAccounts.map(acc => {
-        const isParent = parentIdSet.has(acc.id);
+        const isParent = Boolean(
+            acc.isGroupHeader ||
+            parentIdSet.has(acc.id) ||
+            (Array.isArray(acc.children) && acc.children.length > 0)
+        );
         let parentAccountName: string | undefined;
         let fullName = acc.fullName || acc.name || 'Unnamed Account';
 
@@ -65,28 +119,57 @@ export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountD
             parentAccountName,
             fullName,
             isParent: isParent || undefined,
-            isDefault: !isParent && acc.isDefault ? true : undefined
+            isDefault: !isParent && acc.isDefault === true ? true : undefined
         };
     });
 }
 
 /**
- * @purpose Finds the configured default leaf account (isDefault === true and !isParent) from an enriched account list.
+ * @purpose Finds the configured default leaf account (isDefault === true and !isGroupHeaderAccount) from an enriched account list.
  */
 export function getDefaultLeafAccount(enrichedAccounts: AccountDoc[]): AccountDoc | undefined {
-    return enrichedAccounts.find(a => !a.isParent && a.isDefault === true);
+    return enrichedAccounts.find(a => !isGroupHeaderAccount(a) && a.isDefault === true);
+}
+
+/**
+ * @purpose Formats a user-facing error explaining why a parent group header account cannot hold transactions.
+ */
+function formatGroupHeaderError(group: AccountDoc, enrichedAccounts: AccountDoc[], parentIdSet: Set<string>): string {
+    const name = group.name || group.fullName || group.id;
+    const leafChildren = enrichedAccounts
+        .filter(a => a.parentAccountId === group.id && !isGroupHeaderAccount(a, parentIdSet))
+        .map(a => a.name)
+        .filter((n): n is string => Boolean(n));
+
+    if (leafChildren.length > 0) {
+        return `Account '${name}' is an account group with sub-accounts: ${leafChildren.join(', ')}. Please specify which sub-account to use (e.g. '${name} - ${leafChildren[0]}').`;
+    }
+
+    return `Account '${name}' is an empty parent group header with no leaf sub-accounts and cannot hold transactions. Please create a leaf sub-account first or choose another leaf account.`;
 }
 
 /**
  * @purpose Resolves an account identifier or user-provided name string against
- *          the user's enriched account list with hierarchical tolerance.
+ *          the user's enriched account list with strict leaf-account enforcement.
+ * @invariant Group headers (even empty shells) are always rejected across every lookup branch.
  */
 export function resolveAccountFromList(
     enrichedAccounts: AccountDoc[],
     query: string
 ): { account?: AccountDoc; error?: string } {
+    const parentIdSet = new Set<string>();
+    for (const acc of enrichedAccounts) {
+        if (acc.parentAccountId) {
+            parentIdSet.add(acc.parentAccountId);
+        }
+    }
+    const leafAccounts = enrichedAccounts.filter(a => !isGroupHeaderAccount(a, parentIdSet));
+
     const q = query.trim().toLowerCase();
     if (!q || q === 'default') {
+        if (leafAccounts.length === 0) {
+            return { error: 'No leaf accounts are configured for this user. Please create a leaf account in the app first.' };
+        }
         const defaultAcc = getDefaultLeafAccount(enrichedAccounts);
         if (defaultAcc) {
             return { account: defaultAcc };
@@ -97,14 +180,8 @@ export function resolveAccountFromList(
     // 1. Direct ID match
     const byId = enrichedAccounts.find(a => a.id === query);
     if (byId) {
-        if (byId.isParent) {
-            const children = enrichedAccounts
-                .filter(a => a.parentAccountId === byId.id)
-                .map(a => a.name)
-                .filter(Boolean);
-            return {
-                error: `Account '${byId.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byId.name} - ${children[0]}').`
-            };
+        if (isGroupHeaderAccount(byId, parentIdSet)) {
+            return { error: formatGroupHeaderError(byId, enrichedAccounts, parentIdSet) };
         }
         return { account: byId };
     }
@@ -112,14 +189,8 @@ export function resolveAccountFromList(
     // 2. Exact fullName match (e.g. "BPI - Personal")
     const byFullName = enrichedAccounts.find(a => a.fullName?.toLowerCase() === q);
     if (byFullName) {
-        if (byFullName.isParent) {
-            const children = enrichedAccounts
-                .filter(a => a.parentAccountId === byFullName.id)
-                .map(a => a.name)
-                .filter(Boolean);
-            return {
-                error: `Account '${byFullName.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byFullName.name} - ${children[0]}').`
-            };
+        if (isGroupHeaderAccount(byFullName, parentIdSet)) {
+            return { error: formatGroupHeaderError(byFullName, enrichedAccounts, parentIdSet) };
         }
         return { account: byFullName };
     }
@@ -129,14 +200,8 @@ export function resolveAccountFromList(
     const qNorm = normalize(query);
     const byNormalized = enrichedAccounts.find(a => a.fullName && normalize(a.fullName) === qNorm);
     if (byNormalized) {
-        if (byNormalized.isParent) {
-            const children = enrichedAccounts
-                .filter(a => a.parentAccountId === byNormalized.id)
-                .map(a => a.name)
-                .filter(Boolean);
-            return {
-                error: `Account '${byNormalized.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${byNormalized.name} - ${children[0]}').`
-            };
+        if (isGroupHeaderAccount(byNormalized, parentIdSet)) {
+            return { error: formatGroupHeaderError(byNormalized, enrichedAccounts, parentIdSet) };
         }
         return { account: byNormalized };
     }
@@ -145,25 +210,27 @@ export function resolveAccountFromList(
     const byName = enrichedAccounts.filter(a => a.name?.toLowerCase() === q);
     if (byName.length === 1) {
         const single = byName[0];
-        if (single.isParent) {
-            const children = enrichedAccounts
-                .filter(a => a.parentAccountId === single.id)
-                .map(a => a.name)
-                .filter(Boolean);
-            return {
-                error: `Account '${single.name}' is an account group with sub-accounts: ${children.join(', ')}. Please specify which sub-account to use (e.g. '${single.name} - ${children[0]}').`
-            };
+        if (isGroupHeaderAccount(single, parentIdSet)) {
+            return { error: formatGroupHeaderError(single, enrichedAccounts, parentIdSet) };
         }
         return { account: single };
     } else if (byName.length > 1) {
-        const candidates = byName.map(a => a.fullName || a.name).join(', ');
+        const leafMatches = byName.filter(a => !isGroupHeaderAccount(a, parentIdSet));
+        if (leafMatches.length === 1) {
+            return { account: leafMatches[0] };
+        }
+        const candidates = (leafMatches.length > 0 ? leafMatches : byName).map(a => a.fullName || a.name).join(', ');
         return {
-            error: `Multiple accounts matched '${query}': ${candidates}. Please specify the full name (e.g. '${byName[0].fullName}').`
+            error: `Multiple accounts matched '${query}': ${candidates}. Please specify the full name (e.g. '${(leafMatches[0] || byName[0]).fullName}').`
         };
     }
 
     // 5. Parent + child token match on leaf accounts (e.g. "bpi personal account")
-    const leafAccounts = enrichedAccounts.filter(a => !a.isParent);
+    if (leafAccounts.length === 0) {
+        return {
+            error: 'No leaf accounts are configured for this user. Please create a leaf account in the app first.'
+        };
+    }
     const tokenMatch = leafAccounts.filter(a => {
         if (!a.fullName) return false;
         const tokens = a.fullName.toLowerCase().split(/[\s-]+/).filter(Boolean);
@@ -185,24 +252,20 @@ export function resolveAccountFromList(
 
 /**
  * @purpose Fetches and hierarchically enriches all accounts for a user from Firestore.
+ * @invariant Returns [] when no accounts exist instead of synthesizing virtual default_* accounts.
+ * @sideEffects Reads user accounts collection from Firestore.
  */
 export async function handleGetAccounts(userId: string): Promise<AccountDoc[]> {
-    const accountsRef = adminDb.collection('users').doc(userId).collection('accounts');
+    const accountsRef = accountsFirestoreDb.collection('users').doc(userId).collection('accounts');
     const snapshot = await accountsRef.orderBy('name', 'asc').get();
 
     if (snapshot.empty) {
-        // Return standard defaults if none exist in user document
-        return [
-            { id: 'default_cash', name: 'Cash on Hand', fullName: 'Cash on Hand', type: 'cash', balance: 0 },
-            { id: 'default_bpi', name: 'BPI Personal', fullName: 'BPI Personal', type: 'bank', balance: 0 },
-            { id: 'default_gcash', name: 'GCash', fullName: 'GCash', type: 'wallet', balance: 0 },
-            { id: 'default_maya', name: 'Maya', fullName: 'Maya', type: 'wallet', balance: 0 },
-        ];
+        return [];
     }
 
-    const rawAccounts: AccountDoc[] = snapshot.docs.map(doc => ({
+    const rawAccounts: AccountDoc[] = snapshot.docs.map((doc: { id: string; data: () => Omit<AccountDoc, 'id'> }) => ({
         id: doc.id,
-        ...(doc.data() as Omit<AccountDoc, 'id'>)
+        ...doc.data()
     }));
 
     return enrichAccountsWithHierarchy(rawAccounts);
