@@ -23,42 +23,8 @@ import {
 import { authenticateToken, AuthenticatedRequest } from './middleware/auth.js';
 import { antiAbuseMiddleware } from './middleware/antiAbuse.js';
 import { logStructured } from './services/telemetry.js';
-import {
-    GetCategoriesSchema,
-    CreateCategorySchema,
-    GetAccountsSchema,
-    AddTransactionSchema,
-    GetUsageSchema,
-    GetSpendingSummarySchema,
-    CompareSpendingPeriodsSchema,
-    GetBalanceSheetSummarySchema,
-    GetDebtSummarySchema,
-    GetContactsSchema,
-    CreateContactSchema,
-    GetDebtsSchema,
-    RecordDebtSchema,
-    GetTransactionsSchema,
-    UpdateTransactionSchema,
-    DeleteTransactionSchema,
-    RecordDebtPaymentSchema,
-    handleGetCategories,
-    handleCreateCategory,
-    handleGetAccounts,
-    handleAddTransaction,
-    handleGetUsage,
-    handleGetSpendingSummary,
-    handleCompareSpendingPeriods,
-    handleGetBalanceSheetSummary,
-    handleGetDebtSummary,
-    handleGetContacts,
-    handleCreateContact,
-    handleGetDebts,
-    handleRecordDebt,
-    handleGetTransactions,
-    handleUpdateTransaction,
-    handleDeleteTransaction,
-    handleRecordDebtPayment
-} from './tools/index.js';
+import { handleGetAccounts } from './tools/index.js';
+import { executeRegisteredTool, getMcpToolDefinitions, UnknownToolError } from './tools/registry.js';
 import { getUserUsageSummary } from './usage.js';
 import { parseReceiptWithGemini, transcribeAudioWithGemini, buildVoiceHints } from './services/gemini.js';
 import { getExpenseAgentApp } from './agent/app.js';
@@ -112,451 +78,69 @@ app.get(['/health', '/api/health'], (_req, res) => {
 const transports = new Map<string, { transport: SSEServerTransport; userId: string }>();
 
 /**
- * Creates and configures an MCP Server instance scoped to a specific authenticated user.
+ * @purpose Extracts a readable error message from an unknown error value.
+ */
+function toErrorMessage(error: unknown, fallback: string): string {
+    return error instanceof Error ? error.message : fallback;
+}
+
+/**
+ * @purpose Formats a persisted staged action record into its HTTP JSON DTO shape.
+ */
+function formatStagedActionDto(a: {
+    id: string;
+    actionType: string;
+    description: string;
+    payload: Record<string, unknown>;
+    expiresAt: { toDate?: () => Date } | unknown;
+    status: string;
+}) {
+    const expiresAtObj = a.expiresAt as { toDate?: () => Date } | undefined;
+    const expiresAt = expiresAtObj?.toDate
+        ? expiresAtObj.toDate().toISOString()
+        : new Date(a.expiresAt as string).toISOString();
+    return { id: a.id, actionType: a.actionType, description: a.description, payload: a.payload, expiresAt, status: a.status };
+}
+
+/**
+ * @purpose Creates and configures an MCP Server instance scoped to a specific authenticated user
+ *          using the unified 17-tool registry.
  */
 function createMcpServerForUser(userId: string) {
     const server = new Server(
-        {
-            name: 'expense-tracker-mcp',
-            version: '1.0.0',
-        },
-        {
-            capabilities: {
-                tools: {},
-            },
-        }
+        { name: 'expense-tracker-mcp', version: '1.0.0' },
+        { capabilities: { tools: {} } }
     );
 
-    // Register ListTools handler
-    server.setRequestHandler(ListToolsRequestSchema, async () => {
-        return {
-            tools: [
-                {
-                    name: 'get_categories',
-                    description: 'Retrieve all available spending and income categories for the authenticated user.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            type: {
-                                type: 'string',
-                                enum: ['income', 'expense', 'all'],
-                                description: 'Filter categories by type. Default is all.'
-                            }
-                        }
-                    }
-                },
-                {
-                    name: 'create_category',
-                    description: 'Create a new category in the user account so it appears in dropdowns and categories list.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            name: { type: 'string', description: 'Category name (e.g. Freelance / Gig)' },
-                            type: { type: 'string', enum: ['income', 'expense'] }
-                        },
-                        required: ['name', 'type']
-                    }
-                },
-                {
-                    name: 'get_accounts',
-                    description: 'Retrieve all financial accounts, digital wallets, and cards configured for the authenticated user, including account hierarchy (parent account groups, sub-accounts with parentAccountName and fullName).',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {}
-                    }
-                },
-                {
-                    name: 'add_transaction',
-                    description: 'Create and persist a new financial transaction in Firestore for the authenticated user. Automatically registers new categories and supports account hierarchies and itemized breakdowns.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            type: { type: 'string', enum: ['income', 'expense', 'transfer'] },
-                            amount: { type: 'number', description: 'Monetary amount in PHP' },
-                            category: { type: 'string', description: 'Category name (e.g. Food & Dining, Freelance / Gig)' },
-                            categoryId: { type: 'string', description: 'Category ID' },
-                            account: { type: 'string', description: 'Account name or hierarchical name (e.g. BPI - Personal, CIMB - GSave, GCash)' },
-                            accountId: { type: 'string', description: 'Account ID' },
-                            toAccount: { type: 'string', description: 'Destination account name or hierarchical name for transfers (e.g. Maya, CIMB - GSave)' },
-                            toAccountId: { type: 'string', description: 'Destination account ID for transfers' },
-                            date: { type: 'string', description: 'ISO Date YYYY-MM-DD' },
-                            merchant: { type: 'string', description: 'Store/Merchant name' },
-                            note: { type: 'string', description: 'Optional notes' },
-                            receiptUrl: { type: 'string', description: 'Storage URL of receipt' },
-                            itemizedBreakdown: {
-                                type: 'array',
-                                description: 'Optional list of itemized receipt items with categories and prices.',
-                                items: {
-                                    type: 'object',
-                                    properties: {
-                                        name: { type: 'string', description: 'Item name' },
-                                        price: { type: 'number', description: 'Line item price' },
-                                        proratedTotal: { type: 'number', description: 'Prorated share of total' },
-                                        category: { type: 'string', description: 'Item-level category name' },
-                                        categoryId: { type: 'string', description: 'Item-level category ID' }
-                                    },
-                                    required: ['name', 'price']
-                                }
-                            },
-                            confirmed: { type: 'boolean', description: 'Set to true if user has explicitly confirmed this high-value transaction in the conversation.' }
-                        },
-                        required: ['type', 'amount', 'date']
-                    }
-                },
-                {
-                    name: 'get_usage',
-                    description: 'Retrieve current week AI usage stats (tokens, receipt scans, agent calls) for the authenticated user.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {}
-                    }
-                },
-                {
-                    name: 'get_spending_summary',
-                    description: 'Calculate exact mathematical spending and income summaries for a specified timeframe (e.g. today, yesterday, this_week, last_week, this_month, last_month, past_30_days, this_year, or custom range) with category breakdowns and top merchants. Prorates itemized receipts and excludes debt principal repayments.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            timeframe: {
-                                type: 'string',
-                                enum: ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'past_30_days', 'this_year', 'custom'],
-                                description: 'Predefined time window or custom.'
-                            },
-                            startDate: { type: 'string', description: 'Start date (YYYY-MM-DD), required if timeframe is custom.' },
-                            endDate: { type: 'string', description: 'End date (YYYY-MM-DD), required if timeframe is custom.' },
-                            categoryId: { type: 'string', description: 'Optional category ID to filter by.' },
-                            categoryName: { type: 'string', description: 'Optional category name (e.g. Food & Dining, Groceries).' },
-                            accountId: { type: 'string', description: 'Optional account ID to filter by.' },
-                            limitCategories: { type: 'number', description: 'Number of top categories to return (default 5).' }
-                        },
-                        required: ['timeframe']
-                    }
-                },
-                {
-                    name: 'compare_spending_periods',
-                    description: 'Compare spending between two distinct timeframes (e.g. this_month vs last_month, this_week vs last_week, or custom date ranges) with exact delta amounts, percentage changes, and trend analysis.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            periodA: {
-                                type: 'string',
-                                enum: ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'past_30_days', 'this_year', 'custom'],
-                                description: 'The current or primary period to compare.'
-                            },
-                            periodB: {
-                                type: 'string',
-                                enum: ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'past_30_days', 'this_year', 'prior_period', 'custom'],
-                                description: 'The baseline period to compare against. prior_period computes the exact preceding window.'
-                            },
-                            categoryName: { type: 'string', description: 'Optional category to isolate.' },
-                            customRangeA: {
-                                type: 'object',
-                                properties: {
-                                    startDate: { type: 'string' },
-                                    endDate: { type: 'string' }
-                                },
-                                required: ['startDate', 'endDate']
-                            },
-                            customRangeB: {
-                                type: 'object',
-                                properties: {
-                                    startDate: { type: 'string' },
-                                    endDate: { type: 'string' }
-                                },
-                                required: ['startDate', 'endDate']
-                            }
-                        },
-                        required: ['periodA', 'periodB']
-                    }
-                },
-                {
-                    name: 'get_balance_sheet_summary',
-                    description: 'Retrieve an institutional GAAP Balance Sheet summary (Assets = Liabilities + Equity) for the user, computing total cash/bank balances, receivables from contacts, investment values, credit card liabilities, payables, and net worth.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {}
-                    }
-                },
-                {
-                    name: 'get_debt_summary',
-                    description: 'Retrieve a summary of outstanding debts (accounts receivable: people who owe the user money; accounts payable: people the user owes money to) based on contact balances.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            type: {
-                                type: 'string',
-                                enum: ['receivable', 'payable', 'all'],
-                                description: 'receivable = people who owe you; payable = people you owe; all = both.'
-                            },
-                            contactName: { type: 'string', description: 'Optional contact name to filter by.' },
-                            limit: { type: 'number', description: 'Number of top contacts to return (default 5).' }
-                        }
-                    }
-                },
-                {
-                    name: 'get_contacts',
-                    description: 'Retrieve all contacts for the user with their current running balance (receivables vs payables). Supports searching by name or notes, and filtering for contacts with active balances.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            searchQuery: { type: 'string', description: 'Optional substring search to filter contacts by name or notes.' },
-                            hasBalance: { type: 'boolean', description: 'If true, only return contacts with a non-zero balance.' },
-                            limit: { type: 'number', description: 'Maximum number of contacts to return (default 20).' }
-                        }
-                    }
-                },
-                {
-                    name: 'create_contact',
-                    description: 'Create a new contact person in the user\'s address book. If a contact with the same name already exists, returns the existing contact.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            name: { type: 'string', description: 'Full name or nickname of the contact.' },
-                            email: { type: 'string', description: 'Optional email address.' },
-                            phone: { type: 'string', description: 'Optional mobile or phone number.' },
-                            notes: { type: 'string', description: 'Optional notes or relationship context.' }
-                        },
-                        required: ['name']
-                    }
-                },
-                {
-                    name: 'get_debts',
-                    description: 'Retrieve individual debt records and IOUs (receivables and payables) with remaining balances, contact details, and settlement statuses.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            contactId: { type: 'string', description: 'Filter debts for a specific contact ID.' },
-                            contactName: { type: 'string', description: 'Filter debts by contact name substring.' },
-                            type: { type: 'string', enum: ['receivable', 'payable', 'all'], description: 'Filter by debt type.' },
-                            status: { type: 'string', enum: ['pending', 'partial', 'settled', 'unsettled'], description: 'Filter by status (default unsettled).' },
-                            limit: { type: 'number', description: 'Maximum number of debt records to return (default 20).' }
-                        }
-                    }
-                },
-                {
-                    name: 'record_debt',
-                    description: 'Record a new debt record or IOU. Sets the debt principal, creates the contact if needed, and atomically updates the contact\'s current balance.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            contactId: { type: 'string', description: 'ID of the contact. If omitted, contactName must be provided.' },
-                            contactName: { type: 'string', description: 'Name of the contact if contactId is not known.' },
-                            type: { type: 'string', enum: ['receivable', 'payable'], description: 'receivable if contact owes user; payable if user owes contact.' },
-                            amount: { type: 'number', description: 'The debt principal amount in PHP (must be strictly greater than 0).' },
-                            notes: { type: 'string', description: 'Optional description or purpose of the debt.' },
-                            dueDate: { type: 'string', description: 'Optional due date in ISO 8601 format (YYYY-MM-DD).' }
-                        },
-                        required: ['type', 'amount']
-                    }
-                },
-                {
-                    name: 'get_transactions',
-                    description: 'Query and discover past transactions with optional filters (search query, category, account, type, date range, limit). Use when the user asks to find, list, update, or delete a transaction but has not provided its exact transactionId.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            searchQuery: { type: 'string', description: 'Optional search query to filter by merchant, category, notes, or account name.' },
-                            type: { type: 'string', enum: ['income', 'expense', 'transfer', 'all'], description: 'Filter by transaction classification.' },
-                            category: { type: 'string', description: 'Filter by category name.' },
-                            account: { type: 'string', description: 'Filter by account name or ID.' },
-                            startDate: { type: 'string', description: 'Filter transactions on or after this ISO date (YYYY-MM-DD).' },
-                            endDate: { type: 'string', description: 'Filter transactions on or before this ISO date (YYYY-MM-DD).' },
-                            limit: { type: 'number', description: 'Maximum number of transactions to return (default 20, max 100).' }
-                        }
-                    }
-                },
-                {
-                    name: 'update_transaction',
-                    description: 'Update an existing transaction (amount, category, account, date, merchant, notes) and adjust affected account balances atomically.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            transactionId: { type: 'string', description: 'The unique ID of the transaction to update.' },
-                            amount: { type: 'number', description: 'Updated transaction amount in PHP (must be strictly greater than 0).' },
-                            type: { type: 'string', enum: ['income', 'expense', 'transfer'], description: 'Updated transaction type.' },
-                            accountId: { type: 'string', description: 'Updated source account ID or name.' },
-                            toAccountId: { type: 'string', description: 'Updated destination account ID or name (for transfers).' },
-                            categoryId: { type: 'string', description: 'Updated category ID.' },
-                            category: { type: 'string', description: 'Updated category name.' },
-                            merchant: { type: 'string', description: 'Updated merchant or store name.' },
-                            date: { type: 'string', description: 'Updated ISO date (YYYY-MM-DD).' },
-                            notes: { type: 'string', description: 'Updated notes or description.' },
-                            confirmed: { type: 'boolean', description: 'Set to true if user has confirmed a high-value update.' }
-                        },
-                        required: ['transactionId']
-                    }
-                },
-                {
-                    name: 'delete_transaction',
-                    description: 'Permanently delete an existing transaction and reverse its effect on account balances atomically.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            transactionId: { type: 'string', description: 'The unique ID of the transaction to delete.' },
-                            confirmed: { type: 'boolean', description: 'Set to true if user has explicitly confirmed deletion.' }
-                        },
-                        required: ['transactionId']
-                    }
-                },
-                {
-                    name: 'record_debt_payment',
-                    description: 'Record a payment or settlement towards an existing debt record. Atomically updates remaining debt balance, contact balance, and account balance.',
-                    inputSchema: {
-                        type: 'object',
-                        properties: {
-                            debtId: { type: 'string', description: 'The unique ID of the debt record being paid.' },
-                            amount: { type: 'number', description: 'Payment amount in PHP (must be strictly greater than 0).' },
-                            accountId: { type: 'string', description: 'Account used to pay or receive payment.' },
-                            paymentDate: { type: 'string', description: 'Payment date in ISO format (YYYY-MM-DD).' },
-                            notes: { type: 'string', description: 'Optional notes for this repayment.' },
-                            confirmed: { type: 'boolean', description: 'Set to true if user has confirmed a high-value payment.' }
-                        },
-                        required: ['debtId', 'amount', 'accountId']
-                    }
-                }
-            ]
-        };
-    });
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: getMcpToolDefinitions()
+    }));
 
-    // Register CallTool handler
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { name, arguments: args } = request.params;
-
         try {
-            switch (name) {
-                case 'get_categories': {
-                    const parsed = GetCategoriesSchema.parse(args || {});
-                    const result = await handleGetCategories(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'create_category': {
-                    const parsed = CreateCategorySchema.parse(args || {});
-                    const result = await handleCreateCategory(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'get_accounts': {
-                    GetAccountsSchema.parse(args || {});
-                    const result = await handleGetAccounts(userId);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'add_transaction': {
-                    const parsed = AddTransactionSchema.parse(args);
-                    const result = await handleAddTransaction(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'get_usage': {
-                    GetUsageSchema.parse(args || {});
-                    const result = await handleGetUsage(userId);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'get_spending_summary': {
-                    const parsed = GetSpendingSummarySchema.parse(args || {});
-                    const result = await handleGetSpendingSummary(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'compare_spending_periods': {
-                    const parsed = CompareSpendingPeriodsSchema.parse(args || {});
-                    const result = await handleCompareSpendingPeriods(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'get_balance_sheet_summary': {
-                    const parsed = GetBalanceSheetSummarySchema.parse(args || {});
-                    const result = await handleGetBalanceSheetSummary(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'get_debt_summary': {
-                    const parsed = GetDebtSummarySchema.parse(args || {});
-                    const result = await handleGetDebtSummary(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'get_contacts': {
-                    const parsed = GetContactsSchema.parse(args || {});
-                    const result = await handleGetContacts(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'create_contact': {
-                    const parsed = CreateContactSchema.parse(args || {});
-                    const result = await handleCreateContact(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'get_debts': {
-                    const parsed = GetDebtsSchema.parse(args || {});
-                    const result = await handleGetDebts(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'record_debt': {
-                    const parsed = RecordDebtSchema.parse(args);
-                    const result = await handleRecordDebt(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'get_transactions': {
-                    const parsed = GetTransactionsSchema.parse(args || {});
-                    const result = await handleGetTransactions(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'update_transaction': {
-                    const parsed = UpdateTransactionSchema.parse(args);
-                    const result = await handleUpdateTransaction(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'delete_transaction': {
-                    const parsed = DeleteTransactionSchema.parse(args);
-                    const result = await handleDeleteTransaction(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                case 'record_debt_payment': {
-                    const parsed = RecordDebtPaymentSchema.parse(args);
-                    const result = await handleRecordDebtPayment(userId, parsed);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                    };
-                }
-                default:
-                    throw new Error(`Unknown tool name: ${name}`);
-            }
+            const result = await executeRegisteredTool(name, userId, args);
+            return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
         } catch (error: unknown) {
             console.error(`Error executing tool ${name}:`, error);
-            const msg = error instanceof Error ? error.message : 'Unknown error';
             return {
                 isError: true,
-                content: [{ type: 'text', text: `Tool Error: ${msg}` }]
+                content: [{ type: 'text', text: `Tool Error: ${toErrorMessage(error, 'Unknown error')}` }]
             };
         }
     });
 
     return server;
+}
+
+/**
+ * @purpose Handles stateless MCP 2.0 Streamable HTTP GET/POST requests for an authenticated user.
+ */
+async function handleStatelessMcpRequest(req: AuthenticatedRequest, res: Response, body?: unknown): Promise<void> {
+    const server = createMcpServerForUser(req.userId!);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, body);
 }
 
 // -----------------------------------------------------------------------------
@@ -609,116 +193,20 @@ app.post(['/tools/:toolName', '/api/tools/:toolName', '/api/tools/execute'], aut
     const toolName = req.params.toolName || req.body?.toolName || req.body?.name;
     const bodyArgs = req.params.toolName ? (req.body || {}) : (req.body?.arguments || req.body?.args || req.body || {});
 
+    if (!toolName || typeof toolName !== 'string') {
+        res.status(404).json({ error: `Tool '${String(toolName)}' not found.` });
+        return;
+    }
+
     try {
-        switch (toolName) {
-            case 'get_categories': {
-                const parsed = GetCategoriesSchema.parse(bodyArgs || {});
-                const result = await handleGetCategories(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'create_category': {
-                const parsed = CreateCategorySchema.parse(bodyArgs || {});
-                const result = await handleCreateCategory(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'get_accounts': {
-                GetAccountsSchema.parse(bodyArgs || {});
-                const result = await handleGetAccounts(userId);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'add_transaction': {
-                const parsed = AddTransactionSchema.parse(bodyArgs);
-                const result = await handleAddTransaction(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'update_transaction': {
-                const parsed = UpdateTransactionSchema.parse(bodyArgs);
-                const result = await handleUpdateTransaction(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'delete_transaction': {
-                const parsed = DeleteTransactionSchema.parse(bodyArgs);
-                const result = await handleDeleteTransaction(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'record_debt_payment': {
-                const parsed = RecordDebtPaymentSchema.parse(bodyArgs);
-                const result = await handleRecordDebtPayment(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'get_usage': {
-                GetUsageSchema.parse(bodyArgs || {});
-                const result = await handleGetUsage(userId);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'get_spending_summary': {
-                const parsed = GetSpendingSummarySchema.parse(bodyArgs || {});
-                const result = await handleGetSpendingSummary(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'compare_spending_periods': {
-                const parsed = CompareSpendingPeriodsSchema.parse(bodyArgs || {});
-                const result = await handleCompareSpendingPeriods(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'get_balance_sheet_summary': {
-                const parsed = GetBalanceSheetSummarySchema.parse(bodyArgs || {});
-                const result = await handleGetBalanceSheetSummary(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'get_debt_summary': {
-                const parsed = GetDebtSummarySchema.parse(bodyArgs || {});
-                const result = await handleGetDebtSummary(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'get_contacts': {
-                const parsed = GetContactsSchema.parse(bodyArgs || {});
-                const result = await handleGetContacts(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'create_contact': {
-                const parsed = CreateContactSchema.parse(bodyArgs);
-                const result = await handleCreateContact(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'get_debts': {
-                const parsed = GetDebtsSchema.parse(bodyArgs || {});
-                const result = await handleGetDebts(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'record_debt': {
-                const parsed = RecordDebtSchema.parse(bodyArgs);
-                const result = await handleRecordDebt(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            case 'get_transactions': {
-                const parsed = GetTransactionsSchema.parse(bodyArgs || {});
-                const result = await handleGetTransactions(userId, parsed);
-                res.json({ success: true, result });
-                break;
-            }
-            default:
-                res.status(404).json({ error: `Tool '${toolName}' not found.` });
-        }
+        const result = await executeRegisteredTool(toolName, userId, bodyArgs);
+        res.json({ success: true, result });
     } catch (error: unknown) {
-        const msg = error instanceof Error ? error.message : 'Invalid tool arguments.';
-        res.status(400).json({ error: msg });
+        if (error instanceof UnknownToolError) {
+            res.status(404).json({ error: `Tool '${toolName}' not found.` });
+            return;
+        }
+        res.status(400).json({ error: toErrorMessage(error, 'Invalid tool arguments.') });
     }
 });
 
@@ -726,9 +214,8 @@ app.post(['/tools/:toolName', '/api/tools/:toolName', '/api/tools/execute'], aut
 // 5. USAGE SUMMARY REST ENDPOINT (For Settings UI)
 // -----------------------------------------------------------------------------
 app.get(['/usage', '/api/usage'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
-    const userId = req.userId!;
     try {
-        const summary = await getUserUsageSummary(userId);
+        const summary = await getUserUsageSummary(req.userId!);
         res.json({
             success: true,
             summary: {
@@ -737,15 +224,14 @@ app.get(['/usage', '/api/usage'], authenticateToken, async (req: AuthenticatedRe
             }
         });
     } catch (error: unknown) {
-        const msg = error instanceof Error ? error.message : 'Failed to fetch usage summary';
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: toErrorMessage(error, 'Failed to fetch usage summary') });
     }
 });
 
 // -----------------------------------------------------------------------------
 // 6. AI AGENT RECEIPT INGESTION ENDPOINT (Shielded by Anti-Abuse)
 // -----------------------------------------------------------------------------
-app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware('receipt_scan'), async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     const { imageBase64, mimeType, userCategories } = req.body;
 
@@ -757,14 +243,8 @@ app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware, async (re
     console.log(`[RECEIPT] Processing receipt OCR for user ${userId}, image payload size: ${imageBase64.length}`);
     const start = Date.now();
     try {
-        const breakdown = await parseReceiptWithGemini(
-            userId,
-            imageBase64,
-            mimeType || 'image/jpeg',
-            userCategories || []
-        );
+        const breakdown = await parseReceiptWithGemini(userId, imageBase64, mimeType || 'image/jpeg', userCategories || []);
         console.log(`[RECEIPT] Successfully parsed in ${Date.now() - start}ms: ${breakdown.items.length} items, total: ${breakdown.total}`);
-
         logStructured({
             severity: 'INFO',
             message: 'Receipt Parsed Successfully',
@@ -777,15 +257,14 @@ app.post('/api/parse-receipt', authenticateToken, antiAbuseMiddleware, async (re
         res.json({ success: true, breakdown });
     } catch (error: unknown) {
         console.error(`[RECEIPT] Error after ${Date.now() - start}ms:`, error);
-        const msg = error instanceof Error ? error.message : 'Failed to parse receipt.';
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: toErrorMessage(error, 'Failed to parse receipt.') });
     }
 });
 
 // -----------------------------------------------------------------------------
 // 6b. AI AGENT VOICE TRANSCRIPTION ENDPOINT (Shielded by Anti-Abuse)
 // -----------------------------------------------------------------------------
-app.post(['/api/transcribe-voice', '/transcribe-voice'], authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+app.post(['/api/transcribe-voice', '/transcribe-voice'], authenticateToken, antiAbuseMiddleware('voice_transcription'), async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     const { audioBase64, mimeType, hints } = req.body;
 
@@ -798,14 +277,8 @@ app.post(['/api/transcribe-voice', '/transcribe-voice'], authenticateToken, anti
     const start = Date.now();
     try {
         const voiceHints = await buildVoiceHints(userId, hints);
-        const text = await transcribeAudioWithGemini(
-            userId,
-            audioBase64,
-            mimeType || 'audio/webm',
-            voiceHints
-        );
+        const text = await transcribeAudioWithGemini(userId, audioBase64, mimeType || 'audio/webm', voiceHints);
         console.log(`[VOICE_STT] Successfully transcribed in ${Date.now() - start}ms: "${text.substring(0, 50)}..."`);
-
         logStructured({
             severity: 'INFO',
             message: 'Voice Transcribed Successfully',
@@ -816,15 +289,14 @@ app.post(['/api/transcribe-voice', '/transcribe-voice'], authenticateToken, anti
         res.json({ success: true, text });
     } catch (error: unknown) {
         console.error(`[VOICE_STT] Error after ${Date.now() - start}ms:`, error);
-        const msg = error instanceof Error ? error.message : 'Failed to transcribe audio.';
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: toErrorMessage(error, 'Failed to transcribe audio.') });
     }
 });
 
 // -----------------------------------------------------------------------------
 // 7. AI AGENT CHAT CO-PILOT ENDPOINT (Shielded by Anti-Abuse & ADK Workflow)
 // -----------------------------------------------------------------------------
-app.post('/api/chat', authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/chat', authenticateToken, antiAbuseMiddleware('agent_chat'), async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     const { history, message } = req.body;
 
@@ -837,108 +309,72 @@ app.post('/api/chat', authenticateToken, antiAbuseMiddleware, async (req: Authen
         const agentApp = await getExpenseAgentApp();
         const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || 'unknown';
         const overrideVariant = req.headers['x-experiment-override'] as string | undefined;
-
-        const result = await agentApp.runTurn(userId, message, {
-            clientIp,
-            overrideVariant,
-            history
-        });
-
+        const result = await agentApp.runTurn(userId, message, { clientIp, overrideVariant, history });
         res.json({ success: true, ...result });
     } catch (error: unknown) {
         console.error('Error in agent chat:', error);
-        const msg = error instanceof Error ? error.message : 'Failed to run chat co-pilot.';
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: toErrorMessage(error, 'Failed to run chat co-pilot.') });
     }
 });
 
 // -----------------------------------------------------------------------------
 // 7b. HUMAN-IN-THE-LOOP STATELESS STAGING ENDPOINTS (Cloud Run Resilient)
 // -----------------------------------------------------------------------------
-app.post(['/chat/confirm-action', '/api/chat/confirm-action'], authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
-    const userId = req.userId!;
+app.post(['/chat/confirm-action', '/api/chat/confirm-action'], authenticateToken, antiAbuseMiddleware('action_staging'), async (req: AuthenticatedRequest, res: Response) => {
     const { actionId } = req.body;
-
     if (!actionId || typeof actionId !== 'string') {
         res.status(400).json({ error: 'Missing required string field: actionId' });
         return;
     }
-
     try {
-        const result = await confirmStagedAction(userId, actionId);
+        const result = await confirmStagedAction(req.userId!, actionId);
         if (!result.success) {
             res.status(400).json({ error: result.error || 'Failed to confirm staged action' });
             return;
         }
-
-        res.json({
-            success: true,
-            result: result.result,
-            message: 'Action confirmed and executed successfully.'
-        });
+        res.json({ success: true, result: result.result, message: 'Action confirmed and executed successfully.' });
     } catch (error: unknown) {
         console.error('[STAGING] Error confirming action:', error);
-        const msg = error instanceof Error ? error.message : 'Internal error confirming action.';
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: toErrorMessage(error, 'Internal error confirming action.') });
     }
 });
 
-app.post(['/chat/cancel-action', '/api/chat/cancel-action'], authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
-    const userId = req.userId!;
+app.post(['/chat/cancel-action', '/api/chat/cancel-action'], authenticateToken, antiAbuseMiddleware('action_staging'), async (req: AuthenticatedRequest, res: Response) => {
     const { actionId } = req.body;
-
     if (!actionId || typeof actionId !== 'string') {
         res.status(400).json({ error: 'Missing required string field: actionId' });
         return;
     }
-
     try {
-        const result = await cancelStagedAction(userId, actionId);
+        const result = await cancelStagedAction(req.userId!, actionId);
         if (!result.success) {
             res.status(400).json({ error: result.message || 'Failed to cancel staged action' });
             return;
         }
-
-        res.json({
-            success: true,
-            message: result.message || 'Action cancelled.'
-        });
+        res.json({ success: true, message: result.message || 'Action cancelled.' });
     } catch (error: unknown) {
         console.error('[STAGING] Error cancelling action:', error);
-        const msg = error instanceof Error ? error.message : 'Internal error cancelling action.';
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: toErrorMessage(error, 'Internal error cancelling action.') });
     }
 });
 
 app.get(['/chat/staged-actions', '/api/chat/staged-actions'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
-    const userId = req.userId!;
     try {
-        const stagedActions = await getPendingStagedActions(userId);
-        const formatted = stagedActions.map(a => ({
-            id: a.id,
-            actionType: a.actionType,
-            description: a.description,
-            payload: a.payload,
-            expiresAt: a.expiresAt?.toDate ? a.expiresAt.toDate().toISOString() : new Date(a.expiresAt as unknown as string).toISOString(),
-            status: a.status
-        }));
-        res.json({ success: true, stagedActions: formatted });
+        const stagedActions = await getPendingStagedActions(req.userId!);
+        res.json({ success: true, stagedActions: stagedActions.map(formatStagedActionDto) });
     } catch (error: unknown) {
         console.error('[STAGING] Error fetching staged actions:', error);
-        const msg = error instanceof Error ? error.message : 'Failed to fetch staged actions.';
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: toErrorMessage(error, 'Failed to fetch staged actions.') });
     }
 });
 
-app.post(['/chat/stage-action', '/api/chat/stage-action'], authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+app.post(['/chat/stage-action', '/api/chat/stage-action'], authenticateToken, antiAbuseMiddleware('action_staging'), async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.userId!;
     const { actionType, payload, description } = req.body;
-
     if (!actionType || !payload) {
         res.status(400).json({ error: 'Missing required fields: actionType, payload' });
         return;
     }
-
     try {
         const accounts = await handleGetAccounts(userId);
         const validation = validateClientStagedAction(actionType, payload, accounts);
@@ -946,52 +382,28 @@ app.post(['/chat/stage-action', '/api/chat/stage-action'], authenticateToken, an
             res.status(400).json({ error: validation.error });
             return;
         }
-
         const staged = await stageAction(
             userId,
             actionType,
             validation.payload,
             typeof description === 'string' ? description.slice(0, 300) : undefined
         );
-        res.json({
-            success: true,
-            stagedAction: {
-                id: staged.id,
-                actionType: staged.actionType,
-                description: staged.description,
-                payload: staged.payload,
-                expiresAt: staged.expiresAt.toDate().toISOString(),
-                status: staged.status
-            }
-        });
+        res.json({ success: true, stagedAction: formatStagedActionDto(staged) });
     } catch (error: unknown) {
         console.error('[STAGING] Error staging action:', error);
-        const msg = error instanceof Error ? error.message : 'Internal error staging action.';
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: toErrorMessage(error, 'Internal error staging action.') });
     }
 });
 
 // -----------------------------------------------------------------------------
 // 8. MCP 2.0 STREAMABLE HTTP ENDPOINT (Stateless, Cloud Run Native)
 // -----------------------------------------------------------------------------
-app.post('/mcp', authenticateToken, antiAbuseMiddleware, async (req: AuthenticatedRequest, res: Response) => {
-    const userId = req.userId!;
-    const server = createMcpServerForUser(userId);
-    const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined // Stateless mode
-    });
-    await server.connect(transport);
-    await transport.handleRequest(req, res, req.body);
+app.post('/mcp', authenticateToken, antiAbuseMiddleware('mcp'), async (req: AuthenticatedRequest, res: Response) => {
+    await handleStatelessMcpRequest(req, res, req.body);
 });
 
 app.get('/mcp', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
-    const userId = req.userId!;
-    const server = createMcpServerForUser(userId);
-    const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined
-    });
-    await server.connect(transport);
-    await transport.handleRequest(req, res);
+    await handleStatelessMcpRequest(req, res);
 });
 
 // -----------------------------------------------------------------------------
@@ -1002,8 +414,12 @@ const httpServer = app.listen(PORT, () => {
     console.log(`   Health Check: http://localhost:${PORT}/health`);
     console.log(`   MCP 2.0 Streamable HTTP: http://localhost:${PORT}/mcp`);
     console.log(`   Legacy SSE Endpoint: http://localhost:${PORT}/sse`);
+    void getExpenseAgentApp().catch((err) => console.error('[Server] Warmup failed (will retry lazily):', err));
 });
 
+/**
+ * @purpose Gracefully drains active HTTP connections on termination signals before exiting.
+ */
 const gracefulShutdown = (signal: string) => {
     console.log(`[Server] Received ${signal}. Starting graceful shutdown...`);
     httpServer.close((err) => {

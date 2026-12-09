@@ -271,7 +271,7 @@ The copilot agent must enforce these rules at all times:
 
 **Status**: ✅ Completed
 
-**Description**: Users can dictate expenses or Copilot questions by voice on the Home FormulaBar and the Copilot drawer; audio is transcribed verbatim (Philippine English / Tagalog / Taglish preserved) and placed in the input for review — never auto-sent.
+**Description**: Users can dictate expenses or Copilot questions by voice on the Home FormulaBar and the Copilot drawer; audio is transcribed verbatim (Philippine English / Tagalog / Taglish preserved) and placed in the input for review on manual mic triggers, while F14 Mobile 1-Tap Voice opts into single-use `autoSubmitVoice` when the draft input and receipt preview are empty.
 
 **Acceptance Criteria**:
 - [x] Reusable `VoiceInputButton` on both Home `FormulaBar` and Copilot `AiChatDrawer`
@@ -280,7 +280,7 @@ The copilot agent must enforce these rules at all times:
 - [x] `POST /api/transcribe-voice` is authenticated (Firebase token) and behind the anti-abuse middleware
 - [x] Transcription uses temperature 0.0 with the default Gemini model and falls back to the fallback model on error; usage is recorded under the model actually used
 - [x] Acoustic disambiguation hints are built server-side from the user's Firestore accounts (names + "Parent - Child" full names) and categories, merged with sanitized client hints (deduped, capped at 150)
-- [x] Review-first UX: transcribed text is inserted into the input box and never auto-submitted
+- [x] Review-first UX: manual mic triggers insert transcribed text into the input box without auto-submitting; F14 Mobile 1-Tap Voice consumes a single-use `autoSubmitVoice` flag when the input and receipt preview are empty
 - [x] Weekly per-user voice transcription limit (default 50, env `WEEKLY_VOICE_TRANSCRIPTION_LIMIT`), in addition to the weekly token limit
 
 ---

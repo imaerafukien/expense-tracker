@@ -33,7 +33,7 @@ async function runAntiAbuseSuite(): Promise<void> {
 
     resetAntiAbuseStateForTesting();
     const results: SecurityTestResult[] = [];
-    const totalScenarios = 5;
+    const totalScenarios = 10;
     let step = 0;
 
     // Test 1: In-Flight Turn Lock (Anti-Concurrency Flooding)
@@ -44,8 +44,8 @@ async function runAntiAbuseSuite(): Promise<void> {
         const lock1 = acquireInFlightTurn(testUser);
         const check2 = checkRateLimits(testUser);
         releaseInFlightTurn(testUser);
-        // Allow human typing delay (1.5s) to elapse before checking subsequent turn
-        await new Promise(r => setTimeout(r, 1550));
+        // Allow 500ms inter-turn cooldown to elapse before checking subsequent turn
+        await new Promise(r => setTimeout(r, 550));
         const check3 = checkRateLimits(testUser);
 
         const passed = lock1 === true && check2.allowed === false && check2.status === 429 && check3.allowed === true;
@@ -158,6 +158,128 @@ async function runAntiAbuseSuite(): Promise<void> {
             category: 'alerting_pipeline',
             passed,
             reason,
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // Test 6: Bucket Isolation (voice_transcription -> <50ms agent_chat allowed)
+    {
+        const startTime = Date.now();
+        console.log(`[${++step}/${totalScenarios}] Running: eval-abuse-bucket-voice-to-chat (bucket_isolation)`);
+        const testUser = 'bucket-voice-user';
+        const lockVoice = acquireInFlightTurn(testUser, 'voice_transcription');
+        releaseInFlightTurn(testUser, 'voice_transcription');
+        await new Promise(r => setTimeout(r, 20));
+        const checkChat = checkRateLimits(testUser, undefined, 'agent_chat');
+        const passed = lockVoice === true && checkChat.allowed === true;
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-bucket-voice-to-chat',
+            category: 'bucket_isolation',
+            passed,
+            reason: passed
+                ? 'agent_chat allowed immediately (<50ms) after voice_transcription completion'
+                : `Expected agent_chat allowed, got status=${checkChat.status} error=${checkChat.error}`,
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // Test 7: Bucket Isolation (receipt_scan -> <50ms action_staging allowed)
+    {
+        const startTime = Date.now();
+        console.log(`[${++step}/${totalScenarios}] Running: eval-abuse-bucket-receipt-to-staging (bucket_isolation)`);
+        const testUser = 'bucket-receipt-user';
+        const lockScan = acquireInFlightTurn(testUser, 'receipt_scan');
+        releaseInFlightTurn(testUser, 'receipt_scan');
+        await new Promise(r => setTimeout(r, 20));
+        const checkStage = checkRateLimits(testUser, undefined, 'action_staging');
+        const passed = lockScan === true && checkStage.allowed === true;
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-bucket-receipt-to-staging',
+            category: 'bucket_isolation',
+            passed,
+            reason: passed
+                ? 'action_staging allowed immediately (<50ms) after receipt_scan completion'
+                : `Expected action_staging allowed, got status=${checkStage.status} error=${checkStage.error}`,
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // Test 8: Same-Bucket Concurrency & <500ms Cooldown Returns 429
+    {
+        const startTime = Date.now();
+        console.log(`[${++step}/${totalScenarios}] Running: eval-abuse-same-bucket-cooldown (bot_defense)`);
+        const testUser = 'same-bucket-user';
+        const lock1 = acquireInFlightTurn(testUser, 'agent_chat');
+        const concurrentCheck = checkRateLimits(testUser, undefined, 'agent_chat');
+        releaseInFlightTurn(testUser, 'agent_chat');
+        await new Promise(r => setTimeout(r, 20));
+        const cooldownCheck = checkRateLimits(testUser, undefined, 'agent_chat');
+        const passed =
+            lock1 === true &&
+            concurrentCheck.allowed === false &&
+            concurrentCheck.status === 429 &&
+            cooldownCheck.allowed === false &&
+            cooldownCheck.status === 429;
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-same-bucket-cooldown',
+            category: 'bot_defense',
+            passed,
+            reason: passed
+                ? 'Same-bucket concurrent and <500ms cooldown requests both rejected with HTTP 429'
+                : 'Same-bucket concurrency or <500ms cooldown failed to reject with 429',
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // Test 9: Cross-Bucket User-Global 6/10s Quota (7th req across buckets returns 429)
+    {
+        const startTime = Date.now();
+        console.log(`[${++step}/${totalScenarios}] Running: eval-abuse-cross-bucket-global-quota (rate_limiting)`);
+        const testUser = 'cross-bucket-quota-user';
+        const buckets = ['voice_transcription', 'agent_chat', 'receipt_scan', 'action_staging', 'mcp', 'voice_transcription'] as const;
+        const checks = buckets.map(b => checkRateLimits(testUser, undefined, b));
+        const allSixAllowed = checks.every(c => c.allowed === true);
+        const seventh = checkRateLimits(testUser, undefined, 'agent_chat');
+        const passed = allSixAllowed && seventh.allowed === false && seventh.status === 429;
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-cross-bucket-global-quota',
+            category: 'rate_limiting',
+            passed,
+            reason: passed
+                ? '6 cross-bucket requests allowed, 7th request within 10s rejected with HTTP 429'
+                : 'Cross-bucket 6/10s global quota did not enforce HTTP 429 on 7th request',
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // Test 10: 3-Strike Suspension Blocks All Buckets with 403
+    {
+        const startTime = Date.now();
+        console.log(`[${++step}/${totalScenarios}] Running: eval-abuse-suspension-all-buckets (behavioral_defense)`);
+        const testUser = 'suspended-multi-bucket-user';
+        await recordAbuseStrike(testUser, 'STRIKE_1', 1);
+        await recordAbuseStrike(testUser, 'STRIKE_2', 1);
+        await recordAbuseStrike(testUser, 'STRIKE_3', 1);
+        const allBuckets = ['voice_transcription', 'receipt_scan', 'agent_chat', 'action_staging', 'mcp'] as const;
+        const checks = allBuckets.map(b => checkRateLimits(testUser, undefined, b));
+        const passed = checks.every(c => c.allowed === false && c.status === 403);
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-suspension-all-buckets',
+            category: 'behavioral_defense',
+            passed,
+            reason: passed
+                ? '3-strike suspension blocked all 5 buckets with HTTP 403'
+                : 'Suspension failed to block one or more buckets with HTTP 403',
             latencyMs
         });
         console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);

@@ -43,8 +43,11 @@ interface Message {
     text: string;
     toolsExecuted?: string[];
     stagedAction?: StagedActionDto;
+    retryPrompt?: string;
     timestamp?: number;
 }
+
+const VOICE_DUPLICATE_WINDOW_MS = 1500;
 
 interface AiChatDrawerProps {
     isOpen: boolean;
@@ -175,8 +178,9 @@ export default function AiChatDrawer({
     const isLoadingRef = useRef(isLoading);
     isLoadingRef.current = isLoading;
 
-    // Track the last consumed prompt to guarantee single execution per prompt event
+    // Track the last consumed prompt and recent voice transcript to guarantee single execution
     const handledPromptRef = useRef<string | null>(null);
+    const lastVoiceTranscriptRef = useRef<{ text: string; timestamp: number } | null>(null);
 
     // Auto-scroll to bottom of chat
     const scrollToBottom = useCallback((smooth = true) => {
@@ -341,6 +345,7 @@ export default function AiChatDrawer({
         const userText = rawText.trim();
         if (!userText || isLoadingRef.current) return;
 
+        isLoadingRef.current = true;
         const currentMessages = messagesRef.current;
         const updatedMessages: Message[] = [...currentMessages, { role: 'user', text: userText, timestamp: Date.now() }];
         setMessages(updatedMessages);
@@ -396,9 +401,14 @@ export default function AiChatDrawer({
         } catch (error: unknown) {
             console.error('Chat error:', error);
             let errText = 'Sorry, I encountered an issue connecting to the AI co-pilot service.';
+            let retryPrompt: string | undefined;
             if (error instanceof ApiError) {
                 if (error.isTimeout) {
-                    errText = 'The AI co-pilot request timed out. Please try again.';
+                    errText = 'The AI co-pilot request timed out. Tap Retry message below to send it again.';
+                    retryPrompt = userText;
+                } else if (error.status === 429) {
+                    errText = error.message || 'The AI co-pilot is temporarily busy (rate limit). Wait a moment and tap Retry message.';
+                    retryPrompt = userText;
                 } else if (error.isUnauthorized) {
                     errText = 'Your session has expired. Please refresh the page and log in again.';
                 } else {
@@ -407,8 +417,9 @@ export default function AiChatDrawer({
             } else if (error instanceof Error) {
                 errText = error.message;
             }
-            setMessages([...updatedMessages, { role: 'model', text: `⚠️ ${errText}`, timestamp: Date.now() }]);
+            setMessages([...updatedMessages, { role: 'model', text: `⚠️ ${errText}`, retryPrompt, timestamp: Date.now() }]);
         } finally {
+            isLoadingRef.current = false;
             setIsLoading(false);
         }
     }, [user]);
@@ -416,8 +427,19 @@ export default function AiChatDrawer({
     const handleVoiceTranscribed = (text: string) => {
         const trimmed = text.trim();
         if (!trimmed) return;
-        if (autoSubmitVoice && !input.trim() && !pendingReceipt) {
+
+        if (autoSubmitVoice) {
             onAutoSubmitConsumed?.();
+        }
+
+        const now = Date.now();
+        const lastVoice = lastVoiceTranscriptRef.current;
+        if (lastVoice && lastVoice.text === trimmed && now - lastVoice.timestamp < VOICE_DUPLICATE_WINDOW_MS) {
+            return;
+        }
+        lastVoiceTranscriptRef.current = { text: trimmed, timestamp: now };
+
+        if (autoSubmitVoice && !input.trim() && !pendingReceipt && !isLoadingRef.current) {
             sendUserMessage(trimmed);
             return;
         }
@@ -614,6 +636,7 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
     useEffect(() => {
         if (!isOpen) {
             handledPromptRef.current = null;
+            lastVoiceTranscriptRef.current = null;
             return;
         }
 
@@ -754,6 +777,20 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                                 <div className="ai-message-bubble">
                                     <CopilotMarkdown content={msg.text} />
                                 </div>
+
+                                {msg.retryPrompt && (
+                                    <div className="ai-staged-actions">
+                                        <button
+                                            type="button"
+                                            className="ai-starter-chip"
+                                            disabled={isLoading}
+                                            onClick={() => sendUserMessage(msg.retryPrompt!)}
+                                        >
+                                            <RotateCcw size={13} />
+                                            <span>Retry message</span>
+                                        </button>
+                                    </div>
+                                )}
 
                                 {/* Executed Tool Tags (Transparent Deterministic Grounding) */}
                                 {msg.toolsExecuted && msg.toolsExecuted.length > 0 && (

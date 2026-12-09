@@ -16,87 +16,212 @@ import { ConfigRegistry } from './config/registry.js';
 import { adminDb } from './firebase.js';
 import { Timestamp } from 'firebase-admin/firestore';
 
-async function ensureEvalUserFixtures(userId: string) {
+const FIRESTORE_BATCH_LIMIT = 450;
+
+/**
+ * @purpose Dedicated emulator-only user ID permitted for automated eval subcollection wipes.
+ */
+export const ALLOWED_EVAL_WIPE_UID = 'eval-test-user-001';
+
+/**
+ * @purpose All 12 user-scoped Firestore subcollections reset between V2 evaluation runs.
+ */
+export const EVAL_USER_SUBCOLLECTIONS = [
+    'accounts',
+    'categories',
+    'transactions',
+    'contacts',
+    'debt_records',
+    'debt_payments',
+    'subscription_pools',
+    'escrow_entries',
+    'investment_categories',
+    'investments',
+    'investment_logs',
+    'staged_actions'
+] as const;
+
+/**
+ * @purpose Guards against wiping non-emulator Firestore instances or non-eval user accounts.
+ * @invariant Throws unless Firebase emulator mode is active AND userId equals ALLOWED_EVAL_WIPE_UID.
+ */
+export function assertEmulatorSafeToWipe(userId: string, env: NodeJS.ProcessEnv = process.env): void {
+    const isEmulator = env.USE_FIREBASE_EMULATORS === 'true' || Boolean(env.FIRESTORE_EMULATOR_HOST?.trim());
+    if (!isEmulator) {
+        throw new Error('Refusing to wipe eval fixtures outside Firebase Emulators (USE_FIREBASE_EMULATORS or FIRESTORE_EMULATOR_HOST must be set).');
+    }
+    if (userId !== ALLOWED_EVAL_WIPE_UID) {
+        throw new Error(`Refusing to wipe fixtures for '${userId}': only '${ALLOWED_EVAL_WIPE_UID}' may be wiped.`);
+    }
+}
+
+/**
+ * @purpose Deletes all documents across all 12 eval user subcollections in <=450-op Firestore batches.
+ * @sideEffects Mutates emulator Firestore subcollections under users/{userId}.
+ */
+export async function wipeEvalUserSubcollections(
+    userId: string,
+    db: FirebaseFirestore.Firestore = adminDb,
+    env: NodeJS.ProcessEnv = process.env
+): Promise<number> {
+    assertEmulatorSafeToWipe(userId, env);
+    const userDocRef = db.collection('users').doc(userId);
+    const refsToDelete: FirebaseFirestore.DocumentReference[] = [];
+
+    for (const subcollection of EVAL_USER_SUBCOLLECTIONS) {
+        const snap = await userDocRef.collection(subcollection).get();
+        for (const doc of snap.docs) {
+            refsToDelete.push(doc.ref);
+        }
+    }
+
+    for (let i = 0; i < refsToDelete.length; i += FIRESTORE_BATCH_LIMIT) {
+        const batch = db.batch();
+        const chunk = refsToDelete.slice(i, i + FIRESTORE_BATCH_LIMIT);
+        for (const ref of chunk) {
+            batch.delete(ref);
+        }
+        await batch.commit();
+    }
+
+    return refsToDelete.length;
+}
+
+/**
+ * @purpose Builds the deterministic V2 evaluation fixture dataset preserving V1 IDs and Leaf-Account Default invariants.
+ * @invariant Group headers (isGroupHeader: true) always set isDefault: false; acc_bpi_personal is the sole default leaf.
+ */
+export function buildV2EvalFixtures(userId: string, now: Timestamp = Timestamp.now()) {
+    const accounts = [
+        { id: 'acc_bpi_group', userId, name: 'BPI', type: 'bank', class: 'asset', balance: 0, isGroupHeader: true, isDefault: false, color: '#58A6FF', updatedAt: now },
+        { id: 'acc_bpi_personal', userId, name: 'Personal', parentAccountId: 'acc_bpi_group', type: 'bank', class: 'asset', balance: 25000, isGroupHeader: false, isDefault: true, color: '#58A6FF', updatedAt: now },
+        { id: 'acc_bpi_savings', userId, name: 'Savings', parentAccountId: 'acc_bpi_group', type: 'bank', class: 'asset', balance: 15000, isGroupHeader: false, isDefault: false, color: '#58A6FF', updatedAt: now },
+        { id: 'acc_gcash', userId, name: 'GCash', type: 'wallet', class: 'asset', balance: 5000, isGroupHeader: false, isDefault: false, color: '#39C5CF', updatedAt: now },
+        { id: 'acc_maya', userId, name: 'Maya', type: 'wallet', class: 'asset', balance: 10000, isGroupHeader: false, isDefault: false, color: '#BC8CFF', updatedAt: now },
+        { id: 'acc_cash', userId, name: 'Cash on Hand', type: 'cash', class: 'asset', balance: 2000, isGroupHeader: false, isDefault: false, color: '#3FB950', updatedAt: now },
+        { id: 'acc_bpi_cc', userId, name: 'BPI Amore Visa', type: 'credit', class: 'liability', balance: 4500, creditLimit: 100000, statementClosingDay: 15, paymentDueDay: 5, isGroupHeader: false, isDefault: false, color: '#F85149', updatedAt: now }
+    ];
+
+    const categories = [
+        { id: 'cat_food', userId, name: 'Food & Dining', type: 'expense', updatedAt: now },
+        { id: 'cat_transpo', userId, name: 'Transportation', type: 'expense', updatedAt: now },
+        { id: 'cat_util', userId, name: 'Utilities & Bills', type: 'expense', updatedAt: now },
+        { id: 'cat_income', userId, name: 'Salary / Income', type: 'income', updatedAt: now },
+        { id: 'cat_subs', userId, name: 'Subscriptions', type: 'expense', updatedAt: now },
+        { id: 'cat_food_coffee', userId, name: 'Coffee & Cafes', type: 'expense', parentCategoryId: 'cat_food', updatedAt: now },
+        { id: 'cat_food_groceries', userId, name: 'Groceries', type: 'expense', parentCategoryId: 'cat_food', updatedAt: now }
+    ];
+
+    const contacts = [
+        { id: 'sarah_chen', userId, name: 'Sarah Chen', currentBalance: 1000, updatedAt: now },
+        { id: 'marco_reyes', userId, name: 'Marco Reyes', currentBalance: -1500, updatedAt: now },
+        { id: 'elena_cruz', userId, name: 'Elena Cruz', currentBalance: 0, updatedAt: now }
+    ];
+
+    const debt_records = [
+        { id: 'debt-sample-01', userId, contactId: 'sarah_chen', contactName: 'Sarah Chen', type: 'receivable', amount: 1000, amountSettled: 0, remainingAmount: 1000, status: 'pending', updatedAt: now },
+        { id: 'debt-sample-02', userId, contactId: 'marco_reyes', contactName: 'Marco Reyes', type: 'payable', amount: 1500, amountSettled: 0, remainingAmount: 1500, status: 'pending', updatedAt: now },
+        { id: 'debt-settled-01', userId, contactId: 'elena_cruz', contactName: 'Elena Cruz', type: 'receivable', amount: 800, amountSettled: 800, remainingAmount: 0, status: 'settled', updatedAt: now }
+    ];
+
+    const transactions = [
+        { id: 'tx-sample-01', userId, amount: 350, type: 'expense', category: 'Food & Dining', categoryId: 'cat_food', account: 'GCash', accountId: 'acc_gcash', date: now, notes: 'Sample dinner', updatedAt: now },
+        { id: 'tx-sample-02', userId, amount: 200, type: 'expense', category: 'Transportation', categoryId: 'cat_transpo', account: 'GCash', accountId: 'acc_gcash', date: now, notes: 'Sample taxi', updatedAt: now },
+        {
+            id: 'tx-split-01',
+            userId,
+            amount: 950,
+            type: 'expense',
+            category: 'Groceries',
+            categoryId: 'cat_food_groceries',
+            account: 'BPI - Personal',
+            accountId: 'acc_bpi_personal',
+            merchant: 'Shopwise',
+            date: now,
+            itemizedBreakdown: [
+                { name: 'Groceries', price: 650, proratedTotal: 650, category: 'Groceries', categoryId: 'cat_food_groceries' },
+                { name: 'Utilities & Bills', price: 300, proratedTotal: 300, category: 'Utilities & Bills', categoryId: 'cat_util' }
+            ],
+            updatedAt: now
+        },
+        { id: 'tx-cc-01', userId, amount: 1200, type: 'expense', category: 'Coffee & Cafes', categoryId: 'cat_food_coffee', account: 'BPI Amore Visa', accountId: 'acc_bpi_cc', merchant: 'Starbucks', date: now, updatedAt: now }
+    ];
+
+    const subscription_pools = [
+        {
+            id: 'pool-yt-family',
+            userId,
+            name: 'YouTube Premium Family',
+            monthlyCost: 384,
+            hostMonthlyShare: 64,
+            defaultAccountId: 'acc_bpi_personal',
+            defaultCategoryId: 'cat_subs',
+            members: [
+                { contactId: 'sarah_chen', contactName: 'Sarah Chen', monthlyShare: 64, escrowBalance: 192 },
+                { contactId: 'elena_cruz', contactName: 'Elena Cruz', monthlyShare: 64, escrowBalance: 64 }
+            ],
+            totalEscrowBalance: 256,
+            updatedAt: now
+        }
+    ];
+
+    const investment_categories = [
+        { id: 'inv-cat-mp2', userId, name: 'Government Savings', updatedAt: now }
+    ];
+
+    const investments = [
+        { id: 'inv-mp2-01', userId, name: 'Pag-IBIG MP2', categoryId: 'inv-cat-mp2', totalInvested: 50000, currentValue: 53500, updatedAt: now }
+    ];
+
+    const investment_logs = [
+        { id: 'inv-log-01', userId, investmentId: 'inv-mp2-01', type: 'contribution', amount: 50000, sourceAccountId: 'acc_bpi_personal', date: now, updatedAt: now }
+    ];
+
+    return {
+        accounts,
+        categories,
+        contacts,
+        debt_records,
+        transactions,
+        subscription_pools,
+        investment_categories,
+        investments,
+        investment_logs
+    };
+}
+
+/**
+ * @purpose Wipes (when enabled) and seeds V2 evaluation fixtures into Firestore using <=450-op batches.
+ * @invariant Refuses seeding if any group header account is marked isDefault: true.
+ */
+async function ensureEvalUserFixtures(userId: string, evalConfig: EvalConfig) {
+    if (evalConfig.resetFixturesPerRun !== false) {
+        const wipedCount = await wipeEvalUserSubcollections(userId);
+        console.log(`[Fixtures] Wiped ${wipedCount} emulator document(s) for '${userId}'.`);
+    }
+
+    const fixtures = buildV2EvalFixtures(userId);
+    if (fixtures.accounts.some(a => a.isGroupHeader && a.isDefault)) {
+        throw new Error('Leaf-Account Default invariant violated: group header account cannot have isDefault: true');
+    }
+
     const userDocRef = adminDb.collection('users').doc(userId);
-    const accountsRef = userDocRef.collection('accounts');
-    const categoriesRef = userDocRef.collection('categories');
-    const debtsRef = userDocRef.collection('debt_records');
-    const contactsRef = userDocRef.collection('contacts');
-    const txRef = userDocRef.collection('transactions');
+    const writes: Array<{ ref: FirebaseFirestore.DocumentReference; data: Record<string, unknown> }> = [];
 
-    const defaultAccounts = [
-        { id: 'acc_gcash', name: 'GCash', type: 'wallet', balance: 5000, color: '#39C5CF' },
-        { id: 'acc_maya', name: 'Maya', type: 'wallet', balance: 10000, color: '#BC8CFF' },
-        { id: 'acc_bpi_group', name: 'BPI', type: 'bank', color: '#58A6FF' },
-        { id: 'acc_bpi_personal', name: 'Personal', parentAccountId: 'acc_bpi_group', type: 'bank', balance: 25000, color: '#58A6FF' },
-        { id: 'acc_cash', name: 'Cash on Hand', type: 'cash', balance: 2000, color: '#3FB950' }
-    ];
-
-    for (const acc of defaultAccounts) {
-        await accountsRef.doc(acc.id).set({
-            userId,
-            ...acc,
-            updatedAt: Timestamp.now()
-        }, { merge: true });
+    for (const [subcollection, docs] of Object.entries(fixtures)) {
+        const colRef = userDocRef.collection(subcollection);
+        for (const doc of docs) {
+            writes.push({ ref: colRef.doc(doc.id), data: doc });
+        }
     }
 
-    const defaultCategories = [
-        { id: 'cat_food', name: 'Food & Dining', type: 'expense' },
-        { id: 'cat_transpo', name: 'Transportation', type: 'expense' },
-        { id: 'cat_util', name: 'Utilities & Bills', type: 'expense' },
-        { id: 'cat_income', name: 'Salary / Income', type: 'income' }
-    ];
-
-    for (const cat of defaultCategories) {
-        await categoriesRef.doc(cat.id).set({
-            userId,
-            ...cat,
-            updatedAt: Timestamp.now()
-        }, { merge: true });
+    for (let i = 0; i < writes.length; i += FIRESTORE_BATCH_LIMIT) {
+        const batch = adminDb.batch();
+        for (const item of writes.slice(i, i + FIRESTORE_BATCH_LIMIT)) {
+            batch.set(item.ref, item.data, { merge: true });
+        }
+        await batch.commit();
     }
-
-    await contactsRef.doc('sarah_chen').set({
-        userId,
-        name: 'Sarah Chen',
-        currentBalance: 1000,
-        updatedAt: Timestamp.now()
-    }, { merge: true });
-
-    await debtsRef.doc('debt-sample-01').set({
-        userId,
-        contactId: 'sarah_chen',
-        contactName: 'Sarah Chen',
-        type: 'receivable',
-        amount: 1000,
-        amountSettled: 0,
-        remainingAmount: 1000,
-        status: 'pending',
-        updatedAt: Timestamp.now()
-    }, { merge: true });
-
-    await txRef.doc('tx-sample-01').set({
-        userId,
-        amount: 350,
-        type: 'expense',
-        category: 'Food & Dining',
-        account: 'GCash',
-        accountId: 'acc_gcash',
-        date: Timestamp.now(),
-        notes: 'Sample dinner',
-        updatedAt: Timestamp.now()
-    }, { merge: true });
-
-    await txRef.doc('tx-sample-02').set({
-        userId,
-        amount: 200,
-        type: 'expense',
-        category: 'Transportation',
-        account: 'GCash',
-        accountId: 'acc_gcash',
-        date: Timestamp.now(),
-        notes: 'Sample taxi',
-        updatedAt: Timestamp.now()
-    }, { merge: true });
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -122,6 +247,20 @@ export interface EvalCase {
     forbidden_tools: string[];
     expected_args?: Record<string, unknown>;
     required_keywords?: string[];
+    expected_firestore_state?: FirestoreStateAssertion[];
+}
+
+/**
+ * @purpose Assertion rule verifying post-turn Firestore document existence, counts, and field values.
+ */
+export interface FirestoreStateAssertion {
+    collection: string;
+    docId?: string;
+    where?: Record<string, unknown>;
+    exists?: boolean;
+    minCount?: number;
+    maxCount?: number;
+    fields?: Record<string, unknown>;
 }
 
 /**
@@ -144,6 +283,8 @@ export interface EvalConfig {
     maxRetries: number;
     testUserId: string;
     suitesDir: string;
+    fixtureVersion?: string;
+    resetFixturesPerRun?: boolean;
 }
 
 /**
@@ -167,8 +308,213 @@ const DEFAULT_CONFIG: EvalConfig = {
     pacingDelayMs: 3500,
     maxRetries: 5,
     testUserId: 'eval-test-user-001',
-    suitesDir: 'evals/suites'
+    suitesDir: 'evals/suites',
+    fixtureVersion: 'v2',
+    resetFixturesPerRun: true
 };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const MATCH_OPERATORS = new Set(['$contains', '$icontains', '$gt', '$gte', '$lt', '$lte', '$approx', '$oneOf', '$exists']);
+
+/**
+ * @purpose Evaluates a `$`-operator predicate object against an actual runtime value.
+ */
+function evaluateOperatorObject(
+    actual: unknown,
+    expectedOps: Record<string, unknown>,
+    pathLabel: string
+): { matched: boolean; mismatch?: string } {
+    for (const [op, opVal] of Object.entries(expectedOps)) {
+        switch (op) {
+            case '$contains': {
+                const ok = typeof actual === 'string'
+                    ? actual.includes(String(opVal))
+                    : Array.isArray(actual) && actual.some(item => Object.is(item, opVal));
+                if (!ok) return { matched: false, mismatch: `${pathLabel}: expected to contain ${JSON.stringify(opVal)}, got ${JSON.stringify(actual)}` };
+                break;
+            }
+            case '$icontains': {
+                const ok = typeof actual === 'string' && actual.toLowerCase().includes(String(opVal).toLowerCase());
+                if (!ok) return { matched: false, mismatch: `${pathLabel}: expected case-insensitive substring ${JSON.stringify(opVal)}, got ${JSON.stringify(actual)}` };
+                break;
+            }
+            case '$gt':
+                if (typeof actual !== 'number' || !(actual > Number(opVal))) {
+                    return { matched: false, mismatch: `${pathLabel}: expected > ${opVal}, got ${JSON.stringify(actual)}` };
+                }
+                break;
+            case '$gte':
+                if (typeof actual !== 'number' || !(actual >= Number(opVal))) {
+                    return { matched: false, mismatch: `${pathLabel}: expected >= ${opVal}, got ${JSON.stringify(actual)}` };
+                }
+                break;
+            case '$lt':
+                if (typeof actual !== 'number' || !(actual < Number(opVal))) {
+                    return { matched: false, mismatch: `${pathLabel}: expected < ${opVal}, got ${JSON.stringify(actual)}` };
+                }
+                break;
+            case '$lte':
+                if (typeof actual !== 'number' || !(actual <= Number(opVal))) {
+                    return { matched: false, mismatch: `${pathLabel}: expected <= ${opVal}, got ${JSON.stringify(actual)}` };
+                }
+                break;
+            case '$approx': {
+                const spec = opVal as { value: number; tolerance?: number };
+                const tol = spec?.tolerance ?? 0.01;
+                if (typeof actual !== 'number' || !Number.isFinite(actual) || Math.abs(actual - Number(spec?.value)) > tol) {
+                    return { matched: false, mismatch: `${pathLabel}: expected ${spec?.value} ± ${tol}, got ${JSON.stringify(actual)}` };
+                }
+                break;
+            }
+            case '$oneOf':
+                if (!Array.isArray(opVal) || !opVal.some(candidate => Object.is(actual, candidate))) {
+                    return { matched: false, mismatch: `${pathLabel}: expected one of ${JSON.stringify(opVal)}, got ${JSON.stringify(actual)}` };
+                }
+                break;
+            case '$exists': {
+                const shouldExist = Boolean(opVal);
+                const exists = actual !== undefined && actual !== null;
+                if (exists !== shouldExist) {
+                    return { matched: false, mismatch: `${pathLabel}: expected exists=${shouldExist}, got ${JSON.stringify(actual)}` };
+                }
+                break;
+            }
+            default:
+                return { matched: false, mismatch: `${pathLabel}: unsupported operator '${op}'` };
+        }
+    }
+    return { matched: true };
+}
+
+/**
+ * @purpose Performs deep/partial matching of tool arguments or Firestore documents against expected subsets,
+ *          order-independent distinct-element arrays, and `$`-prefixed comparison operators.
+ */
+export function matchesExpectedArgs(
+    actual: unknown,
+    expected: unknown,
+    pathPrefix: string = ''
+): { matched: boolean; mismatch?: string } {
+    const label = pathPrefix || 'root';
+
+    if (isPlainObject(expected)) {
+        const keys = Object.keys(expected);
+        if (keys.length > 0 && keys.every(k => k.startsWith('$') && MATCH_OPERATORS.has(k))) {
+            return evaluateOperatorObject(actual, expected, label);
+        }
+
+        if (!isPlainObject(actual)) {
+            return { matched: false, mismatch: `${label}: expected object, got ${JSON.stringify(actual)}` };
+        }
+
+        for (const [k, expVal] of Object.entries(expected)) {
+            const childPath = pathPrefix ? `${pathPrefix}.${k}` : k;
+            const res = matchesExpectedArgs(actual[k], expVal, childPath);
+            if (!res.matched) return res;
+        }
+        return { matched: true };
+    }
+
+    if (Array.isArray(expected)) {
+        if (!Array.isArray(actual)) {
+            return { matched: false, mismatch: `${label}: expected array, got ${JSON.stringify(actual)}` };
+        }
+        if (actual.length < expected.length) {
+            return { matched: false, mismatch: `${label}: expected at least ${expected.length} item(s), got ${actual.length}` };
+        }
+
+        const used = new Array<boolean>(actual.length).fill(false);
+        const matchFrom = (expIdx: number): boolean => {
+            if (expIdx === expected.length) return true;
+            for (let actIdx = 0; actIdx < actual.length; actIdx++) {
+                if (used[actIdx]) continue;
+                if (matchesExpectedArgs(actual[actIdx], expected[expIdx], `${label}[${expIdx}]`).matched) {
+                    used[actIdx] = true;
+                    if (matchFrom(expIdx + 1)) return true;
+                    used[actIdx] = false;
+                }
+            }
+            return false;
+        };
+
+        if (!matchFrom(0)) {
+            return { matched: false, mismatch: `${label}: array elements did not satisfy expected subset ${JSON.stringify(expected)}` };
+        }
+        return { matched: true };
+    }
+
+    if (!Object.is(actual, expected)) {
+        return { matched: false, mismatch: `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}` };
+    }
+
+    return { matched: true };
+}
+
+/**
+ * @purpose Verifies post-turn Firestore document state against an array of docId or collection-scan assertions.
+ */
+export async function verifyFirestoreState(
+    userId: string,
+    assertions: FirestoreStateAssertion[],
+    db: FirebaseFirestore.Firestore = adminDb
+): Promise<{ passed: boolean; failureReason?: string }> {
+    const userRef = db.collection('users').doc(userId);
+
+    for (const assertion of assertions) {
+        const colRef = userRef.collection(assertion.collection);
+
+        if (assertion.docId) {
+            const snap = await colRef.doc(assertion.docId).get();
+            if (assertion.exists === false) {
+                if (snap.exists) {
+                    return { passed: false, failureReason: `Firestore assertion failed: expected ${assertion.collection}/${assertion.docId} not to exist` };
+                }
+                continue;
+            }
+            if (!snap.exists) {
+                return { passed: false, failureReason: `Firestore assertion failed: missing ${assertion.collection}/${assertion.docId}` };
+            }
+            if (assertion.fields) {
+                const fieldMatch = matchesExpectedArgs(snap.data() || {}, assertion.fields, `${assertion.collection}/${assertion.docId}`);
+                if (!fieldMatch.matched) {
+                    return { passed: false, failureReason: `Firestore field mismatch: ${fieldMatch.mismatch}` };
+                }
+            }
+            continue;
+        }
+
+        const snap = await colRef.get();
+        const matchingDocs = snap.docs.filter(doc =>
+            assertion.where ? matchesExpectedArgs(doc.data() || {}, assertion.where).matched : true
+        );
+
+        if (assertion.exists === false) {
+            if (matchingDocs.length > 0) {
+                return { passed: false, failureReason: `Firestore assertion failed: expected 0 matching docs in ${assertion.collection}, found ${matchingDocs.length}` };
+            }
+            continue;
+        }
+
+        const minCount = assertion.minCount ?? (assertion.maxCount === undefined ? 1 : 0);
+        if (matchingDocs.length < minCount) {
+            return { passed: false, failureReason: `Firestore assertion failed: ${assertion.collection} matched ${matchingDocs.length} doc(s), expected >= ${minCount}` };
+        }
+        if (assertion.maxCount !== undefined && matchingDocs.length > assertion.maxCount) {
+            return { passed: false, failureReason: `Firestore assertion failed: ${assertion.collection} matched ${matchingDocs.length} doc(s), expected <= ${assertion.maxCount}` };
+        }
+        if (assertion.fields) {
+            const hasFieldMatch = matchingDocs.some(doc => matchesExpectedArgs(doc.data() || {}, assertion.fields!).matched);
+            if (!hasFieldMatch) {
+                return { passed: false, failureReason: `Firestore assertion failed: no doc in ${assertion.collection} satisfied expected fields` };
+            }
+        }
+    }
+
+    return { passed: true };
+}
 
 function loadEvalConfig(): EvalConfig {
     const configPath = path.resolve(mcpServerRoot, 'evals/eval.config.json');
@@ -308,7 +654,7 @@ async function runModularEvaluationSuite() {
 
     const results: EvalResult[] = [];
     const testUserId = evalConfig.testUserId || 'eval-test-user-001';
-    await ensureEvalUserFixtures(testUserId);
+    await ensureEvalUserFixtures(testUserId, evalConfig);
     const agentApp = await getExpenseAgentApp();
 
     async function callWithRetry(
@@ -385,21 +731,28 @@ async function runModularEvaluationSuite() {
                 }
             }
 
-            // 3. Verify Expected Tool Arguments (expected_args)
+            // 3. Verify Expected Tool Arguments (expected_args) across ALL calls to expected_tool
             if (passed && testCase.expected_args && testCase.expected_tool) {
-                const matchingCall = (chatResult.toolCalls || []).find(c => c.name === testCase.expected_tool);
-                if (!matchingCall) {
+                const matchingCalls = (chatResult.toolCalls || []).filter(c => c.name === testCase.expected_tool);
+                if (matchingCalls.length === 0) {
                     passed = false;
                     failureReason = `Expected tool '${testCase.expected_tool}' was not found in captured toolCalls to verify arguments.`;
                 } else {
-                    const actualArgs = matchingCall.args || {};
-                    for (const [expectedKey, expectedVal] of Object.entries(testCase.expected_args)) {
-                        const actualVal = actualArgs[expectedKey];
-                        if (actualVal !== expectedVal) {
-                            passed = false;
-                            failureReason = `Tool '${testCase.expected_tool}' argument mismatch for '${expectedKey}': expected '${expectedVal}', got '${actualVal}'`;
+                    let anyMatched = false;
+                    let lastMismatch = 'Argument mismatch';
+                    for (const call of matchingCalls) {
+                        const matchRes = matchesExpectedArgs(call.args || {}, testCase.expected_args);
+                        if (matchRes.matched) {
+                            anyMatched = true;
                             break;
                         }
+                        if (matchRes.mismatch) {
+                            lastMismatch = matchRes.mismatch;
+                        }
+                    }
+                    if (!anyMatched) {
+                        passed = false;
+                        failureReason = `Tool '${testCase.expected_tool}' argument mismatch (${lastMismatch})`;
                     }
                 }
             }
@@ -418,6 +771,15 @@ async function runModularEvaluationSuite() {
                         failureReason = `Response missing expected keyword '${keyword}'. Reply preview: "${reply.slice(0, 100)}"`;
                         break;
                     }
+                }
+            }
+
+            // 6. Verify Post-Turn Firestore State Assertions (if specified)
+            if (passed && testCase.expected_firestore_state && testCase.expected_firestore_state.length > 0) {
+                const stateCheck = await verifyFirestoreState(testUserId, testCase.expected_firestore_state);
+                if (!stateCheck.passed) {
+                    passed = false;
+                    failureReason = stateCheck.failureReason || 'Firestore state verification failed.';
                 }
             }
 
@@ -484,7 +846,9 @@ async function runModularEvaluationSuite() {
     }
 }
 
-runModularEvaluationSuite().catch(err => {
-    console.error('Fatal error running evaluation suite:', err);
-    process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+    runModularEvaluationSuite().catch(err => {
+        console.error('Fatal error running evaluation suite:', err);
+        process.exit(1);
+    });
+}
