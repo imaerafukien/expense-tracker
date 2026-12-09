@@ -43,12 +43,11 @@ export const EVAL_USER_SUBCOLLECTIONS = [
 
 /**
  * @purpose Guards against wiping non-emulator Firestore instances or non-eval user accounts.
- * @invariant Throws unless Firebase emulator mode is active AND userId equals ALLOWED_EVAL_WIPE_UID.
+ * @invariant Throws unless FIRESTORE_EMULATOR_HOST is non-empty AND userId equals ALLOWED_EVAL_WIPE_UID.
  */
 export function assertEmulatorSafeToWipe(userId: string, env: NodeJS.ProcessEnv = process.env): void {
-    const isEmulator = env.USE_FIREBASE_EMULATORS === 'true' || Boolean(env.FIRESTORE_EMULATOR_HOST?.trim());
-    if (!isEmulator) {
-        throw new Error('Refusing to wipe eval fixtures outside Firebase Emulators (USE_FIREBASE_EMULATORS or FIRESTORE_EMULATOR_HOST must be set).');
+    if (!env.FIRESTORE_EMULATOR_HOST?.trim()) {
+        throw new Error('Refusing to wipe eval fixtures outside Firebase Emulators (FIRESTORE_EMULATOR_HOST must be set).');
     }
     if (userId !== ALLOWED_EVAL_WIPE_UID) {
         throw new Error(`Refusing to wipe fixtures for '${userId}': only '${ALLOWED_EVAL_WIPE_UID}' may be wiped.`);
@@ -57,6 +56,7 @@ export function assertEmulatorSafeToWipe(userId: string, env: NodeJS.ProcessEnv 
 
 /**
  * @purpose Deletes all documents across all 12 eval user subcollections in <=450-op Firestore batches.
+ * @invariant Verifies FIRESTORE_EMULATOR_HOST and adminDb._settings.ssl === false before deleting any documents.
  * @sideEffects Mutates emulator Firestore subcollections under users/{userId}.
  */
 export async function wipeEvalUserSubcollections(
@@ -65,6 +65,12 @@ export async function wipeEvalUserSubcollections(
     env: NodeJS.ProcessEnv = process.env
 ): Promise<number> {
     assertEmulatorSafeToWipe(userId, env);
+    if (db === adminDb) {
+        const settings = (db as unknown as { _settings?: { ssl?: boolean } })._settings;
+        if (settings?.ssl !== false) {
+            throw new Error('Refusing to wipe eval fixtures: adminDb is not bound to the Firestore emulator (ssl !== false).');
+        }
+    }
     const userDocRef = db.collection('users').doc(userId);
     const refsToDelete: FirebaseFirestore.DocumentReference[] = [];
 
@@ -313,6 +319,9 @@ const DEFAULT_CONFIG: EvalConfig = {
     resetFixturesPerRun: true
 };
 
+/**
+ * @purpose Type guard verifying a runtime value is a non-null, non-array plain object.
+ */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

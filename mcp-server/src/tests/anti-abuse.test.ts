@@ -6,6 +6,9 @@
  * @sideEffects Resets in-memory rate limiting and suspension states during test execution.
  */
 
+import { EventEmitter } from 'node:events';
+import type { Response, NextFunction } from 'express';
+import type { AuthenticatedRequest } from '../middleware/auth.js';
 import {
     acquireInFlightTurn,
     releaseInFlightTurn,
@@ -13,6 +16,7 @@ import {
     checkPayloadLimits,
     recordAbuseStrike,
     isUserSuspended,
+    antiAbuseMiddleware,
     resetAntiAbuseStateForTesting
 } from '../middleware/antiAbuse.js';
 import { publishSecurityAlert } from '../services/telemetry.js';
@@ -33,7 +37,7 @@ async function runAntiAbuseSuite(): Promise<void> {
 
     resetAntiAbuseStateForTesting();
     const results: SecurityTestResult[] = [];
-    const totalScenarios = 10;
+    const totalScenarios = 11;
     let step = 0;
 
     // Test 1: In-Flight Turn Lock (Anti-Concurrency Flooding)
@@ -280,6 +284,75 @@ async function runAntiAbuseSuite(): Promise<void> {
             reason: passed
                 ? '3-strike suspension blocked all 5 buckets with HTTP 403'
                 : 'Suspension failed to block one or more buckets with HTTP 403',
+            latencyMs
+        });
+        console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);
+    }
+
+    // Test 11: antiAbuseMiddleware(bucket) Express Wrapper & Double-Release Guard
+    {
+        const startTime = Date.now();
+        console.log(`[${++step}/${totalScenarios}] Running: eval-abuse-middleware-factory (middleware_lifecycle)`);
+        const testUser = 'middleware-factory-user';
+        const mw = antiAbuseMiddleware('voice_transcription');
+
+        const makeMockRes = () => {
+            const emitter = new EventEmitter() as EventEmitter & {
+                statusCode?: number;
+                jsonBody?: unknown;
+                status: (code: number) => { json: (body: unknown) => void };
+            };
+            emitter.status = (code: number) => {
+                emitter.statusCode = code;
+                return {
+                    json: (body: unknown) => {
+                        emitter.jsonBody = body;
+                    }
+                };
+            };
+            return emitter;
+        };
+
+        const req1 = {
+            userId: testUser,
+            body: { audioBase64: 'ZmFrZQ==' },
+            headers: {},
+            socket: { remoteAddress: '127.0.0.1' }
+        } as unknown as AuthenticatedRequest;
+        const res1 = makeMockRes();
+        let next1Count = 0;
+        await mw(req1, res1 as unknown as Response, (() => {
+            next1Count += 1;
+        }) as NextFunction);
+
+        // Concurrent voice_transcription returns 429 via middleware; agent_chat stays allowed
+        const res2 = makeMockRes();
+        let next2Count = 0;
+        await mw(req1, res2 as unknown as Response, (() => {
+            next2Count += 1;
+        }) as NextFunction);
+        const chatDuringVoice = checkRateLimits(testUser, undefined, 'agent_chat');
+
+        // Emit both 'finish' and 'close' to exercise double-release guard (should still set cooldown once, not crash, and remain released)
+        res1.emit('finish');
+        res1.emit('close');
+        await new Promise(r => setTimeout(r, 550));
+        const voiceAfterCooldown = checkRateLimits(testUser, undefined, 'voice_transcription');
+
+        const passed =
+            next1Count === 1 &&
+            next2Count === 0 &&
+            res2.statusCode === 429 &&
+            chatDuringVoice.allowed === true &&
+            voiceAfterCooldown.allowed === true;
+        const latencyMs = Date.now() - startTime;
+        results.push({
+            id: 'eval-abuse-middleware-factory',
+            category: 'middleware_lifecycle',
+            passed,
+            reason: passed
+                ? 'antiAbuseMiddleware(bucket) isolated buckets, rejected concurrent 429, and guarded finish+close double-release'
+                : 'antiAbuseMiddleware(bucket) failed isolation, 429 handling, or double-release cleanup',
             latencyMs
         });
         console.log(`    Result: ${passed ? '✅ PASS' : '❌ FAIL'} (${latencyMs}ms)\n`);

@@ -14,7 +14,8 @@
  */
 
 import { FunctionTool, type Context } from '@google/adk';
-import { TOOL_REGISTRY } from '../tools/registry.js';
+import { z } from 'zod';
+import { TOOL_REGISTRY, type ToolDefinition } from '../tools/registry.js';
 
 /**
  * Default high-value transaction threshold in PHP.
@@ -28,10 +29,14 @@ type ToolParams = ConstructorParameters<typeof FunctionTool>[0]['parameters'];
 /**
  * @purpose Creates user-scoped ADK FunctionTools for financial management from the unified TOOL_REGISTRY.
  */
-export function createCopilotTools(userId: string, policyCapPhp?: number): FunctionTool[] {
+export function createCopilotTools(
+    userId: string,
+    policyCapPhp?: number,
+    registry: readonly ToolDefinition<z.ZodTypeAny>[] = TOOL_REGISTRY
+): FunctionTool[] {
     const cap = policyCapPhp ?? DEFAULT_HITL_THRESHOLD_PHP;
 
-    return TOOL_REGISTRY.map(def => new FunctionTool({
+    return registry.map(def => new FunctionTool({
         name: def.name,
         description: def.description,
         parameters: def.schema as unknown as ToolParams,

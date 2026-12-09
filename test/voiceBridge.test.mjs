@@ -22,7 +22,7 @@ test('AiChatDrawer Message interface defines optional retryPrompt', () => {
 });
 
 test('AiChatDrawer sets isLoadingRef.current synchronously and clears in finally', () => {
-    const fnMatch = drawerContent.match(/const\s+sendUserMessage\s*=\s*useCallback\(async[\s\S]*?\n\s*\},\s*\[user\]\);/);
+    const fnMatch = drawerContent.match(/const\s+sendUserMessage\s*=\s*useCallback\(async[\s\S]*?\n\s*\},\s*\[user,\s*autoSubmitVoice,\s*onAutoSubmitConsumed\]\);/);
     assert.ok(fnMatch, 'sendUserMessage callback must exist');
     const body = fnMatch[0];
 
@@ -31,13 +31,17 @@ test('AiChatDrawer sets isLoadingRef.current synchronously and clears in finally
     const setMessagesIdx = body.indexOf('setMessages(updatedMessages);');
     assert.ok(guardIdx !== -1 && syncRefIdx !== -1 && syncRefIdx > guardIdx, 'isLoadingRef.current = true must follow guard synchronously');
     assert.ok(syncRefIdx < setMessagesIdx, 'isLoadingRef.current = true must be set synchronously before state/network calls');
+    assert.match(body, /if\s*\(autoSubmitVoice\)\s*\{\s*onAutoSubmitConsumed\?\.\(\);\s*\}/);
     assert.match(body, /finally\s*\{[\s\S]*?isLoadingRef\.current\s*=\s*false;/);
 });
 
-test('AiChatDrawer handleVoiceTranscribed consumes autoSubmitVoice unconditionally and deduplicates within 1500ms', () => {
+test('AiChatDrawer handleVoiceTranscribed consumes autoSubmitVoice unconditionally, guards manual mic, and deduplicates within 1500ms', () => {
     assert.match(drawerContent, /VOICE_DUPLICATE_WINDOW_MS\s*=\s*1500/);
     assert.match(drawerContent, /lastVoiceTranscriptRef\s*=\s*useRef<\{\s*text:\s*string;\s*timestamp:\s*number\s*\}\s*\|\s*null>\(null\)/);
+    assert.match(drawerContent, /manualVoiceTriggerRef\s*=\s*useRef\(false\)/);
     assert.match(drawerContent, /if\s*\(!isOpen\)\s*\{[\s\S]*?lastVoiceTranscriptRef\.current\s*=\s*null;/);
+    assert.match(drawerContent, /e\.key\s*===\s*'Escape'[\s\S]*?onAutoSubmitConsumed\?\.\(\)/);
+    assert.match(drawerContent, /button\[aria-pressed="false"\]/);
 
     const fnMatch = drawerContent.match(/const\s+handleVoiceTranscribed\s*=[\s\S]*?\n\s*\};/);
     assert.ok(fnMatch, 'handleVoiceTranscribed must exist');
@@ -49,17 +53,20 @@ test('AiChatDrawer handleVoiceTranscribed consumes autoSubmitVoice unconditional
     assert.ok(inputCheckIdx !== -1 && consumeIdx < inputCheckIdx, 'onAutoSubmitConsumed?.() must run unconditionally before checking !input.trim() && !pendingReceipt');
 
     assert.match(body, /lastVoiceTranscriptRef\.current/);
-    assert.match(body, /autoSubmitVoice\s*&&\s*!input\.trim\(\)\s*&&\s*!pendingReceipt\s*&&\s*!isLoadingRef\.current/);
+    assert.match(body, /autoSubmitVoice\s*&&\s*!isManualTrigger\s*&&\s*!input\.trim\(\)\s*&&\s*!pendingReceipt\s*&&\s*!isLoadingRef\.current/);
 });
 
-test('AiChatDrawer handles 429 and timeout errors with retryPrompt and Retry button', () => {
+test('AiChatDrawer handles 429 and timeout errors with single-use retryPrompt, orphaned turn cleanup, and Retry button', () => {
     assert.match(drawerContent, /error\.status\s*===\s*429/);
     assert.match(drawerContent, /error\.isTimeout/);
     assert.match(drawerContent, /retryPrompt\s*=\s*userText/);
     assert.match(drawerContent, /retryPrompt[,}]/);
+    assert.match(drawerContent, /const\s+handleRetryMessage\s*=\s*useCallback\(/);
+    assert.match(drawerContent, /hasOrphanedUserTurn/);
+    assert.match(drawerContent, /retryPrompt:\s*undefined/);
     assert.match(
         drawerContent,
-        /msg\.retryPrompt\s*&&\s*\([\s\S]*?className="ai-staged-actions"[\s\S]*?className="ai-starter-chip"[\s\S]*?disabled=\{isLoading\}[\s\S]*?sendUserMessage\(msg\.retryPrompt!\)/
+        /msg\.retryPrompt\s*&&\s*\([\s\S]*?className="ai-staged-actions"[\s\S]*?className="ai-starter-chip"[\s\S]*?disabled=\{isLoading\}[\s\S]*?handleRetryMessage\(index,\s*msg\.retryPrompt!\)/
     );
     assert.match(drawerContent, /<span>Retry message<\/span>/);
 });

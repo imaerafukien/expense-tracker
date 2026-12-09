@@ -108,12 +108,14 @@ async function runEvalHelperTests(): Promise<void> {
         'Must reject unset emulator env'
     );
     assert.throws(
-        () => assertEmulatorSafeToWipe('prod-user-999', { USE_FIREBASE_EMULATORS: 'true' } as NodeJS.ProcessEnv),
+        () => assertEmulatorSafeToWipe(ALLOWED_EVAL_WIPE_UID, { USE_FIREBASE_EMULATORS: 'true' } as NodeJS.ProcessEnv),
+        /FIRESTORE_EMULATOR_HOST/i,
+        'Must reject USE_FIREBASE_EMULATORS=true alone without FIRESTORE_EMULATOR_HOST'
+    );
+    assert.throws(
+        () => assertEmulatorSafeToWipe('prod-user-999', { FIRESTORE_EMULATOR_HOST: '127.0.0.1:8088' } as NodeJS.ProcessEnv),
         /eval-test-user-001/,
         'Must reject non-eval UID'
-    );
-    assert.doesNotThrow(() =>
-        assertEmulatorSafeToWipe(ALLOWED_EVAL_WIPE_UID, { USE_FIREBASE_EMULATORS: 'true' } as NodeJS.ProcessEnv)
     );
     assert.doesNotThrow(() =>
         assertEmulatorSafeToWipe(ALLOWED_EVAL_WIPE_UID, { FIRESTORE_EMULATOR_HOST: '127.0.0.1:8088' } as NodeJS.ProcessEnv)
@@ -127,10 +129,18 @@ async function runEvalHelperTests(): Promise<void> {
         data: { amount: i + 1 }
     }));
     const wipeMock = createMockDb({ transactions: txDocs, accounts: [{ id: 'a1', data: { name: 'GCash' } }] });
+    await assert.rejects(
+        () => wipeEvalUserSubcollections(
+            ALLOWED_EVAL_WIPE_UID,
+            wipeMock.db as unknown as FirebaseFirestore.Firestore,
+            { USE_FIREBASE_EMULATORS: 'true' } as NodeJS.ProcessEnv
+        ),
+        /FIRESTORE_EMULATOR_HOST/i
+    );
     const deletedCount = await wipeEvalUserSubcollections(
         ALLOWED_EVAL_WIPE_UID,
         wipeMock.db as unknown as FirebaseFirestore.Firestore,
-        { USE_FIREBASE_EMULATORS: 'true' } as NodeJS.ProcessEnv
+        { FIRESTORE_EMULATOR_HOST: '127.0.0.1:8088' } as NodeJS.ProcessEnv
     );
     assert.equal(deletedCount, 501);
     assert.ok(wipeMock.batchSizes.every(sz => sz <= 450), `Batch chunk exceeded 450: ${wipeMock.batchSizes.join(',')}`);

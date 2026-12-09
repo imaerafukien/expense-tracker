@@ -22,7 +22,6 @@
     "@modelcontextprotocol/sdk": "^1.6.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
-    "expense-tracker": "file:..",
     "express": "^4.21.2",
     "firebase-admin": "^13.1.0",
     "js-yaml": "^5.4.2",

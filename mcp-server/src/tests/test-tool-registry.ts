@@ -150,6 +150,52 @@ async function runToolRegistryTests(): Promise<void> {
     assert.equal(stateStore.get('last_created_transaction_id'), 'tx-high-002');
     console.log('✅ 6. add_transaction adkExecuteHook state transitions verified');
 
+    // 7. createCopilotTools() FunctionTool.runAsync() forwards policyCapPhp & toolContext to adkExecuteHook
+    const stubbedCalls: Array<{ userId: string; args: unknown }> = [];
+    const customRegistry = TOOL_REGISTRY.map(def =>
+        def.name === 'add_transaction'
+            ? {
+                ...def,
+                handler: async (uid: string, args: unknown) => {
+                    stubbedCalls.push({ userId: uid, args });
+                    return { success: true, transactionId: `tx-stub-${stubbedCalls.length}` };
+                }
+            }
+            : def
+    );
+    const wiredTools = createCopilotTools('fallback-uid', 12345, customRegistry);
+    const wiredAddTx = wiredTools.find(t => t.name === 'add_transaction');
+    assert.ok(wiredAddTx, 'createCopilotTools must include add_transaction');
+
+    const wiredState = new Map<string, unknown>([['userId', 'ctx-uid-777']]);
+    const wiredContext = {
+        state: {
+            get: (k: string) => wiredState.get(k),
+            set: (k: string, v: unknown) => {
+                wiredState.set(k, v);
+            }
+        }
+    } as unknown as Context;
+
+    await wiredAddTx.runAsync({
+        args: { type: 'expense', amount: 15000, date: '2026-12-09', category: 'Food & Dining', confirmed: false },
+        toolContext: wiredContext
+    });
+    assert.equal(stubbedCalls[0]?.userId, 'ctx-uid-777', 'createCopilotTools must forward toolContext.state userId');
+    assert.ok(
+        (wiredState.get('pending_high_value_transaction') as Record<string, unknown> | undefined)?.amount === 15000,
+        'createCopilotTools must forward custom policyCapPhp (12345) into add_transaction adkExecuteHook'
+    );
+    assert.equal(wiredState.get('last_created_transaction_id'), 'tx-stub-1');
+
+    await wiredAddTx.runAsync({
+        args: { type: 'expense', amount: 15000, date: '2026-12-09', category: 'Food & Dining', confirmed: true },
+        toolContext: wiredContext
+    });
+    assert.equal(wiredState.get('pending_high_value_transaction'), undefined);
+    assert.equal(wiredState.get('last_created_transaction_id'), 'tx-stub-2');
+    console.log('✅ 7. createCopilotTools() FunctionTool.runAsync() -> adkExecuteHook wiring verified');
+
     console.log('\n🎉 ALL TOOL REGISTRY TESTS PASSED!');
 }
 

@@ -72,9 +72,9 @@ setInterval(() => {
     const now = Date.now();
 
     // Prune stale turn completion timestamps
-    for (const [userId, timestamp] of lastTurnCompletion) {
+    for (const [turnKey, timestamp] of lastTurnCompletion) {
         if (now - timestamp > STALE_ENTRY_TTL_MS) {
-            lastTurnCompletion.delete(userId);
+            lastTurnCompletion.delete(turnKey);
         }
     }
 
