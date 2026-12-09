@@ -446,6 +446,28 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
 
         let newType: 'income' | 'expense' | 'transfer' = args.type ?? oldTx.type ?? 'expense';
 
+        let resolvedDestAcc: AccountDoc | undefined;
+        let resolvedToAccId: string | undefined = args.toAccountId;
+        if (args.toAccountId !== undefined) {
+            const trimmedTo = args.toAccountId.trim();
+            if (trimmedTo) {
+                const destMatch = resolveAccountFromList(enrichedAccounts, args.toAccountId);
+                if (destMatch.account) {
+                    assertLeafAccountDoc(destMatch.account, 'transfer destination account', parentIdSet);
+                    resolvedDestAcc = destMatch.account;
+                    resolvedToAccId = destMatch.account.id;
+                } else if (newType === 'transfer') {
+                    throw new Error(destMatch.error || `Destination account '${args.toAccountId}' not found.`);
+                }
+            }
+        }
+
+        const normalizedGuardArgs = {
+            ...args,
+            ...(args.accountId !== undefined ? { accountId: newSourceAcc?.id } : {}),
+            ...(args.toAccountId !== undefined ? { toAccountId: resolvedToAccId } : {})
+        };
+
         // Read sibling transfer fee leg if applicable
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         let existingFeeRef: any = null;
@@ -517,9 +539,9 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
         // =====================================================================
         // GUARDS (BEFORE ANY WRITES)
         // =====================================================================
-        assertSafeInvestmentTransactionUpdate(oldTx, args);
-        assertSafeTransferFeeTransactionUpdate(oldTx, args);
-        assertSafeEscrowTransactionUpdate(oldTx, args);
+        assertSafeInvestmentTransactionUpdate(oldTx, normalizedGuardArgs);
+        assertSafeTransferFeeTransactionUpdate(oldTx, normalizedGuardArgs);
+        assertSafeEscrowTransactionUpdate(oldTx, normalizedGuardArgs);
 
         let repaymentEditResult: ReturnType<typeof calculateDebtSettlementEdit> | null = null;
         let canonicalRepaymentType: 'income' | 'expense' | undefined;
@@ -548,18 +570,27 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             }
             newType = canonicalRepaymentType;
         } else {
-            assertSafeWholeDebtUpdate(oldTx, linkedDebtData, false, args);
+            assertSafeWholeDebtUpdate(oldTx, linkedDebtData, false, normalizedGuardArgs);
+            if (
+                oldTx.category === 'Debt / Receivable' &&
+                linkedDebtData &&
+                args.type !== undefined &&
+                args.type !== oldTx.type &&
+                (args.category === undefined || args.category === 'Debt / Receivable')
+            ) {
+                throw new Error(
+                    "Cannot change the transaction type of a linked 'Debt / Receivable' transaction without changing its category. Manage debt direction changes in /debts."
+                );
+            }
         }
 
-        let newDestAcc = newType === 'transfer' ? oldDestAcc : undefined;
-        if (newType === 'transfer' && args.toAccountId) {
-            const destMatch = resolveAccountFromList(enrichedAccounts, args.toAccountId);
-            if (!destMatch.account) {
-                throw new Error(destMatch.error || `Destination account '${args.toAccountId}' not found.`);
-            }
-            assertLeafAccountDoc(destMatch.account, 'transfer destination account', parentIdSet);
-            newDestAcc = destMatch.account;
-        } else if (newType === 'transfer' && newDestAcc) {
+        const hasSplitDestinations = Array.isArray(oldTx.categorySplits) && oldTx.categorySplits.some(s => Boolean(s.toAccountId));
+        if (hasSplitDestinations && args.toAccountId !== undefined) {
+            throw new Error('Cannot change destination account on a 1-to-N split transfer via simple update.');
+        }
+
+        const newDestAcc = newType === 'transfer' ? (resolvedDestAcc ?? oldDestAcc) : undefined;
+        if (newType === 'transfer' && newDestAcc) {
             assertLeafAccountDoc(newDestAcc, 'transfer destination account', parentIdSet);
         }
 
@@ -571,7 +602,6 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             ? (newDestAcc ? (newDestAcc.fullName || newDestAcc.name || 'Account') : (oldTxRaw.toAccount as string | undefined))
             : undefined;
 
-        const hasSplitDestinations = Array.isArray(oldTx.categorySplits) && oldTx.categorySplits.some(s => Boolean(s.toAccountId));
         if (newType === 'transfer') {
             if (newSourceAccId && newDestAccId && newSourceAccId === newDestAccId) {
                 throw new Error('Source and destination accounts for a transfer cannot be the same.');
@@ -582,7 +612,7 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
         }
 
         const splitCheck = !isRepayment
-            ? evaluateSplitLinkedDebtsUpdate(oldTx, linkedDebtItems, args, newSourceAccName)
+            ? evaluateSplitLinkedDebtsUpdate(oldTx, linkedDebtItems, normalizedGuardArgs, newSourceAccName)
             : { syncAccountOnly: false, debtUpdates: [] };
 
         const newDateValue = parsedInputDate ? Timestamp.fromDate(parsedInputDate) : oldTxRaw.date;

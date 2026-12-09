@@ -2121,6 +2121,176 @@ async function runTransactionsLifecycleTests() {
         resetTxDbForTesting();
     }
 
+    // -------------------------------------------------------------------------
+    // 24. AGE-54-R1 (P1-1, P1-2, P2-1, P2-2): OUTCOME REVIEW HARDENING TESTS
+    // -------------------------------------------------------------------------
+    try {
+        // P2-2: resolveAccountFromList('default') & getDefaultLeafAccount(raw, parentIdSet)
+        // must reject un-enriched legacy parent groups mistakenly flagged isDefault: true
+        const rawUnenrichedWithParentDefault: AccountDoc[] = [
+            { id: 'acc_parent_legacy', name: 'BPI', type: 'bank', isDefault: true },
+            { id: 'acc_child_leaf', name: 'Personal', type: 'bank', parentAccountId: 'acc_parent_legacy' }
+        ];
+        const parentIdSetLegacy = new Set<string>(['acc_parent_legacy']);
+        const defaultFromHelperWithParentSet = getDefaultLeafAccount(rawUnenrichedWithParentDefault, parentIdSetLegacy);
+        const defaultResolvedUnenriched = resolveAccountFromList(rawUnenrichedWithParentDefault, 'default');
+        const p22Passed =
+            defaultFromHelperWithParentSet === undefined &&
+            !defaultResolvedUnenriched.account &&
+            Boolean(defaultResolvedUnenriched.error?.includes('no default account is configured'));
+
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+
+        const accountsCol = mockDb.getCollection(`users/${userId}/accounts`);
+        await accountsCol.doc('acc_bpi_group').set({ name: 'BPI', type: 'bank', balance: 0, isGroupHeader: true });
+        await accountsCol.doc('acc_bpi_personal').set({ name: 'Personal', parentAccountId: 'acc_bpi_group', type: 'bank', balance: 25000, isDefault: true });
+        await accountsCol.doc('acc_bpi_savings').set({ name: 'Savings', parentAccountId: 'acc_bpi_group', type: 'bank', balance: 15000 });
+        await accountsCol.doc('acc_maya').set({ name: 'Maya', type: 'wallet', balance: 10000 });
+        await accountsCol.doc('acc_gcash').set({ name: 'GCash', type: 'wallet', balance: 5000 });
+
+        const contactsCol = mockDb.getCollection(`users/${userId}/contacts`);
+        await contactsCol.doc('c_elena').set({ name: 'Elena', currentBalance: 800 });
+        await contactsCol.doc('c_sarah').set({ name: 'Sarah', currentBalance: 800 });
+
+        const debtsCol = mockDb.getCollection(`users/${userId}/debt_records`);
+        await debtsCol.doc('d_settled_disp').set({
+            userId, contactId: 'c_elena', contactName: 'Elena', type: 'receivable',
+            amount: 800, amountSettled: 800, remainingAmount: 0, status: 'settled'
+        });
+        await debtsCol.doc('d_split_unset_disp').set({
+            userId, contactId: 'c_sarah', contactName: 'Sarah', type: 'receivable',
+            amount: 300, amountSettled: 0, remainingAmount: 300, status: 'pending', isSplitItem: true,
+            accountId: 'acc_maya', accountName: 'Maya'
+        });
+        await debtsCol.doc('d_whole_unset_disp').set({
+            userId, contactId: 'c_sarah', contactName: 'Sarah', type: 'receivable',
+            amount: 500, amountSettled: 0, remainingAmount: 500, status: 'pending'
+        });
+
+        const txCol = mockDb.getCollection(`users/${userId}/transactions`);
+        await txCol.doc('tx_split_disp').set({
+            userId, type: 'expense', amount: 900, category: 'Food & Dining',
+            account: 'Maya', accountId: 'acc_maya',
+            linkedDebtRecordIds: ['d_split_unset_disp'],
+            categorySplits: [{ category: 'Debt / Receivable', amount: 300, isReceivable: true, contactId: 'c_sarah', debtRecordId: 'd_split_unset_disp' }]
+        });
+        await txCol.doc('tx_settled_disp').set({
+            userId, type: 'expense', amount: 800, category: 'Debt / Receivable',
+            account: 'Maya', accountId: 'acc_maya',
+            debtRecordId: 'd_settled_disp', debtType: 'receivable', contactId: 'c_elena'
+        });
+        await txCol.doc('tx_xfer_disp').set({
+            userId, type: 'transfer', amount: 1000, category: 'Transfer',
+            account: 'Maya', accountId: 'acc_maya',
+            toAccount: 'BPI - Savings', toAccountId: 'acc_bpi_savings',
+            feeTransactionId: 'tx_fee_disp', feeAmount: 15, feeCategory: 'Transaction Fees'
+        });
+        await txCol.doc('tx_fee_disp').set({
+            userId, type: 'expense', amount: 15, category: 'Transaction Fees',
+            account: 'Maya', accountId: 'acc_maya',
+            transferFeeParentId: 'tx_xfer_disp', transferLegRole: 'fee'
+        });
+        await txCol.doc('tx_whole_unset_disp').set({
+            userId, type: 'expense', amount: 500, category: 'Debt / Receivable',
+            account: 'Maya', accountId: 'acc_maya',
+            debtRecordId: 'd_whole_unset_disp', debtType: 'receivable', contactId: 'c_sarah'
+        });
+        await txCol.doc('tx_1ton_split_xfer').set({
+            userId, type: 'transfer', amount: 1000, category: 'Transfer',
+            account: 'Maya', accountId: 'acc_maya',
+            categorySplits: [
+                { category: 'Transfer', amount: 600, toAccountId: 'acc_gcash', toAccount: 'GCash' },
+                { category: 'Transfer', amount: 400, toAccountId: 'acc_bpi_savings', toAccount: 'BPI - Savings' }
+            ]
+        });
+
+        // P1-1a: Move unsettled split receivable using display name 'BPI Personal'
+        await handleUpdateTransaction(userId, {
+            transactionId: 'tx_split_disp',
+            accountId: 'BPI Personal'
+        });
+        const movedTx = (await txCol.doc('tx_split_disp').get()).data();
+        const movedSplitDebt = (await debtsCol.doc('d_split_unset_disp').get()).data();
+        const p11aPassed =
+            movedTx?.accountId === 'acc_bpi_personal' &&
+            movedSplitDebt?.accountId === 'acc_bpi_personal' &&
+            movedSplitDebt?.accountName === 'BPI - Personal';
+
+        // P1-1b: Echo unchanged account by display name ('Maya') on settled debt & fee leg during notes edit
+        await handleUpdateTransaction(userId, {
+            transactionId: 'tx_settled_disp',
+            accountId: 'Maya',
+            notes: 'Verified settled via display name'
+        });
+        await handleUpdateTransaction(userId, {
+            transactionId: 'tx_fee_disp',
+            accountId: 'Maya',
+            notes: 'Fee verified via display name'
+        });
+        const settledAfterDisp = (await txCol.doc('tx_settled_disp').get()).data();
+        const feeAfterDisp = (await txCol.doc('tx_fee_disp').get()).data();
+        const p11bPassed =
+            settledAfterDisp?.note === 'Verified settled via display name' &&
+            feeAfterDisp?.note === 'Fee verified via display name';
+
+        // P1-2: Reject expense->income & expense->transfer on unsettled whole debt without changing category,
+        // while allowing category:'Food & Dining' conversion
+        let wholeIncomeBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, {
+                transactionId: 'tx_whole_unset_disp',
+                type: 'income'
+            });
+        } catch (e) {
+            wholeIncomeBlocked = String(e).includes("without changing its category");
+        }
+        let wholeTransferBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, {
+                transactionId: 'tx_whole_unset_disp',
+                type: 'transfer',
+                toAccountId: 'BPI Personal'
+            });
+        } catch (e) {
+            wholeTransferBlocked = String(e).includes("without changing its category");
+        }
+        await handleUpdateTransaction(userId, {
+            transactionId: 'tx_whole_unset_disp',
+            category: 'Food & Dining'
+        });
+        const wholeConvertedExists = (await debtsCol.doc('d_whole_unset_disp').get()).exists;
+        const p12Passed = wholeIncomeBlocked && wholeTransferBlocked && !wholeConvertedExists;
+
+        // P2-1: Reject toAccountId update on a 1-to-N split transfer
+        let splitTransferToAccBlocked = false;
+        try {
+            await handleUpdateTransaction(userId, {
+                transactionId: 'tx_1ton_split_xfer',
+                toAccountId: 'BPI Personal'
+            });
+        } catch (e) {
+            splitTransferToAccBlocked = String(e).includes('1-to-N split transfer');
+        }
+
+        const passed = p22Passed && p11aPassed && p11bPassed && p12Passed && splitTransferToAccBlocked;
+        results.push({
+            name: 'AGE-54-R1: Display-name normalization, whole-debt type guard, split transfer toAccountId & leaf default',
+            passed,
+            details: passed
+                ? 'Verified canonical ID sync on display names, echoed-name notes edits, whole-debt type lock, 1-to-N toAccountId lock & P2-2 leaf guard'
+                : `p22=${p22Passed}, p11a=${p11aPassed} (debtAcc=${movedSplitDebt?.accountId}), p11b=${p11bPassed}, p12=${p12Passed} (inc=${wholeIncomeBlocked}, xfer=${wholeTransferBlocked}), p21=${splitTransferToAccBlocked}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-54-R1: Display-name normalization, whole-debt type guard, split transfer toAccountId & leaf default',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
     console.table(results.map((r, idx) => ({
         '#': idx + 1,
         'Test Case': r.name,

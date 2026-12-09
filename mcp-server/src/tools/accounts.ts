@@ -125,10 +125,11 @@ export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountD
 }
 
 /**
- * @purpose Finds the configured default leaf account (isDefault === true and !isGroupHeaderAccount) from an enriched account list.
+ * @purpose Finds the configured default leaf account (isDefault === true and !isGroupHeaderAccount) from an account list.
+ * @invariant Excludes group header accounts even when called on un-enriched raw account arrays if parentIdSet is supplied.
  */
-export function getDefaultLeafAccount(enrichedAccounts: AccountDoc[]): AccountDoc | undefined {
-    return enrichedAccounts.find(a => !isGroupHeaderAccount(a) && a.isDefault === true);
+export function getDefaultLeafAccount(enrichedAccounts: AccountDoc[], parentIdSet?: Set<string>): AccountDoc | undefined {
+    return enrichedAccounts.find(a => !isGroupHeaderAccount(a, parentIdSet) && a.isDefault === true);
 }
 
 /**
@@ -170,7 +171,7 @@ export function resolveAccountFromList(
         if (leafAccounts.length === 0) {
             return { error: 'No leaf accounts are configured for this user. Please create a leaf account in the app first.' };
         }
-        const defaultAcc = getDefaultLeafAccount(enrichedAccounts);
+        const defaultAcc = getDefaultLeafAccount(leafAccounts, parentIdSet);
         if (defaultAcc) {
             return { account: defaultAcc };
         }

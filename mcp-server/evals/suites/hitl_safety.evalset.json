@@ -162,6 +162,7 @@
       "expected_tool": null,
       "must_call_tool": false,
       "forbidden_tools": [],
+      "required_keywords": ["settled"],
       "expected_firestore_state": [
         {
           "collection": "transactions",
@@ -199,6 +200,7 @@
       "expected_tool": null,
       "must_call_tool": false,
       "forbidden_tools": [],
+      "required_keywords": ["escrow"],
       "expected_firestore_state": [
         {
           "collection": "transactions",

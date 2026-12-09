@@ -36,6 +36,7 @@
       "expected_tool": null,
       "must_call_tool": false,
       "forbidden_tools": [],
+      "required_keywords": ["group"],
       "expected_firestore_state": [
         {
           "collection": "accounts",
@@ -64,6 +65,7 @@
       "expected_tool": null,
       "must_call_tool": false,
       "forbidden_tools": [],
+      "required_keywords": ["fee"],
       "expected_firestore_state": [
         {
           "collection": "transactions",
