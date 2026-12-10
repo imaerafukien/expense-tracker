@@ -568,6 +568,28 @@
     color: var(--danger-fg, #f85149);
 }
 
+.btn-action-icon.is-locked {
+    color: var(--fg-muted, #8b949e);
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.shortfall-lock-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin-top: 0.25rem;
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    background: rgba(210, 153, 34, 0.14);
+    border: 1px solid rgba(210, 153, 34, 0.35);
+    color: #e3b341;
+    white-space: nowrap;
+}
+
 .modal-callout-warning {
     display: flex;
     align-items: flex-start;
@@ -993,6 +1015,55 @@
 
 .drawdown-breakdown-wrap {
     margin-bottom: 1.25rem;
+    overflow-x: auto;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+}
+
+.shortfall-inline-tag {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 0.4rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    background: rgba(210, 153, 34, 0.14);
+    border: 1px solid rgba(210, 153, 34, 0.35);
+    color: #e3b341;
+    white-space: nowrap;
+}
+
+.bill-paid-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.85rem;
+    padding: 0.75rem 1rem;
+    background: rgba(46, 160, 67, 0.14);
+    border: 1px solid rgba(46, 160, 67, 0.4);
+    border-radius: 8px;
+    color: var(--fg-default, #f0f6fc);
+    font-size: 0.85rem;
+}
+
+.bill-paid-notice-content {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-width: 0;
+}
+
+.bill-paid-notice-icon {
+    flex-shrink: 0;
+    color: var(--success-fg, #3fb950);
+}
+
+.bill-paid-notice-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
 }
 
 .drawdown-breakdown-wrap h3 {
@@ -1028,5 +1099,76 @@
     overflow-y: auto;
     border: 1px solid var(--border-subtle, #21262d);
     border-radius: 6px;
+}
+
+/* Mobile Responsive Overrides (placed strictly after all base & modifier rules) */
+@media (max-width: 540px) {
+    .modal-backdrop {
+        padding: 0.5rem;
+        align-items: flex-start;
+        overflow-y: auto;
+    }
+
+    .modal-card,
+    .modal-content,
+    .modal-card.wide-modal {
+        width: 100%;
+        max-width: 100%;
+        box-sizing: border-box;
+        max-height: calc(100dvh - 5rem);
+        margin: auto 0;
+    }
+
+    .modal-header {
+        padding: 0.7rem 0.9rem;
+    }
+
+    .modal-body {
+        padding: 0.75rem 0.9rem;
+        gap: 0.55rem;
+    }
+
+    .modal-footer {
+        padding: 0.65rem 0.9rem;
+    }
+
+    .bill-summary-banner {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.5rem;
+        padding: 0.65rem;
+        margin-bottom: 0.75rem;
+    }
+
+    .drawdown-breakdown-wrap {
+        max-width: 100%;
+        overflow-x: auto;
+        margin-bottom: 0.75rem;
+    }
+
+    .members-form-table th,
+    .members-form-table td {
+        padding: 0.35rem 0.4rem;
+        font-size: 0.78rem;
+    }
+
+    .shortfall-inline-tag {
+        display: inline-block;
+        margin-left: 0;
+        margin-top: 0.2rem;
+    }
+
+    .bill-paid-notice {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.6rem;
+    }
+
+    .bill-paid-notice-actions {
+        justify-content: flex-end;
+    }
+
+    .shortfall-lock-pill {
+        font-size: 0.64rem;
+    }
 }
 

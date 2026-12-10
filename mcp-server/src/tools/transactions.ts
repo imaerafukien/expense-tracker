@@ -1117,6 +1117,9 @@ export async function handleDeleteTransaction(userId: string, args: DeleteTransa
         }
         for (const item of linkedDebtItems) {
             if ((item.debtData.amountSettled || 0) > SETTLED_AMOUNT_EPSILON) {
+                if (tx.escrowEntryType === 'bill_drawdown') {
+                    throw new Error(`Cannot delete subscription master bill: linked shortfall debt for ${item.debtData.contactName || 'contact'} has existing settlement payments. Please revert the settlement payments first.`);
+                }
                 throw new Error(`Cannot delete split transaction: linked debt for ${item.debtData.contactName || 'contact'} has existing settlement payments. Please delete the settlements first.`);
             }
         }

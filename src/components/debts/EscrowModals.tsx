@@ -15,7 +15,7 @@
  */
 
 import { useState, useImperativeHandle, type Ref, type ReactNode } from 'react';
-import { X, Trash2 } from 'lucide-react';
+import { X, Trash2, AlertCircle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useFinancialData } from '../../context/FinancialDataContext';
 import { formatCurrency } from '../../utils/formatters';
@@ -29,7 +29,9 @@ import {
 } from '../../firebase/subscriptionPools';
 import {
     resolveDefaultPoolLeafAccountId,
-    calculateMasterBillDrawdown
+    calculateMasterBillDrawdown,
+    formatBillPaidFeedback,
+    type BillPaidFeedback
 } from '../../utils/escrowAccounting';
 import { evaluateMathExpression, resolveNumericDraft } from '../../utils/mathExpression';
 import AccountHierarchyOptions from './AccountHierarchyOptions';
@@ -368,7 +370,15 @@ export function EscrowDepositModal({ ref, onSaved }: { ref: Ref<EscrowDepositMod
 /**
  * @purpose Modal for paying a pool's master recurring bill and drawing down held member escrow balances.
  */
-export function PayPoolBillModal({ ref, onSaved }: { ref: Ref<PayPoolBillModalHandle>; onSaved?: () => Promise<void> | void }) {
+export function PayPoolBillModal({
+    ref,
+    onSaved,
+    onBillPaid
+}: {
+    ref: Ref<PayPoolBillModalHandle>;
+    onSaved?: () => Promise<void> | void;
+    onBillPaid?: (feedback: BillPaidFeedback) => void;
+}) {
     const { user } = useAuth();
     const { accounts } = useFinancialData();
     const [isOpen, setIsOpen] = useState(false);
@@ -391,6 +401,7 @@ export function PayPoolBillModal({ ref, onSaved }: { ref: Ref<PayPoolBillModalHa
     }), [accounts]);
 
     const preview = pool ? calculateMasterBillDrawdown({ monthlyCost: pool.monthlyCost, hostMonthlyShare: pool.hostMonthlyShare, members: pool.members || [] }) : null;
+    const shortfallMembers = preview ? preview.memberDrawdowns.filter(dd => dd.shortfallAmount > 0.005) : [];
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -402,6 +413,9 @@ export function PayPoolBillModal({ ref, onSaved }: { ref: Ref<PayPoolBillModalHa
         try {
             await paySubscriptionPoolBill(user.uid, { poolId: pool.id, accountId, date: date ? new Date(date) : undefined, note: note.trim() || undefined });
             if (onSaved) await onSaved();
+            if (preview) {
+                onBillPaid?.(formatBillPaidFeedback(pool.name, pool.monthlyCost, preview));
+            }
             setIsOpen(false);
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : 'Failed to pay bill.');
@@ -423,6 +437,17 @@ export function PayPoolBillModal({ ref, onSaved }: { ref: Ref<PayPoolBillModalHa
                                 <div className="summary-stat"><span className="stat-label">Shortfall A/R</span><span className="stat-val text-warning">+{formatCurrency(preview.totalShortfallReceivable)}</span></div>
                                 <div className="summary-stat"><span className="stat-label">Host Net Expense</span><span className="stat-val text-primary">{formatCurrency(preview.hostOperatingShare)}</span></div>
                             </div>
+                            {preview.totalShortfallReceivable > 0.005 && shortfallMembers.length > 0 && (
+                                <div className="modal-callout-warning">
+                                    <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
+                                    <span>
+                                        Paying this bill will automatically register {shortfallMembers.length}{' '}
+                                        {shortfallMembers.length === 1 ? 'shortfall receivable' : 'shortfall receivables'}{' '}
+                                        ({formatCurrency(preview.totalShortfallReceivable)}) in Debt Records for{' '}
+                                        {shortfallMembers.map(m => m.contactName).join(', ')}. Shortfall debts are system-locked to this bill and can be settled under Debt Records.
+                                    </span>
+                                </div>
+                            )}
                             <div className="drawdown-breakdown-wrap">
                                 <h3>Member Drawdown Breakdown</h3>
                                 <table className="members-form-table">
@@ -432,7 +457,14 @@ export function PayPoolBillModal({ ref, onSaved }: { ref: Ref<PayPoolBillModalHa
                                             <tr key={dd.contactId}>
                                                 <td>{dd.contactName}</td><td>{formatCurrency(dd.shareAmount)}</td>
                                                 <td className="text-success">{formatCurrency(dd.escrowDrawn)}</td>
-                                                <td className={dd.shortfallAmount > 0 ? 'text-warning font-semibold' : ''}>{formatCurrency(dd.shortfallAmount)}</td>
+                                                <td className={dd.shortfallAmount > 0 ? 'text-warning font-semibold' : ''}>
+                                                    {formatCurrency(dd.shortfallAmount)}
+                                                    {dd.shortfallAmount > 0.005 && (
+                                                        <span className="shortfall-inline-tag">
+                                                            {dd.escrowDrawn <= 0.005 ? '0 mo · Auto-Debt' : 'Partial · Auto-Debt'}
+                                                        </span>
+                                                    )}
+                                                </td>
                                             </tr>
                                         ))}
                                     </tbody>

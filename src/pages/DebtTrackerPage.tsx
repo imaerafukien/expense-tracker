@@ -64,6 +64,7 @@ import {
     type PayPoolBillModalHandle,
     type EscrowRefundModalHandle
 } from '../components/debts/EscrowModals';
+import type { BillPaidFeedback } from '../utils/escrowAccounting';
 import './DebtTrackerPage.css';
 
 /**
@@ -80,6 +81,7 @@ export default function DebtTrackerPage() {
     const { contacts, debtRecords: debts, refreshDebtRecords } = useFinancialData();
     const [pools, setPools] = useState<SubscriptionPool[]>([]);
     const [activeTab, setActiveTab] = useState<'contacts' | 'records' | 'pools'>('contacts');
+    const [billPaidNotice, setBillPaidNotice] = useState<BillPaidFeedback | null>(null);
 
     const newContactModalRef = useRef<OpenableModalHandle>(null);
     const manageContactsModalRef = useRef<OpenableModalHandle>(null);
@@ -279,6 +281,12 @@ export default function DebtTrackerPage() {
                     <SubscriptionPoolsSection
                         isActive={activeTab === 'pools'}
                         pools={pools}
+                        billPaidNotice={billPaidNotice}
+                        onDismissBillPaidNotice={() => setBillPaidNotice(null)}
+                        onViewDebtRecords={() => {
+                            setBillPaidNotice(null);
+                            setActiveTab('records');
+                        }}
                         onNewPool={() => poolFormModalRef.current?.open()}
                         onEditPool={(pool) => poolFormModalRef.current?.open(pool)}
                         onDeposit={(pool, member) => escrowDepositModalRef.current?.open(pool, member)}
@@ -303,7 +311,11 @@ export default function DebtTrackerPage() {
             <EditContactModal ref={editContactModalRef} onSaved={loadData} />
             <PoolFormModal ref={poolFormModalRef} onSaved={loadData} />
             <EscrowDepositModal ref={escrowDepositModalRef} onSaved={loadData} />
-            <PayPoolBillModal ref={payPoolBillModalRef} onSaved={loadData} />
+            <PayPoolBillModal
+                ref={payPoolBillModalRef}
+                onSaved={loadData}
+                onBillPaid={(feedback) => setBillPaidNotice(feedback)}
+            />
             <EscrowRefundModal ref={escrowRefundModalRef} onSaved={loadData} />
         </div>
     );

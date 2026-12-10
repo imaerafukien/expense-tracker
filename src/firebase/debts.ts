@@ -34,6 +34,10 @@ import {
     cleanFirestoreData,
     calculateDebtBalanceDelta
 } from './helpers';
+import {
+    assertDebtRecordUpdateAllowed,
+    assertDebtRecordDeletable
+} from '../utils/escrowAccounting';
 import type { Account } from './accounts';
 import type { DebtRecord, DebtType, DebtStatus, DebtPayment, Contact } from '../types/accounting';
 import type { Transaction } from './transactions';
@@ -322,17 +326,7 @@ export const updateDebtRecord = async (
             const debt = debtSnap.data() as DebtRecord;
             const amountSettled = debt.amountSettled || 0;
 
-            // Guard locked fields if settlements exist
-            if (amountSettled > 0.005) {
-                if (updates.amount !== undefined && Math.abs(updates.amount - debt.amount) > 0.005) {
-                    throw new Error('Cannot modify principal amount of a debt record with recorded settlements.');
-                }
-                const oldAccId = debt.accountId || 'unlinked';
-                const newAccId = updates.accountId || 'unlinked';
-                if (updates.accountId !== undefined && oldAccId !== newAccId) {
-                    throw new Error('Cannot modify funding account of a debt record with recorded settlements.');
-                }
-            }
+            assertDebtRecordUpdateAllowed(debt, updates);
 
             const targetAmount = (updates.amount !== undefined && amountSettled <= 0.005) ? updates.amount : debt.amount;
             const targetContactId = updates.contactId || debt.contactId;
@@ -534,9 +528,7 @@ export const deleteDebtRecord = async (userId: string, debtRecordId: string): Pr
 
             const debtData = debtSnap.data() as DebtRecord;
 
-            if ((debtData.amountSettled || 0) > 0.001) {
-                throw new Error('Cannot delete a debt record that has recorded settlements. Please delete or revert the settlement payments first.');
-            }
+            assertDebtRecordDeletable(debtData);
 
             // Phase 1: Reads
             const contactRef = doc(db, 'users', userId, 'contacts', debtData.contactId);
