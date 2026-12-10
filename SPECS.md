@@ -55,6 +55,7 @@ The copilot agent must enforce these rules at all times:
 - [x] Each line item can be assigned a category via inline `CategoryPicker`
 - [x] Smart bulk category suggestions based on repeating tokens (e.g., "Coffee", "Latte")
 - [x] Items can be assigned to contacts for bill splitting (Accounts Receivable)
+- [x] Receipt Scanner initializes its fallback category to blank (`''`) without hardcoded `'Food & Dining'` defaults, strictly resolves OCR category suggestions against the user's configured categories (`resolveReceiptSuggestedCategory()`), and blocks saving uncategorized personal items via `resolveReceiptSaveCategories()` with a `role="alert"` error banner (`AGE-56` / `#67`)
 
 ---
 
@@ -295,7 +296,7 @@ The copilot agent must enforce these rules at all times:
 - [x] `ReceiptCaptureButton` (camera/upload) available on Home `FormulaBar` and Copilot `AiChatDrawer`
 - [x] Copilot drawer shows an inline preview (thumbnail, file name, size) before processing; preview object URLs are revoked on remove/process/close
 - [x] User must explicitly choose the paying account ("Paid with") from leaf sub-accounts only; processing is blocked until chosen (enforces Core invariant: never charge parent group headers)
-- [x] The category is taken from OCR only if it matches one of the user's existing categories; otherwise nothing is staged and the Copilot asks the user (enforces: never record with assumed fields)
+- [x] The category is taken from OCR only if it matches one of the user's existing categories; otherwise nothing is staged and the Copilot asks the user (enforces: never record with assumed fields), and `get_categories` returns `[]` when empty without injecting synthetic ghost categories (`AGE-56` / `#67`)
 - [x] Staged action description shows amount, merchant, category, and account so the confirmation card is explicit
 - [x] `POST /chat/stage-action` only accepts client action type `add_transaction`, validates the payload with `AddTransactionSchema`, rejects unknown/parent-group accounts, empty categories and non-positive amounts, and canonicalizes the account to its full name
 - [x] Home `FormulaBar` shows an inline receipt preview strip (thumbnail, name, size) with "Review & Scan" (opens `ReceiptScannerModal` with the file, preserving item review & bill splitting) and remove/Esc; preview URLs are revoked
@@ -378,8 +379,8 @@ The copilot agent must enforce these rules at all times:
 - [x] **Transaction Date vs Created Date Sort Toggle (`#15`)**: `hydrateTransactionData()` preserves `createdAt` across real-time and one-shot Firestore queries, enabling `SheetLedger` to switch between **Transaction Date** and **Created Date** using deterministic tie-breakers (`sortLedgerTransactions()`).
 - [x] **1-Click Safe Row Duplication (`#15`)**: Every ledger row provides a 1-click `Duplicate` button (and `Duplicate Row` menu item) that sanitizes foreign debt, settlement, escrow, and receipt storage pointers via `sanitizeDuplicateTransactionDraft()` and launches `AddTransactionModal` in Create Mode (`initialDraft`).
 - [x] **Multi-Type Split Transactions (`#28`)**: `AddTransactionModal` supports expanding `.split-panel` across:
-  - **Expense**: Split across multiple expense categories and/or friend Accounts Receivable shares.
-  - **Income**: Split a single deposit across multiple revenue categories, accurately aggregated across P&L and the 12-Month Annual Overview Matrix.
+  - **Expense**: Split across multiple expense categories and/or friend Accounts Receivable shares. Expanding splits via `createInitialSplitsForRow()` carries over an explicitly selected parent category + `categoryId` to Split Line 1 or initializes blank (`''`) with zero hardcoded `'Food & Dining'` defaults; unchecking `"Paid for someone"` via `buildSplitReceivableToggleUpdates()` clears split category, `categoryId`, and contact fields to `''`; empty expense/income category comboboxes return `[]` while keeping inline `+ Create category` active (`AGE-56` / `#67`).
+  - **Income**: Split a single deposit across multiple revenue categories (carrying over an explicitly selected parent category or starting blank `''` with zero hardcoded `'Salary / Income'` defaults), accurately aggregated across P&L and the 12-Month Annual Overview Matrix.
   - **Transfer (1-to-N)**: Distribute 1 source leaf account across `N` destination leaf accounts (banks, wallets, or credit card payoffs) with atomic multi-leg double-entry deltas (`getTransactionAccountDeltas()`).
   - **Debt / Receivable (1-to-N)**: Allocate 1 leaf account advancement or borrowing across `N` contacts with linked `debt_records` creation and settlement-lock edit protection.
 - [x] **Consolidated GAAP Cash-Flow Seam**: `Dashboard`, `SheetLedger`, and `InsightsPage` (Income Statement & 12-Month Matrix) share `summarizeOperatingCashFlow()` and `classifyTransactionCashFlow()` with zero inline exclusion loop duplication.
