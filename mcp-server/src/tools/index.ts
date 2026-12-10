@@ -177,24 +177,18 @@ export function enrichCategoriesWithHierarchy(rawCategories: CategoryDoc[]): Cat
     });
 }
 
+let indexFirestoreDb: typeof adminDb = adminDb;
+
 /**
  * @purpose Retrieves user categories with hierarchical tree enrichment and type filtering from Firestore.
+ * @invariant Returns [] when the user has no categories configured in Firestore (never injects synthetic ghost categories).
  */
 export async function handleGetCategories(userId: string, args: z.infer<typeof GetCategoriesSchema>) {
-    const categoriesRef = adminDb.collection('users').doc(userId).collection('categories');
+    const categoriesRef = indexFirestoreDb.collection('users').doc(userId).collection('categories');
     const snapshot = await categoriesRef.orderBy('name', 'asc').get();
 
     if (snapshot.empty) {
-        // Return standard defaults if none exist in user document
-        return [
-            { name: 'Food & Dining', type: 'expense' },
-            { name: 'Transportation', type: 'expense' },
-            { name: 'Housing & Rent', type: 'expense' },
-            { name: 'Utilities & Bills', type: 'expense' },
-            { name: 'Shopping & Leisure', type: 'expense' },
-            { name: 'Salary / Income', type: 'income' },
-            { name: 'Investments', type: 'income' },
-        ];
+        return [];
     }
 
     const rawCategories: CategoryDoc[] = snapshot.docs.map(doc => ({
@@ -268,8 +262,6 @@ export async function handleCreateCategory(userId: string, args: z.infer<typeof 
     };
 }
 
-
-let indexFirestoreDb: typeof adminDb = adminDb;
 
 /**
  * @purpose Injects a custom Firestore mock database for index tool operations during unit testing.

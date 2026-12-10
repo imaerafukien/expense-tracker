@@ -85,7 +85,10 @@ const ReceiptBreakdownSchema: Schema = {
                     quantity: { type: Type.NUMBER, description: 'Quantity purchased (default 1)' },
                     unitPrice: { type: Type.NUMBER, description: 'Price per individual unit' },
                     totalPrice: { type: Type.NUMBER, description: 'Total price for this line item' },
-                    suggestedCategory: { type: Type.STRING, description: 'Closest matching category from user categories' }
+                    suggestedCategory: {
+                        type: Type.STRING,
+                        description: 'Closest matching category from user categories, or empty string "" if none match'
+                    }
                 },
                 required: ['name', 'quantity', 'totalPrice', 'suggestedCategory']
             }
@@ -100,6 +103,39 @@ const ReceiptBreakdownSchema: Schema = {
 // -----------------------------------------------------------------------------
 
 /**
+ * @purpose Normalizes an OCR-extracted category string strictly against the user's configured categories.
+ * @invariant Never falls back to 'Food & Dining' or userCategories[0]; returns '' when userCategories is empty, rawCategory is empty/'null', or rawCategory does not match any user category (full path or leaf segment, case-insensitive).
+ * @sideEffects Pure transformation; zero mutations.
+ */
+export function resolveReceiptSuggestedCategory(
+    rawCategory: unknown,
+    userCategories: string[] = []
+): string {
+    const valid = userCategories.map((c) => c.trim()).filter(Boolean);
+    if (valid.length === 0) {
+        return '';
+    }
+
+    const raw = typeof rawCategory === 'string' ? rawCategory.trim() : '';
+    if (!raw || raw.toLowerCase() === 'null') {
+        return '';
+    }
+
+    const rawLower = raw.toLowerCase();
+    const rawLeafLower = (raw.includes('>') ? raw.split('>').pop()!.trim() : raw).toLowerCase();
+
+    const exactMatch = valid.find((c) => c.toLowerCase() === rawLower);
+    if (exactMatch) {
+        return exactMatch;
+    }
+
+    const leafMatch = valid.find(
+        (c) => (c.includes('>') ? c.split('>').pop()!.trim() : c).toLowerCase() === rawLeafLower
+    );
+    return leafMatch || '';
+}
+
+/**
  * @purpose Parses a receipt image using Gemini 2.5 Flash with high visual resolution.
  *          Automatically checks weekly usage limits and records token consumption.
  */
@@ -107,7 +143,7 @@ export async function parseReceiptWithGemini(
     userId: string,
     imageBase64: string,
     mimeType: string = 'image/jpeg',
-    userCategories: string[] = ['Food & Dining', 'Transportation', 'Housing & Rent', 'Utilities & Bills', 'Shopping & Leisure']
+    userCategories: string[] = []
 ): Promise<ReceiptBreakdown> {
     // 1. Verify weekly usage limits before calling model
     const limitCheck = await checkUsageLimits(userId, 'receipt_scan');
@@ -115,10 +151,15 @@ export async function parseReceiptWithGemini(
         throw new Error(limitCheck.reason || 'Weekly AI usage limit reached.');
     }
 
+    const cleanedUserCategories = userCategories.map((c) => c.trim()).filter(Boolean);
+    const categoryGuidance = cleanedUserCategories.length > 0
+        ? `For each item, assign the closest category strictly from this list: ${cleanedUserCategories.join(', ')}. If none fit, output an empty string "". NEVER invent categories not on this list.`
+        : `The user has no configured categories yet. Output an empty string "" for suggestedCategory on every item.`;
+
     const systemPrompt = `You are a high-precision OCR receipt parser. 
 Extract the merchant name, date (YYYY-MM-DD), currency, line items, taxes, service charges, discounts, and total.
 If the transaction date is missing, torn, or illegible on the receipt, output an empty string "". NEVER output the literal string "null" or placeholder words.
-For each item, assign the closest category from this list: ${userCategories.join(', ')}.
+${categoryGuidance}
 
 CRITICAL RULES FOR SUBTOTAL, DISCOUNTS & TAXES:
 - "subtotal" is the gross sum of all purchased line items before discounts are subtracted. On Philippine receipts (BIR) or receipts with tax summaries, DO NOT use "VATable Sales" or "Net Sales" as the subtotal.
@@ -183,7 +224,7 @@ Generate unique item IDs like item-1, item-2, etc.`;
             quantity: typeof item.quantity === 'number' && item.quantity > 0 ? item.quantity : 1,
             unitPrice: typeof item.unitPrice === 'number' ? item.unitPrice : ((item.totalPrice || 0) / (item.quantity || 1)),
             totalPrice: typeof item.totalPrice === 'number' ? item.totalPrice : 0,
-            suggestedCategory: item.suggestedCategory || (userCategories[0] || 'Food & Dining'),
+            suggestedCategory: resolveReceiptSuggestedCategory(item.suggestedCategory, cleanedUserCategories),
             selected: true
         }));
 
