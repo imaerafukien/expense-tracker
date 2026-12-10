@@ -6,6 +6,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { initializeApp, deleteApp } from 'firebase/app';
+import { getFirestore, doc } from 'firebase/firestore';
 import {
     resolveDefaultPoolLeafAccountId,
     assertLeafAccount,
@@ -17,7 +21,13 @@ import {
     reverseEscrowLedgerEffect,
     isEscrowFinancingTransaction,
     getEscrowBillOffsetAmount,
-    aggregateUnearnedRevenueLiability
+    aggregateUnearnedRevenueLiability,
+    executePaySubscriptionPoolBill,
+    isEscrowShortfallDebt,
+    assertDebtRecordDeletable,
+    assertDebtRecordUpdateAllowed,
+    assertSafeEscrowTransactionUpdate,
+    formatBillPaidFeedback
 } from '../src/utils/escrowAccounting.ts';
 import { canDeleteContactSafely } from '../src/firebase/helpers.ts';
 import { getCategoryAmounts } from '../src/utils/categoryAggregation.ts';
@@ -320,4 +330,527 @@ test('9. Contact Deletion Escrow Guard (canDeleteContactSafely)', () => {
     const allowed = canDeleteContactSafely({ currentBalance: 0 }, 0, 0);
     assert.strictEqual(allowed.canDelete, true);
     assert.strictEqual(allowed.reason, undefined);
+});
+
+/**
+ * Transactional in-memory adapter implementing EscrowBillStoreAdapter.
+ * Enforces Firestore's strict read-before-write rule inside runTransaction().
+ */
+function createInMemoryEscrowBillAdapter(userId, initialDocs = {}) {
+    const store = new Map();
+    for (const [docPath, data] of Object.entries(initialDocs)) {
+        store.set(docPath, structuredClone(data));
+    }
+
+    let idCounter = 0;
+    const writeLog = [];
+
+    const cleanValue = (obj) => {
+        if (obj === null || obj === undefined) return obj;
+        if (typeof obj === 'object' && ('__increment' in obj || obj instanceof Date)) {
+            return obj;
+        }
+        if (Array.isArray(obj)) {
+            return obj.filter(v => v !== undefined).map(cleanValue);
+        }
+        if (typeof obj === 'object') {
+            const out = {};
+            for (const [k, v] of Object.entries(obj)) {
+                if (v !== undefined) out[k] = cleanValue(v);
+            }
+            return out;
+        }
+        return obj;
+    };
+
+    const applyUpdate = (target, patch) => {
+        const next = { ...target };
+        for (const [k, v] of Object.entries(patch)) {
+            if (v && typeof v === 'object' && '__increment' in v) {
+                const prev = typeof next[k] === 'number' ? next[k] : 0;
+                next[k] = Math.round((prev + v.__increment) * 100) / 100;
+            } else {
+                next[k] = structuredClone(v);
+            }
+        }
+        return next;
+    };
+
+    const adapter = {
+        docRef(col, docId) {
+            return { id: docId, path: `users/${userId}/${col}/${docId}` };
+        },
+        newDocRef(col) {
+            idCounter += 1;
+            const id = `${col}_${idCounter}`;
+            return { id, path: `users/${userId}/${col}/${id}` };
+        },
+        incrementValue(delta) {
+            return { __increment: delta };
+        },
+        timestampFromDate(date) {
+            return new Date(date.getTime());
+        },
+        timestampNow() {
+            return new Date();
+        },
+        cleanData(obj) {
+            return cleanValue(obj);
+        },
+        async runTransaction(fn) {
+            let writesStarted = false;
+            const stagedSets = [];
+            const stagedUpdates = [];
+
+            const txn = {
+                async get(ref) {
+                    if (writesStarted) {
+                        throw new Error('Firestore transactions require all reads to be executed before all writes.');
+                    }
+                    const existing = store.get(ref.path);
+                    return {
+                        exists: () => existing !== undefined,
+                        data: () => (existing !== undefined ? structuredClone(existing) : undefined)
+                    };
+                },
+                set(ref, data) {
+                    writesStarted = true;
+                    stagedSets.push({ path: ref.path, data: structuredClone(data) });
+                    writeLog.push({ op: 'set', path: ref.path });
+                },
+                update(ref, data) {
+                    writesStarted = true;
+                    stagedUpdates.push({ path: ref.path, data: structuredClone(data) });
+                    writeLog.push({ op: 'update', path: ref.path });
+                }
+            };
+
+            const result = await fn(txn);
+            for (const s of stagedSets) {
+                store.set(s.path, s.data);
+            }
+            for (const u of stagedUpdates) {
+                const current = store.get(u.path) || {};
+                store.set(u.path, applyUpdate(current, u.data));
+            }
+            return result;
+        }
+    };
+
+    return { adapter, store, writeLog };
+}
+
+test('10. Real Firebase SDK Ref Path Validity & 4-Segment Bug Elimination (subscriptionPools.ts)', async () => {
+    const app = initializeApp({ projectId: 'demo-test' }, `escrow-ref-test-${Date.now()}`);
+    try {
+        const db = getFirestore(app);
+        const contactRef = doc(db, 'users', 'u1', 'contacts', 'c5');
+        assert.strictEqual(contactRef.path, 'users/u1/contacts/c5');
+        assert.strictEqual(contactRef.id, 'c5');
+    } finally {
+        await deleteApp(app);
+    }
+
+    const poolsSource = fs.readFileSync(path.resolve('src/firebase/subscriptionPools.ts'), 'utf-8');
+    // Must not contain 4-segment collection(...) calls (e.g. collection(db, 'users', userId, 'contacts', dd.contactId))
+    assert.strictEqual(
+        /collection\([^)]*'users'[^)]*'contacts'[^)]*dd\.contactId/.test(poolsSource),
+        false,
+        'Found buggy 4-segment collection() call in src/firebase/subscriptionPools.ts'
+    );
+    assert.ok(poolsSource.includes(['export function', 'buildEscrowDocumentRef('].join(' ')));
+    assert.ok(poolsSource.includes(['export function', 'createFirestoreEscrowBillAdapter('].join(' ')));
+    assert.ok(poolsSource.includes('executePaySubscriptionPoolBill('));
+});
+
+test('11. executePaySubscriptionPoolBill 0-Month Shortfall Flow (Happy Path + GAAP Parity)', async () => {
+    const { adapter, store } = createInMemoryEscrowBillAdapter('u1', {
+        'users/u1/subscription_pools/pool_1': {
+            userId: 'u1',
+            name: 'YouTube Family',
+            monthlyCost: 384,
+            hostMonthlyShare: 64,
+            defaultCategory: 'Subscriptions',
+            totalEscrowBalance: 768,
+            members: [
+                { contactId: 'c1', contactName: 'Friend A', monthlyShare: 64, escrowBalance: 192 },
+                { contactId: 'c2', contactName: 'Friend B', monthlyShare: 64, escrowBalance: 192 },
+                { contactId: 'c3', contactName: 'Friend C', monthlyShare: 64, escrowBalance: 192 },
+                { contactId: 'c4', contactName: 'Friend D', monthlyShare: 64, escrowBalance: 192 },
+                { contactId: 'c5', contactName: 'Friend E', monthlyShare: 64, escrowBalance: 0 }
+            ]
+        },
+        'users/u1/accounts/leaf_1': {
+            userId: 'u1',
+            name: 'BPI Savings',
+            type: 'bank',
+            balance: 1000
+        },
+        'users/u1/contacts/c5': {
+            userId: 'u1',
+            name: 'Friend E',
+            currentBalance: 0
+        }
+    });
+
+    const result = await executePaySubscriptionPoolBill(adapter, 'u1', {
+        poolId: 'pool_1',
+        accountId: 'leaf_1'
+    });
+
+    assert.strictEqual(result.shortfallDebtIds.length, 1);
+    const debtId = result.shortfallDebtIds[0];
+    const debtDoc = store.get(`users/u1/debt_records/${debtId}`);
+    assert.ok(debtDoc);
+    assert.strictEqual(debtDoc.contactId, 'c5');
+    assert.strictEqual(debtDoc.contactName, 'Friend E');
+    assert.strictEqual(debtDoc.type, 'receivable');
+    assert.strictEqual(debtDoc.amount, 64);
+    assert.strictEqual(debtDoc.remainingAmount, 64);
+    assert.strictEqual(debtDoc.amountSettled, 0);
+    assert.strictEqual(debtDoc.status, 'pending');
+    assert.strictEqual(debtDoc.isSplitItem, true);
+    assert.strictEqual(debtDoc.parentTransactionId, result.transactionId);
+    assert.strictEqual(debtDoc.poolId, 'pool_1');
+    assert.strictEqual(debtDoc.category, 'Subscriptions');
+
+    assert.strictEqual(store.get('users/u1/contacts/c5').currentBalance, 64);
+    assert.strictEqual(store.get('users/u1/accounts/leaf_1').balance, 616);
+
+    const txDoc = store.get(`users/u1/transactions/${result.transactionId}`);
+    assert.strictEqual(txDoc.escrowDrawdownAmount, 256);
+    assert.strictEqual(txDoc.escrowShortfallAmount, 64);
+    assert.deepStrictEqual(txDoc.linkedDebtRecordIds, [debtId]);
+
+    const entryDoc = store.get(`users/u1/escrow_entries/${result.entryId}`);
+    assert.strictEqual(entryDoc.memberDrawdowns[4].debtRecordId, debtId);
+    assert.deepStrictEqual(entryDoc.linkedDebtRecordIds, [debtId]);
+
+    const poolDoc = store.get('users/u1/subscription_pools/pool_1');
+    assert.strictEqual(poolDoc.totalEscrowBalance, 512);
+    assert.strictEqual(384, result.drawdown.hostOperatingShare + txDoc.escrowDrawdownAmount + txDoc.escrowShortfallAmount);
+});
+
+test('12. executePaySubscriptionPoolBill Partial-Month & Multi-Member Shortfall Flow', async () => {
+    const { adapter, store } = createInMemoryEscrowBillAdapter('u1', {
+        'users/u1/subscription_pools/pool_1': {
+            userId: 'u1',
+            name: 'Spotify Family',
+            monthlyCost: 192,
+            hostMonthlyShare: 64,
+            defaultCategory: 'Subscriptions',
+            totalEscrowBalance: 24,
+            members: [
+                { contactId: 'c1', contactName: 'Member A', monthlyShare: 64, escrowBalance: 24 },
+                { contactId: 'c2', contactName: 'Member B', monthlyShare: 64, escrowBalance: 0 }
+            ]
+        },
+        'users/u1/accounts/leaf_1': { userId: 'u1', name: 'GCash', type: 'wallet', balance: 500 },
+        'users/u1/contacts/c1': { userId: 'u1', name: 'Member A', currentBalance: 0 },
+        'users/u1/contacts/c2': { userId: 'u1', name: 'Member B', currentBalance: 10 }
+    });
+
+    const result = await executePaySubscriptionPoolBill(adapter, 'u1', {
+        poolId: 'pool_1',
+        accountId: 'leaf_1'
+    });
+
+    assert.strictEqual(result.shortfallDebtIds.length, 2);
+    const debtA = store.get(`users/u1/debt_records/${result.shortfallDebtIds[0]}`);
+    const debtB = store.get(`users/u1/debt_records/${result.shortfallDebtIds[1]}`);
+    assert.strictEqual(debtA.amount, 40);
+    assert.strictEqual(debtB.amount, 64);
+
+    assert.strictEqual(store.get('users/u1/contacts/c1').currentBalance, 40);
+    assert.strictEqual(store.get('users/u1/contacts/c2').currentBalance, 74);
+
+    const txDoc = store.get(`users/u1/transactions/${result.transactionId}`);
+    assert.strictEqual(txDoc.linkedDebtRecordIds.length, 2);
+    assert.strictEqual(result.drawdown.newPoolTotalEscrow, 0);
+    assert.strictEqual(result.drawdown.hostOperatingShare, 192 - 24 - 104);
+});
+
+test('13. Missing Contact Phase 1 Guard (L5): aborts before any writes', async () => {
+    const { adapter, store, writeLog } = createInMemoryEscrowBillAdapter('u1', {
+        'users/u1/subscription_pools/pool_1': {
+            userId: 'u1',
+            name: 'Netflix Family',
+            monthlyCost: 128,
+            hostMonthlyShare: 64,
+            totalEscrowBalance: 0,
+            members: [
+                { contactId: 'c_missing', contactName: 'Deleted Friend', monthlyShare: 64, escrowBalance: 0 }
+            ]
+        },
+        'users/u1/accounts/leaf_1': { userId: 'u1', name: 'GCash', type: 'wallet', balance: 500 }
+    });
+
+    await assert.rejects(
+        () => executePaySubscriptionPoolBill(adapter, 'u1', { poolId: 'pool_1', accountId: 'leaf_1' }),
+        /linked contact no longer exists/
+    );
+    assert.strictEqual(writeLog.length, 0);
+    assert.strictEqual(store.get('users/u1/accounts/leaf_1').balance, 500);
+});
+
+test('14. Leaf-Account Guard Inside executePaySubscriptionPoolBill rejects group headers before writes', async () => {
+    const { adapter, writeLog } = createInMemoryEscrowBillAdapter('u1', {
+        'users/u1/subscription_pools/pool_1': {
+            userId: 'u1',
+            name: 'Netflix Family',
+            monthlyCost: 128,
+            hostMonthlyShare: 64,
+            totalEscrowBalance: 0,
+            members: []
+        },
+        'users/u1/accounts/grp_1': { userId: 'u1', name: 'Banks', type: 'bank', isGroupHeader: true, balance: 500 }
+    });
+
+    await assert.rejects(
+        () => executePaySubscriptionPoolBill(adapter, 'u1', { poolId: 'pool_1', accountId: 'grp_1' }),
+        /Group headers cannot be selected/
+    );
+    assert.strictEqual(writeLog.length, 0);
+});
+
+test('15. Shortfall System-Lock Guards across Legacy States L1–L4', () => {
+    // L1: Manual / opening debt
+    const l1Manual = { contactId: 'c1', amount: 500, amountSettled: 0 };
+    assert.strictEqual(isEscrowShortfallDebt(l1Manual), false);
+    assert.doesNotThrow(() => assertDebtRecordDeletable(l1Manual));
+    assert.doesNotThrow(() => assertDebtRecordUpdateAllowed(l1Manual, { contactId: 'c2', amount: 600, accountId: 'acc_1' }));
+
+    // L1 settled: standard settled guards apply
+    const l1Settled = { contactId: 'c1', amount: 500, amountSettled: 100 };
+    assert.throws(() => assertDebtRecordDeletable(l1Settled), /recorded settlements/);
+    assert.throws(() => assertDebtRecordUpdateAllowed(l1Settled, { amount: 600 }), /recorded settlements/);
+
+    // L2: Split expense receivable (transactionId + isSplitItem, no poolId/parentTransactionId)
+    const l2Split = { contactId: 'c1', amount: 250, amountSettled: 0, transactionId: 'tx_split', isSplitItem: true };
+    assert.strictEqual(isEscrowShortfallDebt(l2Split), false);
+    assert.doesNotThrow(() => assertDebtRecordDeletable(l2Split));
+
+    // L3: Legacy shortfall (parentTransactionId only, no poolId/category)
+    const l3LegacyShortfall = { contactId: 'c5', amount: 64, amountSettled: 0, parentTransactionId: 'tx_bill_1' };
+    assert.strictEqual(isEscrowShortfallDebt(l3LegacyShortfall), true);
+
+    // L4: Post-fix shortfall (poolId + parentTransactionId + category)
+    const l4ShortfallUnsettled = {
+        contactId: 'c5',
+        amount: 64,
+        amountSettled: 0,
+        parentTransactionId: 'tx_bill_1',
+        poolId: 'pool_1'
+    };
+    const l4ShortfallSettled = { ...l4ShortfallUnsettled, amountSettled: 30 };
+
+    assert.strictEqual(isEscrowShortfallDebt(l4ShortfallUnsettled), true);
+    assert.throws(
+        () => assertDebtRecordDeletable(l4ShortfallUnsettled),
+        /Revert the master bill in Shared Pools -> History or delete the master subscription bill transaction in Home/
+    );
+    assert.throws(
+        () => assertDebtRecordDeletable(l4ShortfallSettled),
+        /Revert its settlement payments first, then revert the master bill in Shared Pools -> History/
+    );
+
+    assert.throws(
+        () => assertDebtRecordUpdateAllowed(l4ShortfallUnsettled, { contactId: 'c2' }),
+        /Cannot change the contact of a subscription shortfall debt/
+    );
+    assert.throws(
+        () => assertDebtRecordUpdateAllowed(l4ShortfallUnsettled, { amount: 100 }),
+        /Cannot modify the principal amount of a subscription shortfall debt/
+    );
+    assert.throws(
+        () => assertDebtRecordUpdateAllowed(l4ShortfallUnsettled, { accountId: 'acc_gcash' }),
+        /Cannot link or modify the funding account of a subscription shortfall debt/
+    );
+
+    // Metadata-only edits & benign 'unlinked' account normalization are permitted
+    assert.doesNotThrow(() => assertDebtRecordUpdateAllowed(l3LegacyShortfall, {}));
+    assert.doesNotThrow(() => assertDebtRecordUpdateAllowed(l4ShortfallUnsettled, { accountId: 'unlinked' }));
+    assert.doesNotThrow(() => assertDebtRecordUpdateAllowed(l4ShortfallUnsettled, {
+        contactId: 'c5',
+        amount: 64,
+        accountId: 'unlinked'
+    }));
+});
+
+test('16. Post-Payment Feedback Formatting (formatBillPaidFeedback)', () => {
+    const zeroShortfall = formatBillPaidFeedback('YouTube Family', 384, {
+        updatedMembers: [],
+        memberDrawdowns: [
+            { contactId: 'c1', contactName: 'Alice', shareAmount: 64, escrowDrawn: 64, shortfallAmount: 0 }
+        ],
+        totalEscrowDrawn: 320,
+        totalShortfallReceivable: 0,
+        hostOperatingShare: 64,
+        newPoolTotalEscrow: 640
+    });
+    assert.strictEqual(zeroShortfall.shortfallCount, 0);
+    assert.strictEqual(zeroShortfall.totalShortfallAmount, 0);
+    assert.deepStrictEqual(zeroShortfall.shortfallMemberNames, []);
+    assert.match(zeroShortfall.message, /covered by held escrow/i);
+
+    const oneShortfall = formatBillPaidFeedback('YouTube Family', 384, {
+        updatedMembers: [],
+        memberDrawdowns: [
+            { contactId: 'c1', contactName: 'Alice', shareAmount: 64, escrowDrawn: 64, shortfallAmount: 0 },
+            { contactId: 'c5', contactName: 'Friend E', shareAmount: 64, escrowDrawn: 0, shortfallAmount: 64 }
+        ],
+        totalEscrowDrawn: 256,
+        totalShortfallReceivable: 64,
+        hostOperatingShare: 64,
+        newPoolTotalEscrow: 512
+    });
+    assert.strictEqual(oneShortfall.shortfallCount, 1);
+    assert.strictEqual(oneShortfall.totalShortfallAmount, 64);
+    assert.deepStrictEqual(oneShortfall.shortfallMemberNames, ['Friend E']);
+    assert.match(oneShortfall.message, /1 shortfall receivable/i);
+    assert.match(oneShortfall.message, /Friend E/);
+
+    const multiShortfall = formatBillPaidFeedback('Spotify Family', 192, {
+        updatedMembers: [],
+        memberDrawdowns: [
+            { contactId: 'c1', contactName: 'Bob', shareAmount: 64, escrowDrawn: 24, shortfallAmount: 40 },
+            { contactId: 'c2', contactName: 'Charlie', shareAmount: 64, escrowDrawn: 0, shortfallAmount: 64 }
+        ],
+        totalEscrowDrawn: 24,
+        totalShortfallReceivable: 104,
+        hostOperatingShare: 64,
+        newPoolTotalEscrow: 0
+    });
+    assert.strictEqual(multiShortfall.shortfallCount, 2);
+    assert.strictEqual(multiShortfall.totalShortfallAmount, 104);
+    assert.deepStrictEqual(multiShortfall.shortfallMemberNames, ['Bob', 'Charlie']);
+    assert.match(multiShortfall.message, /2 shortfall receivables/i);
+    assert.match(multiShortfall.message, /Bob, Charlie/);
+});
+
+test('17. CSS Cascade & Mobile Overflow Containment Check (DebtTrackerPage.css)', () => {
+    const css = fs.readFileSync(path.resolve('src/pages/DebtTrackerPage.css'), 'utf-8');
+
+    // .drawdown-breakdown-wrap must declare overflow-x: auto and max-width: 100%
+    const wrapMatch = css.match(/\.drawdown-breakdown-wrap\s*\{([^}]*)\}/);
+    assert.ok(wrapMatch, 'Expected .drawdown-breakdown-wrap rule in DebtTrackerPage.css');
+    assert.match(wrapMatch[1], /overflow-x:\s*auto/);
+    assert.match(wrapMatch[1], /max-width:\s*100%/);
+
+    // Base rules for new shortfall & feedback selectors must appear before @media (max-width: 540px)
+    const mobileIdx = css.indexOf('@media (max-width: 540px)');
+    assert.ok(mobileIdx !== -1, 'Expected @media (max-width: 540px) block in DebtTrackerPage.css');
+
+    for (const selector of ['.shortfall-lock-pill', '.btn-action-icon.is-locked', '.shortfall-inline-tag', '.bill-paid-notice']) {
+        const baseIdx = css.indexOf(selector);
+        assert.ok(baseIdx !== -1, `Expected base rule for ${selector} in DebtTrackerPage.css`);
+        assert.ok(baseIdx < mobileIdx, `Expected ${selector} base rule to appear before @media (max-width: 540px)`);
+    }
+
+    // Also verify .modal-card base rule appears before @media (max-width: 540px)
+    const modalCardBaseIdx = css.indexOf('.modal-card');
+    assert.ok(modalCardBaseIdx !== -1 && modalCardBaseIdx < mobileIdx);
+
+    // F2 [P2]: Zero unscoped .modal-content / .modal-header / .modal-body / .modal-footer / .modal-card rules
+    assert.strictEqual(
+        /\.modal-content\b/.test(css),
+        false,
+        'DebtTrackerPage.css must not style .modal-content (cross-route leak into AddTransactionModal)'
+    );
+
+    const unscopedModalChrome = /(?:^|[},\s])(\.modal-(?:header|body|footer|card))\b/gm;
+    const matches = [...css.matchAll(unscopedModalChrome)];
+    for (const m of matches) {
+        const before = css.slice(Math.max(0, m.index - 32), m.index);
+        assert.ok(
+            before.includes('.modal-backdrop'),
+            `Expected ${m[1]} to be scoped under .modal-backdrop (found before: "${before.trim()}")`
+        );
+    }
+});
+
+test('18. Backend Guard Contracts & SPECS.md F16 Alignment', () => {
+    const debtsSrc = fs.readFileSync(path.resolve('src/firebase/debts.ts'), 'utf-8');
+    assert.match(debtsSrc, /assertDebtRecordUpdateAllowed\(/);
+    assert.match(debtsSrc, /assertDebtRecordDeletable\(/);
+
+    const webTxSrc = fs.readFileSync(path.resolve('src/firebase/transactions.ts'), 'utf-8');
+    assert.match(webTxSrc, /candidateContactSnap\.exists\(\)/);
+    assert.match(webTxSrc, /escrowEntryType === 'bill_drawdown'/);
+    assert.match(webTxSrc, /Cannot delete subscription master bill: linked shortfall debt/);
+
+    const mcpTxSrc = fs.readFileSync(path.resolve('mcp-server/src/tools/transactions.ts'), 'utf-8');
+    assert.match(mcpTxSrc, /escrowEntryType === 'bill_drawdown'/);
+    assert.match(mcpTxSrc, /Cannot delete subscription master bill: linked shortfall debt/);
+
+    const specsSrc = fs.readFileSync(path.resolve('SPECS.md'), 'utf-8');
+    assert.match(specsSrc, /system-lock/i);
+    assert.match(specsSrc, /notes.*dueDate|due date/i);
+});
+
+test('19. assertSafeEscrowTransactionUpdate blocks structural mutations on escrow transactions (F1)', () => {
+    const billTx = {
+        type: 'expense',
+        amount: 384,
+        accountId: 'acc_bpi',
+        category: 'Subscriptions',
+        escrowPoolId: 'pool_1',
+        escrowEntryId: 'entry_1',
+        escrowEntryType: 'bill_drawdown'
+    };
+
+    // Metadata-only updates are allowed
+    assert.doesNotThrow(() => assertSafeEscrowTransactionUpdate(billTx, { note: 'Updated memo', merchant: 'YouTube' }));
+    assert.doesNotThrow(() => assertSafeEscrowTransactionUpdate(billTx, { amount: 384, accountId: 'acc_bpi', type: 'expense' }));
+
+    // Structural mutations are rejected
+    assert.throws(() => assertSafeEscrowTransactionUpdate(billTx, { type: 'transfer' }), /Cannot change the transaction type/);
+    assert.throws(() => assertSafeEscrowTransactionUpdate(billTx, { amount: 500 }), /Cannot change the amount/);
+    assert.throws(() => assertSafeEscrowTransactionUpdate(billTx, { accountId: 'acc_gcash' }), /Cannot change the account/);
+    assert.throws(() => assertSafeEscrowTransactionUpdate(billTx, { toAccountId: 'acc_dest' }), /Cannot change the destination account/);
+    assert.throws(
+        () => assertSafeEscrowTransactionUpdate(billTx, { categorySplits: [{ category: 'Food', amount: 384 }] }),
+        /Cannot add category splits/
+    );
+
+    // Deposit / refund category immutability
+    const depositTx = {
+        type: 'income',
+        amount: 384,
+        accountId: 'acc_bpi',
+        category: 'Subscription Escrow',
+        categoryId: 'cat_escrow',
+        escrowPoolId: 'pool_1',
+        escrowEntryType: 'deposit'
+    };
+    assert.throws(() => assertSafeEscrowTransactionUpdate(depositTx, { category: 'Salary' }), /Subscription Escrow/);
+    assert.throws(() => assertSafeEscrowTransactionUpdate(depositTx, { categoryId: 'cat_other' }), /Cannot change the category/);
+
+    // Non-escrow transaction passes untouched
+    assert.doesNotThrow(() => assertSafeEscrowTransactionUpdate({ type: 'expense', amount: 100, accountId: 'a1' }, { amount: 200 }));
+});
+
+test('20. Outcome-Review Fix Contracts (F1, F3, F4, F5)', () => {
+    const webTxSrc = fs.readFileSync(path.resolve('src/firebase/transactions.ts'), 'utf-8');
+    assert.ok(webTxSrc.includes('assertSafeEscrowTransactionUpdate(oldTx, updates)'));
+
+    const debtsSrc = fs.readFileSync(path.resolve('src/firebase/debts.ts'), 'utf-8');
+    assert.match(debtsSrc, /!isEscrowShortfallDebt\(debt\)\s*&&\s*amountSettled\s*<=\s*0\.005/);
+
+    const poolsSrc = fs.readFileSync(path.resolve('src/firebase/subscriptionPools.ts'), 'utf-8');
+    assert.match(poolsSrc, /billAmount:\s*number/);
+    assert.match(poolsSrc, /poolName:\s*string/);
+    assert.match(poolsSrc, /drawdown:\s*MasterBillDrawdownResult/);
+
+    const modalsSrc = fs.readFileSync(path.resolve('src/components/debts/EscrowModals.tsx'), 'utf-8');
+    assert.ok(modalsSrc.includes('formatBillPaidFeedback(result.poolName, result.billAmount, result.drawdown)'));
+
+    const poolsSectionSrc = fs.readFileSync(path.resolve('src/components/debts/SubscriptionPoolsSection.tsx'), 'utf-8');
+    assert.strictEqual(poolsSectionSrc.includes('!isHistoryExpanded && entries.length === 0'), false);
+    assert.ok(poolsSectionSrc.includes('pool.updatedAt'));
+    assert.ok(poolsSectionSrc.includes('pool.totalEscrowBalance'));
+
+    const ledgerSrc = fs.readFileSync(path.resolve('src/components/debts/DebtLedgerSection.tsx'), 'utf-8');
+    assert.match(ledgerSrc, /if\s*\(isEscrowShortfallDebt\(record\)\)\s*\{\s*alert\(/);
+    assert.ok(ledgerSrc.includes('disabled={deletingDebtId === record.id}'));
 });

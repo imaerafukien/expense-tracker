@@ -346,7 +346,7 @@ export function planSplitDebtReconciliation(
             );
         }
         if (hasOldLinkedDebts && (hasNonSplitDebtSource || !typeChanged)) {
-            if (accountIdChanged && oldSplitDebtItems.length > 0) {
+            if (!oldTx.escrowEntryType && accountIdChanged && oldSplitDebtItems.length > 0) {
                 return buildSyncAccountOnlyPlan(oldSplitDebtItems, newAccountId, newAccountName);
             }
             return {
@@ -365,7 +365,7 @@ export function planSplitDebtReconciliation(
 
     // Step 5: Partial Updates Not Touching categorySplits or type
     if (!hasCategorySplitsKey && !typeChanged) {
-        if (accountIdChanged && oldSplitDebtItems.length > 0) {
+        if (!oldTx.escrowEntryType && accountIdChanged && oldSplitDebtItems.length > 0) {
             return buildSyncAccountOnlyPlan(oldSplitDebtItems, newAccountId, newAccountName);
         }
         return {

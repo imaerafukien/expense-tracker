@@ -31,6 +31,7 @@ import {
     increment,
     runTransaction,
     onSnapshot,
+    type Firestore,
     type Transaction as FirestoreTransaction,
     type DocumentReference,
     type QueryDocumentSnapshot
@@ -58,9 +59,12 @@ import {
     assertLeafAccount,
     calculatePoolTotalEscrow,
     calculateDepositAllocation,
-    calculateMasterBillDrawdown,
     calculateRefundAllocation,
-    reverseEscrowLedgerEffect
+    reverseEscrowLedgerEffect,
+    executePaySubscriptionPoolBill,
+    type EscrowBillStoreAdapter,
+    type EscrowDocRef,
+    type MasterBillDrawdownResult
 } from '../utils/escrowAccounting';
 
 /**
@@ -469,6 +473,69 @@ export const recordEscrowDeposit = async (
 };
 
 /**
+ * @purpose Builds a canonical 4-segment Firestore document reference under `users/{userId}/{collectionName}/{docId}`.
+ *
+ * @primitive SubscriptionPool (Domain: EXP)
+ *
+ * @invariant Strictly passes 4 path segments to `doc()`, preventing 4-segment `collection()` errors on contact or pool lookups.
+ *
+ * @sideEffects Pure reference builder; zero network or database writes.
+ *
+ * @whyNot Inline `doc(collection(...))` nesting: Mixing `doc()` and `collection()` with 4 segments throws `FirebaseError: Invalid collection reference`.
+ */
+export function buildEscrowDocumentRef(
+    database: Firestore,
+    userId: string,
+    collectionName: 'subscription_pools' | 'accounts' | 'contacts',
+    docId: string
+): DocumentReference {
+    return doc(database, 'users', userId, collectionName, docId);
+}
+
+/**
+ * @purpose Creates the production Firestore implementation of `EscrowBillStoreAdapter` bound to a user's subcollections.
+ *
+ * @primitive BillDrawdown (Domain: EXP)
+ *
+ * @invariant Document writes pass through `cleanFirestoreData` and run inside an atomic Firestore `runTransaction`.
+ *
+ * @sideEffects Reads and mutates Firestore collections under `users/{userId}` when executed.
+ *
+ * @whyNot Coupling `escrowAccounting.ts` to Firebase SDK globals: Adapter injection lets Node TDD tests swap in an in-memory transactional fake.
+ */
+export function createFirestoreEscrowBillAdapter(
+    database: Firestore,
+    userId: string
+): EscrowBillStoreAdapter {
+    return {
+        docRef: (col, docId) => buildEscrowDocumentRef(database, userId, col, docId),
+        newDocRef: (col) => doc(collection(database, 'users', userId, col)),
+        incrementValue: (delta) => increment(delta),
+        timestampFromDate: (date) => Timestamp.fromDate(date),
+        timestampNow: () => Timestamp.now(),
+        cleanData: (obj) => cleanFirestoreData(obj),
+        runTransaction: (fn) =>
+            runTransaction(database, async (txn) =>
+                fn({
+                    get: async <T = unknown>(ref: EscrowDocRef) => {
+                        const snap = await txn.get(ref as DocumentReference);
+                        return {
+                            exists: () => snap.exists(),
+                            data: () => (snap.exists() ? (snap.data() as T) : undefined)
+                        };
+                    },
+                    set: (ref: EscrowDocRef, data: Record<string, unknown>) => {
+                        txn.set(ref as DocumentReference, data);
+                    },
+                    update: (ref: EscrowDocRef, data: Record<string, unknown>) => {
+                        txn.update(ref as DocumentReference, data);
+                    }
+                })
+            )
+    };
+}
+
+/**
  * @purpose Atomically pays a pool's master bill from a leaf account, deducting member escrow balances,
  *          creating Accounts Receivable DebtRecords for shortfall members, and logging ledger entries.
  *
@@ -478,6 +545,9 @@ export const recordEscrowDeposit = async (
  *
  * @sideEffects Writes transaction, escrow entry, and shortfall debt records; updates account, contacts, and pool.
  *
+ * @whyNot Direct Firestore transaction body here: Delegating to `executePaySubscriptionPoolBill` guarantees identical
+ *         Phase 1 / Phase 2 ordering and missing-contact safety in both production and unit tests.
+ *
  * @param userId Target user UID.
  * @param params Payment and drawdown parameters.
  * @returns Object with entryId, transactionId, and shortfallDebtIds.
@@ -485,91 +555,24 @@ export const recordEscrowDeposit = async (
 export const paySubscriptionPoolBill = async (
     userId: string,
     params: PaySubscriptionPoolBillParams
-): Promise<{ entryId: string; transactionId: string; shortfallDebtIds: string[] }> => {
-    const { poolId, accountId, category, categoryId, includedContactIds, customShares, date, note } = params;
-    return await runTransaction(db, async txn => {
-        const poolRef = doc(db, 'users', userId, 'subscription_pools', poolId);
-        const poolSnap = await txn.get(poolRef);
-        if (!poolSnap.exists()) throw new Error(`Subscription pool ${poolId} not found.`);
-        const pool = poolSnap.data() as SubscriptionPool;
-
-        const accRef = doc(db, 'users', userId, 'accounts', accountId);
-        const accSnap = await txn.get(accRef);
-        if (!accSnap.exists()) throw new Error(`Account ${accountId} not found.`);
-        const accData = accSnap.data() as Account;
-        assertLeafAccount(accData);
-
-        const billAmount = params.amount ?? pool.monthlyCost;
-        const drawdown = calculateMasterBillDrawdown({
-            monthlyCost: billAmount, hostMonthlyShare: pool.hostMonthlyShare,
-            members: pool.members || [], includedContactIds, customShares
-        });
-
-        const txRef = doc(collection(db, 'users', userId, 'transactions'));
-        const entryRef = doc(collection(db, 'users', userId, 'escrow_entries'));
-        const txDate = Timestamp.fromDate(date || new Date());
-        const effectiveCategory = category || pool.defaultCategory || 'Subscriptions';
-        const effectiveCategoryId = categoryId || pool.defaultCategoryId;
-
-        const shortfallDebtIds: string[] = [];
-        const enrichedDrawdowns = [...drawdown.memberDrawdowns];
-
-        // Phase 1 (Reads): Pre-fetch all shortfall contacts before executing any transaction writes
-        const shortfallItems: {
-            index: number;
-            dd: EscrowMemberDrawdown;
-            debtRef: DocumentReference;
-            contactRef: DocumentReference;
-        }[] = [];
-
-        for (let i = 0; i < enrichedDrawdowns.length; i++) {
-            const dd = enrichedDrawdowns[i];
-            if (dd.shortfallAmount > 0.005) {
-                const debtRef = doc(collection(db, 'users', userId, 'debt_records'));
-                const contactRef = doc(db, 'users', userId, 'contacts', dd.contactId);
-                await txn.get(contactRef);
-                shortfallItems.push({ index: i, dd, debtRef, contactRef });
-            }
-        }
-
-        // Phase 2 (Writes): Commit shortfall debt records and contact balance increments
-        for (const item of shortfallItems) {
-            txn.set(item.debtRef, cleanFirestoreData({
-                userId, contactId: item.dd.contactId, contactName: item.dd.contactName, type: 'receivable',
-                amount: item.dd.shortfallAmount, remainingAmount: item.dd.shortfallAmount, amountSettled: 0,
-                status: 'pending', category: effectiveCategory, notes: `Subscription shortfall for ${pool.name} (${item.dd.contactName})`,
-                date: txDate, isSplitItem: true, parentTransactionId: txRef.id, poolId,
-                createdAt: Timestamp.now(), updatedAt: Timestamp.now()
-            }));
-            txn.update(item.contactRef, { currentBalance: increment(item.dd.shortfallAmount), updatedAt: Timestamp.now() });
-
-            shortfallDebtIds.push(item.debtRef.id);
-            enrichedDrawdowns[item.index] = { ...item.dd, debtRecordId: item.debtRef.id };
-        }
-
-        txn.set(txRef, cleanFirestoreData({
-            userId, type: 'expense', amount: billAmount, accountId, account: accData.name,
-            category: effectiveCategory, categoryId: effectiveCategoryId, date: txDate, merchant: pool.name,
-            note: note || `Monthly master bill for ${pool.name}`, escrowPoolId: poolId, escrowPoolName: pool.name,
-            escrowEntryId: entryRef.id, escrowEntryType: 'bill_drawdown', escrowDrawdownAmount: drawdown.totalEscrowDrawn,
-            escrowShortfallAmount: drawdown.totalShortfallReceivable,
-            linkedDebtRecordIds: shortfallDebtIds.length > 0 ? shortfallDebtIds : undefined, createdAt: Timestamp.now()
-        }));
-
-        txn.set(entryRef, cleanFirestoreData({
-            userId, poolId, poolName: pool.name, type: 'bill_drawdown', amount: billAmount, accountId,
-            accountName: accData.name, transactionId: txRef.id, hostShareAmount: drawdown.hostOperatingShare,
-            totalEscrowDrawn: drawdown.totalEscrowDrawn, totalShortfallReceivable: drawdown.totalShortfallReceivable,
-            memberDrawdowns: enrichedDrawdowns, linkedDebtRecordIds: shortfallDebtIds.length > 0 ? shortfallDebtIds : undefined,
-            date: txDate, note, createdAt: Timestamp.now()
-        }));
-
-        const balDelta = calculateAccountBalanceDelta(accData.type, 'expense', billAmount, false);
-        txn.update(accRef, { balance: increment(balDelta) });
-        txn.update(poolRef, { members: drawdown.updatedMembers, totalEscrowBalance: drawdown.newPoolTotalEscrow, updatedAt: Timestamp.now() });
-
-        return { entryId: entryRef.id, transactionId: txRef.id, shortfallDebtIds };
-    });
+): Promise<{
+    entryId: string;
+    transactionId: string;
+    shortfallDebtIds: string[];
+    billAmount: number;
+    poolName: string;
+    drawdown: MasterBillDrawdownResult;
+}> => {
+    const adapter = createFirestoreEscrowBillAdapter(db, userId);
+    const result = await executePaySubscriptionPoolBill(adapter, userId, params);
+    return {
+        entryId: result.entryId,
+        transactionId: result.transactionId,
+        shortfallDebtIds: result.shortfallDebtIds,
+        billAmount: result.billAmount,
+        poolName: result.poolName,
+        drawdown: result.drawdown
+    };
 };
 
 /**

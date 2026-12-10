@@ -56,6 +56,7 @@ import {
     type PreparedInvestmentReversal
 } from './investments';
 import { assertSafeInvestmentTransactionUpdate } from '../utils/investmentLedger.ts';
+import { assertSafeEscrowTransactionUpdate } from '../utils/escrowAccounting.ts';
 import {
     assertSafeTransferFeeTransactionUpdate,
     isTransferFeeLeg,
@@ -668,6 +669,7 @@ export async function updateTransaction(
             const oldTx = txSnap.data() as Transaction;
             assertSafeInvestmentTransactionUpdate(oldTx, updates);
             assertSafeTransferFeeTransactionUpdate(oldTx, updates);
+            assertSafeEscrowTransactionUpdate(oldTx, updates);
             const isRepayment = isDebtRepaymentTransaction(oldTx);
             let preparedSettlementUpdate: PreparedDebtSettlementUpdate | null = null;
 
@@ -1387,8 +1389,11 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                         const lData = lSnap.data() as DebtRecord;
                         let lContactRef: DocumentReference | undefined;
                         if (lData.contactId) {
-                            lContactRef = doc(db, 'users', userId, 'contacts', lData.contactId);
-                            await txn.get(lContactRef);
+                            const candidateContactRef = doc(db, 'users', userId, 'contacts', lData.contactId);
+                            const candidateContactSnap = await txn.get(candidateContactRef);
+                            if (candidateContactSnap.exists()) {
+                                lContactRef = candidateContactRef;
+                            }
                         }
                         linkedDebtItems.push({ debtRef: lRef, debtData: lData, contactRef: lContactRef });
                     }
@@ -1403,6 +1408,9 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
             }
             for (const item of linkedDebtItems) {
                 if ((item.debtData.amountSettled || 0) > 0.001) {
+                    if (data.escrowEntryType === 'bill_drawdown') {
+                        throw new Error(`Cannot delete subscription master bill: linked shortfall debt for ${item.debtData.contactName || 'contact'} has existing settlement payments. Please revert the settlement payments first.`);
+                    }
                     throw new Error(`Cannot delete split transaction: linked debt for ${item.debtData.contactName || 'contact'} has existing settlement payments. Please delete the settlements first.`);
                 }
             }

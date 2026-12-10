@@ -15,12 +15,13 @@
  */
 
 import React, { useState, useEffect, useMemo, useImperativeHandle } from 'react';
-import { PlusCircle, Wallet, Pencil, X, AlertCircle } from 'lucide-react';
+import { PlusCircle, Wallet, Pencil, X, AlertCircle, Lock } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useFinancialData } from '../../context/FinancialDataContext';
 import { formatCurrency } from '../../utils/formatters';
 import { validateDebtForm, validatePositiveAmount, validateEditDebtForm } from '../../utils/validators';
 import { getLeafAccounts } from '../../utils/accountHierarchy';
+import { isEscrowShortfallDebt } from '../../utils/escrowAccounting';
 import { addDebtRecord, updateDebtRecord, recordDebtPayment, type DebtRecord, type DebtType } from '../../firebase/db';
 import AccountHierarchyOptions from './AccountHierarchyOptions';
 import { MathNumericInput } from '../MathNumericInput';
@@ -429,7 +430,8 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
         if (!user || !editingDebt || !editingDebt.id) return;
         setEditDebtError(null);
 
-        const isLocked = (editingDebt.amountSettled || 0) > 0.005;
+        const isShortfallLocked = isEscrowShortfallDebt(editingDebt);
+        const isFinancialLocked = isShortfallLocked || (editingDebt.amountSettled || 0) > 0.005;
 
         const validation = validateEditDebtForm({
             notes: editDebtNotes,
@@ -437,7 +439,7 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
             contactId: editDebtContactId,
             amount: editDebtAmount,
             accountId: editDebtAccountId,
-            isPrincipalLocked: isLocked
+            isPrincipalLocked: isFinancialLocked
         });
 
         if (!validation.isValid || !validation.sanitizedData) {
@@ -451,12 +453,12 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
             const clean = validation.sanitizedData;
             const chosenAccount = accounts.find(a => a.id === clean.accountId);
             await updateDebtRecord(user.uid, editingDebt.id, {
-                contactId: clean.contactId,
+                contactId: isShortfallLocked ? undefined : clean.contactId,
                 notes: clean.notes,
                 dueDate: clean.dueDate,
-                amount: isLocked ? undefined : clean.amount,
-                accountId: isLocked ? undefined : clean.accountId,
-                accountName: isLocked ? undefined : (chosenAccount?.name || undefined)
+                amount: isFinancialLocked ? undefined : clean.amount,
+                accountId: isFinancialLocked ? undefined : clean.accountId,
+                accountName: isFinancialLocked ? undefined : (chosenAccount?.name || undefined)
             });
             setEditingDebt(null);
             await onSaved();
@@ -470,7 +472,9 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
     };
 
     if (!editingDebt) return null;
-    const isLocked = (editingDebt.amountSettled || 0) > 0.005;
+    const isShortfallLocked = isEscrowShortfallDebt(editingDebt);
+    const isSettlementLocked = (editingDebt.amountSettled || 0) > 0.005;
+    const isFinancialLocked = isShortfallLocked || isSettlementLocked;
 
     return (
         <div className="modal-backdrop" onClick={close}>
@@ -483,7 +487,14 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
                     <div className="modal-body">
                         {editDebtError && <div className="modal-error-banner">{editDebtError}</div>}
 
-                        {isLocked && (
+                        {isShortfallLocked ? (
+                            <div className="modal-callout-warning">
+                                <Lock size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+                                <span>
+                                    System-locked subscription shortfall debt: contact, principal amount, and funding account are tied to the master subscription bill and cannot be modified here (notes and due date remain editable). Revert the master bill in Shared Pools -&gt; History or delete it in Home to undo.
+                                </span>
+                            </div>
+                        ) : isSettlementLocked && (
                             <div className="modal-callout-warning">
                                 <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
                                 <span>
@@ -494,12 +505,17 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
 
                         <div className="form-group">
                             <label>Contact *</label>
-                            <select value={editDebtContactId} onChange={(e) => setEditDebtContactId(e.target.value)} required>
+                            <select
+                                value={editDebtContactId}
+                                onChange={(e) => setEditDebtContactId(e.target.value)}
+                                disabled={isShortfallLocked}
+                                required
+                            >
                                 {contacts.map((c) => (
                                     <option key={c.id} value={c.id}>{c.name}</option>
                                 ))}
                             </select>
-                            {editDebtContactId !== editingDebt.contactId && (
+                            {!isShortfallLocked && editDebtContactId !== editingDebt.contactId && (
                                 <div style={{ fontSize: '0.75rem', color: 'var(--accent-fg)', marginTop: '4px' }}>
                                     Transferring will move the remaining balance ({formatCurrency(remainingOf(editingDebt))}) to the newly selected contact.
                                 </div>
@@ -511,14 +527,14 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
                             <MathNumericInput
                                 value={editDebtAmount}
                                 onChange={(val) => setEditDebtAmount(val)}
-                                disabled={isLocked}
+                                disabled={isFinancialLocked}
                                 required
                             />
                         </div>
 
                         <div className="form-group">
                             <label>Linked Account / Wallet</label>
-                            <select value={editDebtAccountId} onChange={(e) => setEditDebtAccountId(e.target.value)} disabled={isLocked}>
+                            <select value={editDebtAccountId} onChange={(e) => setEditDebtAccountId(e.target.value)} disabled={isFinancialLocked}>
                                 <option value="unlinked">Unlinked / Historical IOU (No account balance change)</option>
                                 <AccountHierarchyOptions accounts={accounts} />
                             </select>

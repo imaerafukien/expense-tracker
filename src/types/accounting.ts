@@ -168,6 +168,8 @@ export interface DebtRecord {
     contactName: string;
     transactionId?: string; // Linked source expense/receipt transaction
     parentTransactionId?: string; // Linked master bill transaction for escrow shortfall debts
+    poolId?: string; // Linked subscription_pools document ID for escrow shortfall debts
+    category?: string; // Inherited bill category (e.g. 'Subscriptions') for escrow shortfall debts
     accountId?: string; // Linked leaf account ID (null if unlinked IOU)
     accountName?: string; // Cached leaf account name
     isSplitItem?: boolean; // True if created from a split expense line item

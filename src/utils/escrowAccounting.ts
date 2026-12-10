@@ -19,13 +19,16 @@
 
 import type { Account } from '../firebase/accounts';
 import type {
+    DebtRecord,
     EscrowMember,
     EscrowMemberDrawdown,
     EscrowLedgerEntry,
     SubscriptionPool
 } from '../types/accounting';
 import type { Transaction } from '../firebase/transactions';
+import { calculateAccountBalanceDelta } from '../firebase/helpers.ts';
 import { getLeafAccounts } from './accountHierarchy.ts';
+import { formatCurrency } from './formatters.ts';
 
 /**
  * @purpose Default transaction category name for advance subscription escrow financing deposits and refunds.
@@ -61,6 +64,83 @@ export interface MasterBillDrawdownResult {
 export interface UnearnedRevenueSummary {
     items: { poolId: string; poolName: string; balance: number }[];
     totalUnearnedRevenue: number;
+}
+
+/**
+ * @purpose Minimal document reference handle decoupled from Firebase SDK types for transactional testing.
+ */
+export interface EscrowDocRef {
+    id: string;
+    path: string;
+}
+
+/**
+ * @purpose Minimal document snapshot interface returned inside EscrowTx.get().
+ */
+export interface EscrowDocSnap<T = unknown> {
+    exists(): boolean;
+    data(): T | undefined;
+}
+
+/**
+ * @purpose Transactional read/write surface enforcing Firestore read-before-write semantics.
+ */
+export interface EscrowTx {
+    get<T = unknown>(ref: EscrowDocRef): Promise<EscrowDocSnap<T>>;
+    set(ref: EscrowDocRef, data: Record<string, unknown>): void;
+    update(ref: EscrowDocRef, data: Record<string, unknown>): void;
+}
+
+/**
+ * @purpose Persistence adapter seam separating escrow bill execution from Firebase SDK globals.
+ */
+export interface EscrowBillStoreAdapter {
+    docRef(col: 'subscription_pools' | 'accounts' | 'contacts', docId: string): EscrowDocRef;
+    newDocRef(col: 'transactions' | 'escrow_entries' | 'debt_records'): EscrowDocRef;
+    incrementValue(delta: number): unknown;
+    timestampFromDate(date: Date): unknown;
+    timestampNow(): unknown;
+    cleanData<T extends Record<string, unknown>>(obj: T): T;
+    runTransaction<T>(fn: (txn: EscrowTx) => Promise<T>): Promise<T>;
+}
+
+/**
+ * @purpose Input parameters for executing a subscription pool master bill payment transaction.
+ */
+export interface ExecutePayPoolBillInput {
+    poolId: string;
+    amount?: number;
+    accountId: string;
+    category?: string;
+    categoryId?: string;
+    includedContactIds?: string[];
+    customShares?: Record<string, number>;
+    date?: Date;
+    note?: string;
+}
+
+/**
+ * @purpose Output summary returned after atomically committing a subscription pool master bill payment.
+ */
+export interface ExecutePayPoolBillResult {
+    entryId: string;
+    transactionId: string;
+    shortfallDebtIds: string[];
+    billAmount: number;
+    poolName: string;
+    drawdown: MasterBillDrawdownResult;
+}
+
+/**
+ * @purpose User-facing summary payload for post-payment UI notice banners and CTA routing.
+ */
+export interface BillPaidFeedback {
+    poolName: string;
+    billAmount: number;
+    shortfallCount: number;
+    totalShortfallAmount: number;
+    shortfallMemberNames: string[];
+    message: string;
 }
 
 /**
@@ -522,4 +602,395 @@ export function aggregateUnearnedRevenueLiability(
         items,
         totalUnearnedRevenue
     };
+}
+
+/**
+ * @purpose Determines whether a DebtRecord is a system-managed subscription pool shortfall receivable.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @invariant Identifies both legacy shortfall records (`parentTransactionId` only) and post-fix records (`poolId` + `parentTransactionId`) without fragile text-matching on `notes`.
+ *
+ * @sideEffects Pure predicate; zero side effects.
+ *
+ * @whyNot Matching on notes prefix: Users can edit debt notes, so structural foreign keys are the sole reliable discriminator.
+ */
+export function isEscrowShortfallDebt(
+    debt: Pick<DebtRecord, 'poolId' | 'parentTransactionId'> | null | undefined
+): boolean {
+    return Boolean(debt && (debt.poolId || debt.parentTransactionId));
+}
+
+/**
+ * @purpose Enforces deletion invariants on debt records, blocking direct deletion of system-locked
+ *          subscription shortfall debts and settled debt records.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @invariant Shortfall debts can only be removed atomically by reverting/deleting their master subscription bill;
+ *            ordinary settled debts require reverting settlement payments first.
+ *
+ * @sideEffects Throws descriptive Error when deletion is prohibited.
+ *
+ * @whyNot Allowing direct deletion of shortfall rows: Direct deletion would orphan master transaction `escrowShortfallAmount` and distort P&L/Balance Sheet parity.
+ */
+export function assertDebtRecordDeletable(
+    debt: Pick<DebtRecord, 'poolId' | 'parentTransactionId' | 'amountSettled'>
+): void {
+    const settled = debt.amountSettled || 0;
+    if (isEscrowShortfallDebt(debt)) {
+        if (settled > 0.001) {
+            throw new Error(
+                'Cannot directly delete a subscription shortfall debt. Revert its settlement payments first, then revert the master bill in Shared Pools -> History or delete the master subscription bill in Home.'
+            );
+        }
+        throw new Error(
+            'Cannot directly delete a subscription shortfall debt. Revert the master bill in Shared Pools -> History or delete the master subscription bill transaction in Home to undo it atomically.'
+        );
+    }
+
+    if (settled > 0.001) {
+        throw new Error(
+            'Cannot delete a debt record that has recorded settlements. Please delete or revert the settlement payments first.'
+        );
+    }
+}
+
+/**
+ * @purpose Enforces edit immutability invariants on debt records, restricting subscription shortfall debts
+ *          to metadata-only edits (`notes`, `dueDate`) and restricting settled debts from principal/account changes.
+ *
+ * @primitive DebtRecord (Domain: EXP)
+ *
+ * @invariant 1. Subscription shortfall debts cannot alter `contactId`, `amount`, or `accountId`.
+ * @invariant 2. Ordinary settled debts (`amountSettled > 0.005`) cannot alter `amount` or `accountId`.
+ *
+ * @sideEffects Throws descriptive Error when a prohibited field mutation is attempted.
+ *
+ * @whyNot Allowing financial edits on shortfall debts: Changing principal, contact, or funding account would desynchronize the master bill's `hostOperatingShare` and `totalReceivables`.
+ */
+export function assertDebtRecordUpdateAllowed(
+    debt: Pick<DebtRecord, 'poolId' | 'parentTransactionId' | 'contactId' | 'amount' | 'accountId' | 'amountSettled'>,
+    updates: { contactId?: string; amount?: number; accountId?: string }
+): void {
+    const normAcc = (id?: string) => (!id || id === 'unlinked') ? undefined : id;
+
+    if (isEscrowShortfallDebt(debt)) {
+        if (updates.contactId !== undefined && updates.contactId !== debt.contactId) {
+            throw new Error(
+                'Cannot change the contact of a subscription shortfall debt. Revert the master bill in Shared Pools -> History or delete the master subscription bill in Home instead.'
+            );
+        }
+        if (updates.amount !== undefined && Math.abs(updates.amount - debt.amount) > 0.005) {
+            throw new Error(
+                'Cannot modify the principal amount of a subscription shortfall debt. Revert the master bill in Shared Pools -> History or delete the master subscription bill in Home instead.'
+            );
+        }
+        if (updates.accountId !== undefined && normAcc(updates.accountId) !== normAcc(debt.accountId)) {
+            throw new Error(
+                'Cannot link or modify the funding account of a subscription shortfall debt. Its cash outflow is tracked on the master subscription bill transaction.'
+            );
+        }
+        return;
+    }
+
+    if ((debt.amountSettled || 0) > 0.005) {
+        if (updates.amount !== undefined && Math.abs(updates.amount - debt.amount) > 0.005) {
+            throw new Error('Cannot modify principal amount of a debt record with recorded settlements.');
+        }
+        if (updates.accountId !== undefined && normAcc(updates.accountId) !== normAcc(debt.accountId)) {
+            throw new Error('Cannot modify funding account of a debt record with recorded settlements.');
+        }
+    }
+}
+
+/**
+ * @purpose Atomically executes a subscription pool's master bill payment through an EscrowBillStoreAdapter,
+ *          validating leaf accounts and shortfall contacts in Phase 1 before writing shortfall debt records,
+ *          contact balance increments, master transaction, escrow ledger entry, account balance, and pool escrow in Phase 2.
+ *
+ * @primitive BillDrawdown (Domain: EXP)
+ *
+ * @invariant 1. Strict Phase 1 reads before Phase 2 writes: all pool, account, and shortfall contact docs are read before any mutation.
+ * @invariant 2. Missing shortfall contacts abort in Phase 1 with zero writes so `contacts.currentBalance` stays in parity with `debt_records`.
+ * @invariant 3. `billAmount === drawdown.hostOperatingShare + drawdown.totalEscrowDrawn + drawdown.totalShortfallReceivable`.
+ *
+ * @sideEffects Executes an atomic `runTransaction` via the injected `EscrowBillStoreAdapter`.
+ *
+ * @whyNot Embedding Firebase SDK calls directly: Injecting `EscrowBillStoreAdapter` makes the full transactional read/write sequence deterministic and runnable in Node unit tests without Vite or network emulators.
+ */
+export async function executePaySubscriptionPoolBill(
+    adapter: EscrowBillStoreAdapter,
+    userId: string,
+    params: ExecutePayPoolBillInput
+): Promise<ExecutePayPoolBillResult> {
+    const { poolId, accountId, category, categoryId, includedContactIds, customShares, date, note } = params;
+
+    return await adapter.runTransaction(async txn => {
+        const poolRef = adapter.docRef('subscription_pools', poolId);
+        const poolSnap = await txn.get<SubscriptionPool>(poolRef);
+        if (!poolSnap.exists()) {
+            throw new Error(`Subscription pool ${poolId} not found.`);
+        }
+        const pool = poolSnap.data() as SubscriptionPool;
+
+        const accRef = adapter.docRef('accounts', accountId);
+        const accSnap = await txn.get<Account>(accRef);
+        if (!accSnap.exists()) {
+            throw new Error(`Account ${accountId} not found.`);
+        }
+        const accData = accSnap.data() as Account;
+        assertLeafAccount(accData);
+
+        const billAmount = params.amount ?? pool.monthlyCost;
+        const drawdown = calculateMasterBillDrawdown({
+            monthlyCost: billAmount,
+            hostMonthlyShare: pool.hostMonthlyShare,
+            members: pool.members || [],
+            includedContactIds,
+            customShares
+        });
+
+        const txRef = adapter.newDocRef('transactions');
+        const entryRef = adapter.newDocRef('escrow_entries');
+        const txDate = adapter.timestampFromDate(date || new Date());
+        const now = adapter.timestampNow();
+        const effectiveCategory = category || pool.defaultCategory || 'Subscriptions';
+        const effectiveCategoryId = categoryId || pool.defaultCategoryId;
+
+        const shortfallDebtIds: string[] = [];
+        const enrichedDrawdowns = [...drawdown.memberDrawdowns];
+
+        // Phase 1 (Reads): Pre-fetch and validate all shortfall contacts before any writes
+        const shortfallItems: {
+            index: number;
+            dd: EscrowMemberDrawdown;
+            debtRef: EscrowDocRef;
+            contactRef: EscrowDocRef;
+        }[] = [];
+
+        for (let i = 0; i < enrichedDrawdowns.length; i++) {
+            const dd = enrichedDrawdowns[i];
+            if (dd.shortfallAmount > 0.005) {
+                const contactRef = adapter.docRef('contacts', dd.contactId);
+                const contactSnap = await txn.get(contactRef);
+                if (!contactSnap.exists()) {
+                    throw new Error(
+                        `Cannot register subscription shortfall for "${dd.contactName}": linked contact no longer exists. Edit the subscription pool to remove or reassign this member seat before paying the bill.`
+                    );
+                }
+                const debtRef = adapter.newDocRef('debt_records');
+                shortfallItems.push({ index: i, dd, debtRef, contactRef });
+            }
+        }
+
+        // Phase 2 (Writes): Commit shortfall debt records, contact increments, tx, entry, account, and pool
+        for (const item of shortfallItems) {
+            txn.set(item.debtRef, adapter.cleanData({
+                userId,
+                contactId: item.dd.contactId,
+                contactName: item.dd.contactName,
+                type: 'receivable',
+                amount: item.dd.shortfallAmount,
+                remainingAmount: item.dd.shortfallAmount,
+                amountSettled: 0,
+                status: 'pending',
+                category: effectiveCategory,
+                notes: `Subscription shortfall for ${pool.name} (${item.dd.contactName})`,
+                date: txDate,
+                isSplitItem: true,
+                parentTransactionId: txRef.id,
+                poolId,
+                createdAt: now,
+                updatedAt: now
+            }));
+            txn.update(item.contactRef, {
+                currentBalance: adapter.incrementValue(item.dd.shortfallAmount),
+                updatedAt: now
+            });
+
+            shortfallDebtIds.push(item.debtRef.id);
+            enrichedDrawdowns[item.index] = { ...item.dd, debtRecordId: item.debtRef.id };
+        }
+
+        txn.set(txRef, adapter.cleanData({
+            userId,
+            type: 'expense',
+            amount: billAmount,
+            accountId,
+            account: accData.name,
+            category: effectiveCategory,
+            categoryId: effectiveCategoryId,
+            date: txDate,
+            merchant: pool.name,
+            note: note || `Monthly master bill for ${pool.name}`,
+            escrowPoolId: poolId,
+            escrowPoolName: pool.name,
+            escrowEntryId: entryRef.id,
+            escrowEntryType: 'bill_drawdown',
+            escrowDrawdownAmount: drawdown.totalEscrowDrawn,
+            escrowShortfallAmount: drawdown.totalShortfallReceivable,
+            linkedDebtRecordIds: shortfallDebtIds.length > 0 ? shortfallDebtIds : undefined,
+            createdAt: now
+        }));
+
+        txn.set(entryRef, adapter.cleanData({
+            userId,
+            poolId,
+            poolName: pool.name,
+            type: 'bill_drawdown',
+            amount: billAmount,
+            accountId,
+            accountName: accData.name,
+            transactionId: txRef.id,
+            hostShareAmount: drawdown.hostOperatingShare,
+            totalEscrowDrawn: drawdown.totalEscrowDrawn,
+            totalShortfallReceivable: drawdown.totalShortfallReceivable,
+            memberDrawdowns: enrichedDrawdowns,
+            linkedDebtRecordIds: shortfallDebtIds.length > 0 ? shortfallDebtIds : undefined,
+            date: txDate,
+            note,
+            createdAt: now
+        }));
+
+        const balDelta = calculateAccountBalanceDelta(accData.type, 'expense', billAmount, false);
+        txn.update(accRef, { balance: adapter.incrementValue(balDelta) });
+        txn.update(poolRef, {
+            members: drawdown.updatedMembers,
+            totalEscrowBalance: drawdown.newPoolTotalEscrow,
+            updatedAt: now
+        });
+
+        return {
+            entryId: entryRef.id,
+            transactionId: txRef.id,
+            shortfallDebtIds,
+            billAmount,
+            poolName: pool.name,
+            drawdown
+        };
+    });
+}
+
+/**
+ * @purpose Formats a structured post-payment feedback banner summarizing master bill payment
+ *          and any auto-registered shortfall receivables for immediate user visibility.
+ *
+ * @primitive BillDrawdown (Domain: EXP)
+ *
+ * @invariant Reflects exact shortfall count, total amount, and member names from the drawdown result.
+ *
+ * @sideEffects Pure formatting; zero side effects.
+ *
+ * @whyNot Toast-only inline copy in modal: Centralizing message formatting ensures consistent pluralization and testable feedback payloads.
+ */
+export function formatBillPaidFeedback(
+    poolName: string,
+    billAmount: number,
+    drawdown: MasterBillDrawdownResult
+): BillPaidFeedback {
+    const shortfallMembers = (drawdown.memberDrawdowns || []).filter(dd => dd.shortfallAmount > 0.005);
+    const shortfallCount = shortfallMembers.length;
+    const totalShortfallAmount = round2(drawdown.totalShortfallReceivable || 0);
+    const shortfallMemberNames = shortfallMembers.map(dd => dd.contactName);
+
+    let message: string;
+    if (shortfallCount === 0) {
+        message = `Paid ${formatCurrency(billAmount)} master bill for ${poolName}. All active member shares were covered by held escrow.`;
+    } else if (shortfallCount === 1) {
+        message = `Paid ${formatCurrency(billAmount)} for ${poolName}. Auto-registered 1 shortfall receivable (${formatCurrency(totalShortfallAmount)}) for ${shortfallMemberNames[0]} in Debt Records.`;
+    } else {
+        message = `Paid ${formatCurrency(billAmount)} for ${poolName}. Auto-registered ${shortfallCount} shortfall receivables (${formatCurrency(totalShortfallAmount)}) for ${shortfallMemberNames.join(', ')} in Debt Records.`;
+    }
+
+    return {
+        poolName,
+        billAmount,
+        shortfallCount,
+        totalShortfallAmount,
+        shortfallMemberNames,
+        message
+    };
+}
+
+/**
+ * @purpose Enforces structural immutability on updates targeting subscription escrow transactions
+ *          (advance deposits, early-exit refunds, and master bill drawdowns).
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ *
+ * @invariant 1. Escrow-linked transactions cannot alter `type`, `amount` (>0.005), `accountId`, `toAccountId`, or `categorySplits`.
+ * @invariant 2. Deposit and refund financing transactions cannot change `category` or `categoryId` away from `'Subscription Escrow'`.
+ *
+ * @sideEffects Pure validation guard; throws descriptive Error directing users to Shared Pools reversal.
+ *
+ * @whyNot Allowing direct Home edits to escrow cash legs: Home transaction updates do not synchronize `subscription_pools`,
+ *         `escrow_entries`, or shortfall `debt_records`, which would break GAAP Unearned Revenue and Receivables parity.
+ */
+export function assertSafeEscrowTransactionUpdate(
+    oldTx: Partial<Pick<Transaction, 'type' | 'amount' | 'accountId' | 'toAccountId' | 'category' | 'categoryId' | 'escrowPoolId' | 'escrowEntryId' | 'escrowEntryType'>>,
+    updates: {
+        type?: string;
+        amount?: number;
+        accountId?: string;
+        toAccountId?: string;
+        category?: string;
+        categoryId?: string;
+        categorySplits?: unknown[];
+    }
+): void {
+    const isEscrowLinked = Boolean(
+        oldTx.escrowPoolId ||
+        oldTx.escrowEntryId ||
+        oldTx.escrowEntryType ||
+        oldTx.category === ESCROW_CATEGORY_NAME
+    );
+    if (!isEscrowLinked) {
+        return;
+    }
+
+    if (updates.type !== undefined && updates.type !== oldTx.type) {
+        throw new Error(
+            'Cannot change the transaction type of a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+    if (
+        updates.amount !== undefined &&
+        Math.abs(round2(updates.amount) - round2(Number(oldTx.amount || 0))) > 0.005
+    ) {
+        throw new Error(
+            'Cannot change the amount of a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+    if (updates.accountId !== undefined && (updates.accountId || '') !== (oldTx.accountId || '')) {
+        throw new Error(
+            'Cannot change the account of a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+    if (updates.toAccountId !== undefined && (updates.toAccountId || '') !== (oldTx.toAccountId || '')) {
+        throw new Error(
+            'Cannot change the destination account of a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+    if (updates.categorySplits !== undefined && updates.categorySplits.length > 0) {
+        throw new Error(
+            'Cannot add category splits to a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+
+    const isDepositOrRefund =
+        oldTx.escrowEntryType === 'deposit' ||
+        oldTx.escrowEntryType === 'refund' ||
+        (!oldTx.escrowEntryType && oldTx.category === ESCROW_CATEGORY_NAME);
+
+    if (isDepositOrRefund) {
+        if (updates.category !== undefined && updates.category !== ESCROW_CATEGORY_NAME) {
+            throw new Error(
+                "Cannot change the category of an escrow deposit or refund transaction from 'Subscription Escrow'."
+            );
+        }
+        if (updates.categoryId !== undefined && (updates.categoryId || '') !== (oldTx.categoryId || '')) {
+            throw new Error('Cannot change the category of an escrow deposit or refund transaction.');
+        }
+    }
 }

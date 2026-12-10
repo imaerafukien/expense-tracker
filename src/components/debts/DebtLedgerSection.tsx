@@ -14,9 +14,10 @@
  */
 
 import React, { useState } from 'react';
-import { Receipt, CheckCircle2, Clock, History, ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
+import { Receipt, CheckCircle2, Clock, History, ChevronDown, ChevronRight, Pencil, Trash2, Lock } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { formatCurrency } from '../../utils/formatters';
+import { isEscrowShortfallDebt } from '../../utils/escrowAccounting';
 import { deleteDebtRecord, type DebtRecord } from '../../firebase/db';
 import DebtPaymentHistoryDrawer from './DebtPaymentHistoryDrawer';
 
@@ -48,6 +49,10 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
 
     const handleDeleteDebt = async (record: DebtRecord) => {
         if (!user || !record.id) return;
+        if (isEscrowShortfallDebt(record)) {
+            alert('Cannot directly delete a subscription shortfall debt. Revert the master bill in Shared Pools -> History or delete the master subscription bill transaction in Home to undo it atomically.');
+            return;
+        }
         const confirmMsg = record.transactionId
             ? `Delete this ${record.type === 'receivable' ? 'receivable' : 'payable'} of ${formatCurrency(record.amount)}? This will also revert the linked account balance.`
             : `Delete this ${record.type === 'receivable' ? 'receivable' : 'payable'} of ${formatCurrency(record.amount)}?`;
@@ -59,7 +64,7 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
             await onChanged();
         } catch (err) {
             console.error('Error deleting debt record:', err);
-            alert('Failed to delete debt record.');
+            alert(err instanceof Error ? err.message : 'Failed to delete debt record.');
         } finally {
             setDeletingDebtId(null);
         }
@@ -103,13 +108,24 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
                             const dateStr = record.createdAt ? new Date(record.createdAt).toLocaleDateString() : 'Recent';
                             const isExpanded = !!expandedDebtIds[record.id!];
                             const hasPayments = (record.amountSettled || 0) > 0.005;
+                            const isShortfall = isEscrowShortfallDebt(record);
 
                             return (
                                 <React.Fragment key={record.id}>
                                     <tr>
                                         <td style={{ whiteSpace: 'nowrap', color: 'var(--text-muted)' }}>{dateStr}</td>
                                         <td style={{ fontWeight: 600 }}>{record.contactName}</td>
-                                        <td>{record.notes || 'Shared Bill / Item'}</td>
+                                        <td>
+                                            <div>{record.notes || 'Shared Bill / Item'}</div>
+                                            {isShortfall && (
+                                                <span
+                                                    className="shortfall-lock-pill"
+                                                    title="System-locked subscription pool shortfall. Revert master bill to undo."
+                                                >
+                                                    <Lock size={11} /> Pool Shortfall
+                                                </span>
+                                            )}
+                                        </td>
                                         <td>
                                             <span style={{
                                                 fontSize: '0.8rem',
@@ -155,15 +171,18 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
                                                 <button
                                                     type="button"
                                                     className="btn-action-icon"
-                                                    title="Edit debt record"
+                                                    title={isShortfall ? 'Edit notes / due date (amount & contact locked to pool bill)' : 'Edit debt record'}
                                                     onClick={() => onEdit(record)}
                                                 >
                                                     <Pencil size={14} />
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    className="btn-action-icon text-danger"
-                                                    title="Delete debt record"
+                                                    className={isShortfall ? 'btn-action-icon is-locked' : 'btn-action-icon text-danger'}
+                                                    title={isShortfall
+                                                        ? 'System-locked: revert the master bill in Shared Pools -> History or delete it in Home to remove this shortfall debt.'
+                                                        : 'Delete debt record'}
+                                                    aria-disabled={isShortfall}
                                                     disabled={deletingDebtId === record.id}
                                                     onClick={() => handleDeleteDebt(record)}
                                                 >

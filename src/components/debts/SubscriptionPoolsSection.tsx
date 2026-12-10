@@ -10,7 +10,7 @@
  * @sideEffects Subscribes to escrow entries when pool history accordion is expanded; triggers modal handles and deletions.
  */
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
     PlusCircle,
     CreditCard,
@@ -19,12 +19,14 @@ import {
     ChevronDown,
     ChevronUp,
     Pencil,
-    Trash2
+    Trash2,
+    CheckCircle2,
+    X
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { formatCurrency } from '../../utils/formatters';
 import type { SubscriptionPool, EscrowMember, EscrowLedgerEntry } from '../../types/accounting';
-import { calculateMemberRunwayMonths } from '../../utils/escrowAccounting';
+import { calculateMemberRunwayMonths, type BillPaidFeedback } from '../../utils/escrowAccounting';
 import { getPoolEscrowEntries, revertEscrowEntry } from '../../firebase/subscriptionPools';
 
 /**
@@ -33,6 +35,9 @@ import { getPoolEscrowEntries, revertEscrowEntry } from '../../firebase/subscrip
 export interface SubscriptionPoolsSectionProps {
     isActive: boolean;
     pools: SubscriptionPool[];
+    billPaidNotice?: BillPaidFeedback | null;
+    onDismissBillPaidNotice?: () => void;
+    onViewDebtRecords?: () => void;
     onNewPool: () => void;
     onEditPool: (pool: SubscriptionPool) => void;
     onDeposit: (pool: SubscriptionPool, member?: EscrowMember) => void;
@@ -77,7 +82,7 @@ function PoolCard({
     const [isLoadingHistory, setIsLoadingHistory] = useState(false);
     const [revertingId, setRevertingId] = useState<string | null>(null);
 
-    const loadHistory = async () => {
+    const loadHistory = useCallback(async () => {
         if (!user || !pool.id) return;
         setIsLoadingHistory(true);
         try {
@@ -88,18 +93,35 @@ function PoolCard({
         } finally {
             setIsLoadingHistory(false);
         }
-    };
+    }, [user, pool.id]);
+
+    const prevRefreshKeyRef = useRef<string>('');
+    useEffect(() => {
+        const refreshKey = `${String(pool.updatedAt ?? '')}|${pool.totalEscrowBalance ?? 0}`;
+        if (!isHistoryExpanded) {
+            prevRefreshKeyRef.current = refreshKey;
+            return;
+        }
+        if (prevRefreshKeyRef.current && prevRefreshKeyRef.current !== refreshKey) {
+            void loadHistory();
+        }
+        prevRefreshKeyRef.current = refreshKey;
+    }, [isHistoryExpanded, pool.updatedAt, pool.totalEscrowBalance, loadHistory]);
 
     const toggleHistory = () => {
-        if (!isHistoryExpanded && entries.length === 0) {
-            loadHistory();
+        const nextExpanded = !isHistoryExpanded;
+        if (nextExpanded) {
+            void loadHistory();
         }
-        setIsHistoryExpanded(!isHistoryExpanded);
+        setIsHistoryExpanded(nextExpanded);
     };
 
     const handleRevert = async (entry: EscrowLedgerEntry) => {
         if (!user || !entry.id) return;
-        if (!window.confirm(`Are you sure you want to revert this ${entry.type} of ${formatCurrency(entry.amount)}? This will reverse the account balance and restore member escrow credit.`)) {
+        const confirmMessage = entry.type === 'bill_drawdown' && (entry.totalShortfallReceivable || 0) > 0.005
+            ? `Are you sure you want to revert this ${entry.type} of ${formatCurrency(entry.amount)}? This will reverse the account balance, restore member escrow credit, and delete any unsettled shortfall debt records.`
+            : `Are you sure you want to revert this ${entry.type} of ${formatCurrency(entry.amount)}? This will reverse the account balance and restore member escrow credit.`;
+        if (!window.confirm(confirmMessage)) {
             return;
         }
 
@@ -272,6 +294,9 @@ function PoolCard({
 export default function SubscriptionPoolsSection({
     isActive,
     pools,
+    billPaidNotice,
+    onDismissBillPaidNotice,
+    onViewDebtRecords,
     onNewPool,
     onEditPool,
     onDeposit,
@@ -284,6 +309,37 @@ export default function SubscriptionPoolsSection({
 
     return (
         <section className="subscription-pools-section">
+            {billPaidNotice && (
+                <div className="bill-paid-notice" role="status">
+                    <div className="bill-paid-notice-content">
+                        <CheckCircle2 size={18} className="bill-paid-notice-icon" />
+                        <span>{billPaidNotice.message}</span>
+                    </div>
+                    <div className="bill-paid-notice-actions">
+                        {billPaidNotice.shortfallCount > 0 && onViewDebtRecords && (
+                            <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={onViewDebtRecords}
+                            >
+                                View Debt Records
+                            </button>
+                        )}
+                        {onDismissBillPaidNotice && (
+                            <button
+                                type="button"
+                                className="btn-action-icon"
+                                aria-label="Dismiss payment notice"
+                                title="Dismiss"
+                                onClick={onDismissBillPaidNotice}
+                            >
+                                <X size={16} />
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
+
             <div className="section-toolbar">
                 <div>
                     <h2 className="section-title">Shared Recurring Subscriptions & Escrow</h2>
