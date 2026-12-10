@@ -123,6 +123,9 @@ export function resolveReceiptSuggestedCategory(
 
     const rawLower = raw.toLowerCase();
     const rawLeafLower = (raw.includes('>') ? raw.split('>').pop()!.trim() : raw).toLowerCase();
+    if (!rawLeafLower) {
+        return '';
+    }
 
     const exactMatch = valid.find((c) => c.toLowerCase() === rawLower);
     if (exactMatch) {

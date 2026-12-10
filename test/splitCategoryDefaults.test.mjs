@@ -12,11 +12,14 @@ import {
     createInitialSplitsForRow,
     buildSplitReceivableToggleUpdates,
     resolveReceiptSaveCategories,
+    resolveCopilotReceiptStaging,
     createEmptyDraftRow,
     hydrateTransactionDraftRows,
     sanitizeDuplicateTransactionDraft,
     validateDraftRow
 } from '../src/utils/validators.ts';
+import { getCategoryAmounts } from '../src/utils/categoryAggregation.ts';
+import { getTransactionAccountDeltas } from '../src/firebase/helpers.ts';
 
 const ACCOUNTS = [
     { id: 'acc_wallet', name: 'Wallet', type: 'wallet', balance: 5000, isDefault: true },
@@ -222,6 +225,7 @@ test('7. validateDraftRow — Rejects blank split categories and derives dominan
     const failRes = validateDraftRow({ ...baseRow, splits: blankSplits }, ctx);
     assert.strictEqual(failRes.isValid, false);
     assert.ok(failRes.errors.splits, 'Expected errors.splits to reject blank split categories');
+    assert.strictEqual(failRes.errors.category, undefined, 'Parent errors.category must stay undefined while splits are expanded');
 
     const populatedSplits = [
         { ...blankSplits[0], category: 'Food & Drinks', categoryId: 'cat_fd', amount: '300' },
@@ -342,6 +346,14 @@ test('9. Legacy Fixture M1 Round-Trips (L1-L4) preserve historical Food & Dining
     });
     assert.strictEqual(hydratedDupL1[0].category, 'Food & Dining');
 
+    // L1 Read (getCategoryAmounts) & Delete (getTransactionAccountDeltas invert=true)
+    const l1Amounts = getCategoryAmounts(l1Tx);
+    assert.deepStrictEqual(l1Amounts, [
+        { category: 'Food & Dining', categoryId: undefined, amount: 350 }
+    ]);
+    const l1DeleteDeltas = getTransactionAccountDeltas(l1Tx, () => 'wallet', true);
+    assert.strictEqual(l1DeleteDeltas.get('acc_wallet'), 350);
+
     // L2 / L3: Historical split expense with settled receivable + 'Food & Dining' split
     const l2Tx = {
         id: 'tx_l2',
@@ -382,6 +394,14 @@ test('9. Legacy Fixture M1 Round-Trips (L1-L4) preserve historical Food & Dining
     assert.strictEqual(dupL2.categorySplits?.[0].category, 'Food & Dining');
     assert.strictEqual(dupL2.categorySplits?.[1].debtRecordId, undefined);
 
+    // L2 Read (getCategoryAmounts excludes receivable split, preserves Food & Dining) & Delete (restores full 600)
+    const l2Amounts = getCategoryAmounts(l2Tx);
+    assert.deepStrictEqual(l2Amounts, [
+        { category: 'Food & Dining', categoryId: undefined, amount: 400 }
+    ]);
+    const l2DeleteDeltas = getTransactionAccountDeltas(l2Tx, () => 'wallet', true);
+    assert.strictEqual(l2DeleteDeltas.get('acc_wallet'), 600);
+
     // L4: Empty categories: [] accepts explicit user-typed category without ghost injection
     const l4Row = {
         ...createEmptyDraftRow('2026-12-10', 'acc_wallet', 'Wallet'),
@@ -395,13 +415,68 @@ test('9. Legacy Fixture M1 Round-Trips (L1-L4) preserve historical Food & Dining
     assert.strictEqual(l4Res.sanitizedData?.category, 'Groceries');
 });
 
-test('10. Static Anti-Regression Guard — AddTransactionModal.tsx & ReceiptScannerModal.tsx contain zero ghost defaults', () => {
+test('10. Static Anti-Regression Guard — AddTransactionModal, ReceiptScannerModal, & AiChatDrawer contain zero ghost defaults or broken *[]*', () => {
     const rootDir = path.resolve(import.meta.dirname, '..');
     const addModal = fs.readFileSync(path.join(rootDir, 'src/components/AddTransactionModal.tsx'), 'utf8');
     const receiptModal = fs.readFileSync(path.join(rootDir, 'src/components/ReceiptScannerModal.tsx'), 'utf8');
+    const aiDrawer = fs.readFileSync(path.join(rootDir, 'src/components/AiChatDrawer.tsx'), 'utf8');
 
     assert.ok(!addModal.includes('Food & Dining'), 'AddTransactionModal.tsx must not contain Food & Dining');
     assert.ok(!addModal.includes('Salary / Income'), 'AddTransactionModal.tsx must not contain Salary / Income');
     assert.ok(!receiptModal.includes('Food & Dining'), 'ReceiptScannerModal.tsx must not contain Food & Dining');
     assert.ok(!receiptModal.includes('Salary / Income'), 'ReceiptScannerModal.tsx must not contain Salary / Income');
+    assert.ok(!aiDrawer.includes('Food & Dining'), 'AiChatDrawer.tsx must not contain Food & Dining');
+    assert.ok(!aiDrawer.includes('Salary / Income'), 'AiChatDrawer.tsx must not contain Salary / Income');
+    assert.ok(!aiDrawer.includes('*[${item.suggestedCategory}]*'), 'AiChatDrawer.tsx must not render unguarded *[${item.suggestedCategory}]*');
+    assert.ok(aiDrawer.includes('*[Uncategorized]*'), 'AiChatDrawer.tsx must render *[Uncategorized]* for unmatched OCR items');
+    assert.ok(aiDrawer.includes('resolveCopilotReceiptStaging('), 'AiChatDrawer.tsx must delegate receipt staging checks to resolveCopilotReceiptStaging');
+});
+
+test('11. resolveCopilotReceiptStaging — Matches all items by dominant weight, blocks mixed-match & unmatched receipts', () => {
+    // (a) All items matched: dominant category picked by weight (Supplies 480 > Food & Drinks 120), not items[0]
+    const allMatched = resolveCopilotReceiptStaging({
+        items: [
+            { name: 'Iced Coffee', totalPrice: 120, suggestedCategory: 'Food & Drinks' },
+            { name: 'Paper Towels', totalPrice: 480, suggestedCategory: 'Supplies' }
+        ],
+        categories: RENAMED_CATEGORIES
+    });
+    assert.strictEqual(allMatched.canAutoStage, true);
+    assert.strictEqual(allMatched.dominantCategoryName, 'Supplies');
+    assert.strictEqual(allMatched.dominantCategoryId, 'cat_sup');
+    assert.deepStrictEqual(allMatched.unmatchedItemNames, []);
+    assert.deepStrictEqual(allMatched.itemizedBreakdown, [
+        { name: 'Iced Coffee', price: 120, category: 'Food & Drinks', categoryId: 'cat_fd' },
+        { name: 'Paper Towels', price: 480, category: 'Supplies', categoryId: 'cat_sup' }
+    ]);
+
+    // (b) Mixed-match: items[0] matched, items[1] empty -> blocks auto-staging and lists unmatched item
+    const mixedMatch = resolveCopilotReceiptStaging({
+        items: [
+            { name: 'Iced Coffee', totalPrice: 120, suggestedCategory: 'Food & Drinks' },
+            { name: 'USB Cable', totalPrice: 480, suggestedCategory: '' }
+        ],
+        categories: RENAMED_CATEGORIES
+    });
+    assert.strictEqual(mixedMatch.canAutoStage, false);
+    assert.deepStrictEqual(mixedMatch.unmatchedItemNames, ['USB Cable']);
+    assert.deepStrictEqual(mixedMatch.itemizedBreakdown, []);
+
+    // (c) All unmatched / empty categories (L4) -> blocks auto-staging
+    const allUnmatched = resolveCopilotReceiptStaging({
+        items: [
+            { name: 'Latte', totalPrice: 150, suggestedCategory: '' }
+        ],
+        categories: RENAMED_CATEGORIES
+    });
+    assert.strictEqual(allUnmatched.canAutoStage, false);
+    assert.deepStrictEqual(allUnmatched.unmatchedItemNames, ['Latte']);
+
+    const emptyCats = resolveCopilotReceiptStaging({
+        items: [
+            { name: 'Latte', totalPrice: 150, suggestedCategory: 'Coffee' }
+        ],
+        categories: []
+    });
+    assert.strictEqual(emptyCats.canAutoStage, false);
 });

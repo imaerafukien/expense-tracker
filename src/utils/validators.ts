@@ -718,6 +718,31 @@ export interface ReceiptSaveCategoryResolution {
 }
 
 /**
+ * @purpose Input line-item contract extracted from Copilot receipt OCR for strict auto-staging checks.
+ */
+export interface CopilotReceiptItemInput {
+    name: string;
+    totalPrice: number;
+    suggestedCategory?: string;
+}
+
+/**
+ * @purpose Normalized Copilot receipt staging decision ensuring every item resolves to a configured user category.
+ */
+export interface CopilotReceiptStagingResolution {
+    canAutoStage: boolean;
+    dominantCategoryName?: string;
+    dominantCategoryId?: string;
+    itemizedBreakdown: Array<{
+        name: string;
+        price: number;
+        category: string;
+        categoryId?: string;
+    }>;
+    unmatchedItemNames: string[];
+}
+
+/**
  * @purpose Generates a locally unique client identifier for draft rows and split lines.
  */
 function generateDraftId(): string {
@@ -1415,30 +1440,122 @@ export function resolveReceiptSaveCategories(params: {
         };
     }
 
-    const catWeights: Record<string, { total: number; categoryId?: string }> = {};
-    for (const item of itemsWithCategoryIds) {
-        const cat = item.category;
-        const itemAmt = item.proratedTotal || item.price || 0;
-        if (!catWeights[cat]) {
-            catWeights[cat] = { total: 0, categoryId: item.categoryId };
-        }
-        catWeights[cat].total += itemAmt;
-        if (!catWeights[cat].categoryId && item.categoryId) {
-            catWeights[cat].categoryId = item.categoryId;
-        }
-    }
-
-    const sortedDominant = Object.entries(catWeights).sort((a, b) => b[1].total - a[1].total);
-    const dominantCategoryName = sortedDominant[0]?.[0] || fallbackCat;
-    const dominantCategoryId =
-        sortedDominant[0]?.[1]?.categoryId ||
-        findMatchingCategory(params.categories, undefined, dominantCategoryName, 'expense')?.id;
+    const dominant = pickDominantWeightedCategory(
+        itemsWithCategoryIds.map((item) => ({
+            category: item.category,
+            categoryId: item.categoryId,
+            weight: item.proratedTotal || item.price || 0
+        })),
+        params.categories,
+        fallbackCat
+    );
 
     return {
         isValid: true,
         itemsWithCategoryIds,
-        dominantCategoryName,
-        dominantCategoryId
+        dominantCategoryName: dominant.categoryName,
+        dominantCategoryId: dominant.categoryId
+    };
+}
+
+/**
+ * @purpose Aggregates weighted item amounts to select the highest-value category and its paired Firestore ID.
+ */
+function pickDominantWeightedCategory(
+    weightedItems: Array<{ category: string; categoryId?: string; weight: number }>,
+    categories: CategoryRefLike[],
+    fallbackName: string = ''
+): { categoryName: string; categoryId?: string } {
+    const catWeights: Record<string, { total: number; categoryId?: string }> = {};
+    for (const item of weightedItems) {
+        if (!item.category) continue;
+        if (!catWeights[item.category]) {
+            catWeights[item.category] = { total: 0, categoryId: item.categoryId };
+        }
+        catWeights[item.category].total += item.weight;
+        if (!catWeights[item.category].categoryId && item.categoryId) {
+            catWeights[item.category].categoryId = item.categoryId;
+        }
+    }
+
+    const sortedDominant = Object.entries(catWeights).sort((a, b) => b[1].total - a[1].total);
+    const categoryName = sortedDominant[0]?.[0] || fallbackName;
+    const categoryId =
+        sortedDominant[0]?.[1]?.categoryId ||
+        (categoryName ? findMatchingCategory(categories, undefined, categoryName, 'expense')?.id : undefined);
+    return { categoryName, categoryId };
+}
+
+/**
+ * @purpose Resolves Copilot receipt line items strictly against the user's configured categories before auto-staging.
+ * @primitive CopilotReceiptStagingGuard (Domain: EXP)
+ * @invariant 1. Never auto-stages when items is empty, categories is empty, or any line item's suggestedCategory fails to match a configured category.
+ * @invariant 2. When all items match, resolves dominantCategoryName by highest financial weight (totalPrice) rather than defaulting to items[0].
+ * @sideEffects Pure validation and aggregation; zero mutations.
+ */
+export function resolveCopilotReceiptStaging(params: {
+    items: CopilotReceiptItemInput[];
+    categories: CategoryRefLike[];
+}): CopilotReceiptStagingResolution {
+    if (params.items.length === 0 || params.categories.length === 0) {
+        return {
+            canAutoStage: false,
+            itemizedBreakdown: [],
+            unmatchedItemNames: params.items.map((item) => item.name)
+        };
+    }
+
+    const unmatchedItemNames: string[] = [];
+    const itemizedBreakdown: CopilotReceiptStagingResolution['itemizedBreakdown'] = [];
+
+    for (const item of params.items) {
+        const rawSuggested = (item.suggestedCategory || '').trim();
+        const leafName = rawSuggested.includes('>') ? rawSuggested.split('>').pop()!.trim() : rawSuggested;
+        const matchedCat = rawSuggested
+            ? (
+                findMatchingCategory(params.categories, undefined, rawSuggested, 'expense') ||
+                (leafName !== rawSuggested
+                    ? findMatchingCategory(params.categories, undefined, leafName, 'expense')
+                    : undefined)
+            )
+            : undefined;
+
+        if (!matchedCat) {
+            unmatchedItemNames.push(item.name);
+            continue;
+        }
+
+        itemizedBreakdown.push({
+            name: item.name,
+            price: item.totalPrice,
+            category: matchedCat.name,
+            ...(matchedCat.id ? { categoryId: matchedCat.id } : {})
+        });
+    }
+
+    if (unmatchedItemNames.length > 0 || itemizedBreakdown.length === 0) {
+        return {
+            canAutoStage: false,
+            itemizedBreakdown: [],
+            unmatchedItemNames
+        };
+    }
+
+    const dominant = pickDominantWeightedCategory(
+        itemizedBreakdown.map((item) => ({
+            category: item.category,
+            categoryId: item.categoryId,
+            weight: item.price || 0
+        })),
+        params.categories
+    );
+
+    return {
+        canAutoStage: true,
+        dominantCategoryName: dominant.categoryName,
+        dominantCategoryId: dominant.categoryId,
+        itemizedBreakdown,
+        unmatchedItemNames: []
     };
 }
 
@@ -2122,15 +2239,17 @@ export function validateDraftRow(
     let finalCategoryId = matchedTopCat?.id || (row.categoryId.trim() || undefined);
 
     if (!finalCategory) {
-        if (hasSplits && convertedSplits && convertedSplits.length > 0 && !errors.splits) {
-            const dominantOperatingSplit = convertedSplits
-                .filter((s) => !s.isReceivable && s.category)
-                .sort((a, b) => b.amount - a.amount)[0];
-            if (dominantOperatingSplit) {
-                finalCategory = dominantOperatingSplit.category;
-                finalCategoryId = dominantOperatingSplit.categoryId;
-            } else {
-                finalCategory = txDirection === 'income' ? 'Split Income' : 'Split Expense';
+        if (hasSplits && convertedSplits && convertedSplits.length > 0) {
+            if (!errors.splits) {
+                const dominantOperatingSplit = convertedSplits
+                    .filter((s) => !s.isReceivable && s.category)
+                    .sort((a, b) => b.amount - a.amount)[0];
+                if (dominantOperatingSplit) {
+                    finalCategory = dominantOperatingSplit.category;
+                    finalCategoryId = dominantOperatingSplit.categoryId;
+                } else {
+                    finalCategory = txDirection === 'income' ? 'Split Income' : 'Split Expense';
+                }
             }
         } else {
             errors.category = 'Category is required.';

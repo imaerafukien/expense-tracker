@@ -141,7 +141,7 @@ async function runCategoryDefaultTests() {
     // Test 4: resolveReceiptSuggestedCategory — Null/empty inputs
     try {
         const userCats = ['Food & Drinks'];
-        const inputs: unknown[] = ['', '   ', 'null', 'NULL', undefined, null];
+        const inputs: unknown[] = ['', '   ', 'null', 'NULL', 'Food & Drinks >', '   >   ', undefined, null];
         const outputs = inputs.map((val) => resolveReceiptSuggestedCategory(val, userCats));
         const passed = outputs.every((out) => out === '');
         results.push({

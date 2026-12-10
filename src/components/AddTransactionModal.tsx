@@ -577,6 +577,7 @@ export default function AddTransactionModal({
 
             const updatedErrors = { ...r.errors };
             delete updatedErrors.splits;
+            delete updatedErrors.category;
             return syncUntouchedTransactionDetails({
                 ...r,
                 isSplitExpanded: expanding,
@@ -604,6 +605,7 @@ export default function AddTransactionModal({
             });
             const updatedErrors = { ...r.errors };
             delete updatedErrors.splits;
+            delete updatedErrors.category;
             return syncUntouchedTransactionDetails({ ...r, splits: updatedSplits, errors: updatedErrors });
         }));
     }, [isEditMode, settledDebtById]);
@@ -1118,7 +1120,8 @@ export default function AddTransactionModal({
                                                             });
                                                         }}
                                                         options={row.type === 'income' ? incomeCategoryOptions : expenseCategoryOptions}
-                                                        placeholder="Select category..."
+                                                        placeholder="Select or type category..."
+                                                        emptyMessage="No categories yet. Type a name to create one."
                                                         hasError={!!row.errors.category}
                                                         hasCreateAction={true}
                                                         onCreate={(name) => handleCreateCategory(row.rowId, row.type === 'income' ? 'income' : 'expense', name)}
@@ -1412,7 +1415,8 @@ export default function AddTransactionModal({
                                                                                 });
                                                                             }}
                                                                             options={incomeCategoryOptions}
-                                                                            placeholder="Income category..."
+                                                                            placeholder="Select or type category..."
+                                                                            emptyMessage="No categories yet. Type a name to create one."
                                                                             hasCreateAction={true}
                                                                             onCreate={(name) => handleCreateCategory(row.rowId, 'income', name)}
                                                                             createPromptPrefix="Create category"
@@ -1609,7 +1613,8 @@ export default function AddTransactionModal({
                                                                                 });
                                                                             }}
                                                                             options={expenseCategoryOptions}
-                                                                            placeholder="Split category..."
+                                                                            placeholder="Select or type category..."
+                                                                            emptyMessage="No categories yet. Type a name to create one."
                                                                             hasCreateAction={true}
                                                                             onCreate={(name) => handleCreateCategory(row.rowId, 'expense', name)}
                                                                             createPromptPrefix="Create category"
