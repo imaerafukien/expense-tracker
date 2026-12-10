@@ -46,7 +46,7 @@ import {
 } from '../utils/defaultAccountPreference';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { optimizeReceiptImage } from '../utils/imageOptimizer';
-import { isTransactableLeafAccount } from '../utils/validators';
+import { isTransactableLeafAccount, resolveReceiptSaveCategories } from '../utils/validators';
 import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
 
 import { CategoryPicker } from './CategoryPicker';
@@ -93,7 +93,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     // Cached reference data
     const { accounts, categories, contacts, refreshCategories } = useFinancialData();
     const [selectedAccountId, setSelectedAccountId] = useState<string>('');
-    const [selectedCategoryName, setSelectedCategoryName] = useState<string>('Food & Dining');
+    const [selectedCategoryName, setSelectedCategoryName] = useState<string>('');
 
     // Bulk Category Suggestion State
     const [bulkSuggestion, setBulkSuggestion] = useState<{
@@ -226,6 +226,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
     const handleItemCategoryChange = (itemId: string, itemName: string, newCategory: string) => {
         setItemCategory(itemId, newCategory);
+        setErrorMessage(null);
 
         if (!breakdown?.items || breakdown.items.length <= 1) {
             setBulkSuggestion(null);
@@ -445,6 +446,33 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
 
     const handleSaveTransaction = async () => {
         if (!user || !breakdown) return;
+
+        const receivableItems: TransactionItem[] = unselectedAssignedItems
+            .filter(({ contactId }) => contacts.some(c => c.id === contactId))
+            .map(({ item, contactId, proratedAmount }) => {
+                const contact = contacts.find(c => c.id === contactId);
+                return {
+                    name: item.name,
+                    price: item.totalPrice,
+                    proratedTotal: proratedAmount,
+                    category: 'Account Receivable',
+                    assignedContactId: contactId,
+                    assignedContactName: contact?.name || 'Contact',
+                    isReceivable: true
+                };
+            });
+
+        const catResolution = resolveReceiptSaveCategories({
+            proratedSelectedItems,
+            selectedCategoryName,
+            categories,
+            hasReceivableItems: receivableItems.length > 0
+        });
+        if (!catResolution.isValid) {
+            setErrorMessage(catResolution.error || 'Please select a category before saving.');
+            return;
+        }
+
         setIsSaving(true);
         setErrorMessage(null);
 
@@ -464,67 +492,19 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 noteText += ` [Personal: ${formatCurrency(calculations.payableTotal)}, A/R Friends: ${formatCurrency(totalAssignedDebt)}]`;
             }
 
-            const itemsWithCategoryIds: TransactionItem[] = proratedSelectedItems.map(item => {
-                const itemCatName = item.category || selectedCategoryName;
-                const leafName = itemCatName.includes('>') ? itemCatName.split('>').pop()!.trim() : itemCatName;
-                const matchedCat = categories.find(c =>
-                    c.name.toLowerCase() === itemCatName.toLowerCase() ||
-                    c.name.toLowerCase() === leafName.toLowerCase()
-                );
-                return {
-                    ...item,
-                    category: matchedCat?.name || leafName,
-                    categoryId: matchedCat?.id,
-                    isReceivable: false
-                };
-            });
-
-            const receivableItems: TransactionItem[] = unselectedAssignedItems
-                .filter(({ contactId }) => contacts.some(c => c.id === contactId))
-                .map(({ item, contactId, proratedAmount }) => {
-                    const contact = contacts.find(c => c.id === contactId);
-                    return {
-                        name: item.name,
-                        price: item.totalPrice,
-                        proratedTotal: proratedAmount,
-                        category: 'Account Receivable',
-                        assignedContactId: contactId,
-                        assignedContactName: contact?.name || 'Contact',
-                        isReceivable: true
-                    };
-                });
-
-            // Determine dominant category by financial weight across personal itemized lines
-            const catWeights: Record<string, { total: number; categoryId?: string }> = {};
-            for (const item of itemsWithCategoryIds) {
-                const cat = item.category || selectedCategoryName;
-                const itemAmt = item.proratedTotal || item.price || 0;
-                if (!catWeights[cat]) {
-                    catWeights[cat] = { total: 0, categoryId: item.categoryId };
-                }
-                catWeights[cat].total += itemAmt;
-                if (!catWeights[cat].categoryId && item.categoryId) {
-                    catWeights[cat].categoryId = item.categoryId;
-                }
-            }
-
-            const sortedDominant = Object.entries(catWeights).sort((a, b) => b[1].total - a[1].total);
-            const dominantCategoryName = sortedDominant[0]?.[0] || selectedCategoryName;
-            const dominantCategoryId = sortedDominant[0]?.[1]?.categoryId || categories.find(c => c.name.toLowerCase() === dominantCategoryName.toLowerCase())?.id;
-
             // 2. Atomically save transaction, leaf account delta, linked friend debt_records, and contact balances via runTransaction
             const transactionId = await addTransaction({
                 userId: user.uid,
                 type: 'expense',
                 amount: finalAmount,
                 merchant: merchant || breakdown.merchant,
-                category: dominantCategoryName,
-                categoryId: dominantCategoryId,
+                category: catResolution.dominantCategoryName,
+                categoryId: catResolution.dominantCategoryId,
                 account: selectedAccount?.name || 'Cash on Hand',
                 accountId: selectedAccountId || undefined,
                 date: date ? new Date(`${date}T12:00:00`) : new Date(),
                 note: noteText,
-                itemizedBreakdown: [...itemsWithCategoryIds, ...receivableItems]
+                itemizedBreakdown: [...catResolution.itemsWithCategoryIds, ...receivableItems]
             });
 
             // 3. Asynchronously upload receipt photo in background if quota allows
@@ -555,6 +535,8 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setBreakdown(null);
         setPreviewUrl(null);
         setSelectedFile(null);
+        setSelectedCategoryName('');
+        setBulkSuggestion(null);
         resetBillSplitting();
         setErrorMessage(null);
         setCompressionProgress(null);
@@ -619,7 +601,9 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 <div className="receipt-modal-content">
                     {/* Error Banner */}
                     {errorMessage && (
-                        <div style={{
+                        <div
+                            role="alert"
+                            style={{
                             padding: '12px 16px',
                             background: '#FEF2F2',
                             border: '1px solid #F87171',
@@ -877,7 +861,10 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                     <label>Category</label>
                                     <Combobox
                                         value={selectedCategoryName}
-                                        onChange={(val, opt) => setSelectedCategoryName(opt?.label || val)}
+                                        onChange={(val, opt) => {
+                                            setSelectedCategoryName(opt?.label || val);
+                                            setErrorMessage(null);
+                                        }}
                                         options={receiptCategoryOptions}
                                         placeholder="Select or type category..."
                                         hasCreateAction={true}

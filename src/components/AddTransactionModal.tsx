@@ -49,7 +49,9 @@ import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { resolveNumericDraft } from '../utils/mathExpression';
 import { MathNumericInput } from './MathNumericInput';
 import {
+    buildSplitReceivableToggleUpdates,
     createEmptyDraftRow,
+    createInitialSplitsForRow,
     findMatchingCategory,
     isDraftRowUntouched,
     isTransactableLeafAccount,
@@ -283,14 +285,6 @@ export default function AddTransactionModal({
         const flattened = flattenCategoryTree(
             buildCategoryTree(categoriesList, { filterType: 'expense' })
         );
-        if (flattened.length === 0) {
-            return [
-                { id: 'Food & Dining', label: 'Food & Dining' },
-                { id: 'Transportation', label: 'Transportation' },
-                { id: 'Housing & Rent', label: 'Housing & Rent' },
-                { id: 'Utilities & Bills', label: 'Utilities & Bills' },
-            ];
-        }
         return flattened.map(catItem => {
             const hierarchy = catItem.depth > 0
                 ? resolveCategoryHierarchyPath({
@@ -344,13 +338,6 @@ export default function AddTransactionModal({
         const flattened = flattenCategoryTree(
             buildCategoryTree(categoriesList, { filterType: 'income' })
         );
-        if (flattened.length === 0) {
-            return [
-                { id: 'Salary / Income', label: 'Salary / Income' },
-                { id: 'Freelance & Consulting', label: 'Freelance & Consulting' },
-                { id: 'Investment Returns', label: 'Investment Returns' }
-            ];
-        }
         return flattened.map(catItem => {
             const hierarchy = catItem.depth > 0
                 ? resolveCategoryHierarchyPath({
@@ -585,99 +572,12 @@ export default function AddTransactionModal({
             let initialSplits = r.splits || [];
 
             if (expanding && initialSplits.length === 0) {
-                const totalAmt = resolveNumericDraft(r.amount, { decimals: 2, allowNegative: false }) ?? NaN;
-                const split1Amt = !isNaN(totalAmt) && totalAmt > 0 ? (Math.round(totalAmt * 100) / 100).toString() : '';
-
-                if (r.type === 'transfer') {
-                    initialSplits = [
-                        {
-                            id: generateClientId(),
-                            category: 'Transfer',
-                            amount: split1Amt,
-                            notes: '',
-                            isReceivable: false,
-                            toAccountId: r.toAccountId || '',
-                            toAccount: r.toAccount || ''
-                        },
-                        {
-                            id: generateClientId(),
-                            category: 'Transfer',
-                            amount: '',
-                            notes: '',
-                            isReceivable: false,
-                            toAccountId: '',
-                            toAccount: ''
-                        }
-                    ];
-                } else if (r.type === 'debt') {
-                    const effectiveDebtType = r.debtType || 'receivable';
-                    initialSplits = [
-                        {
-                            id: generateClientId(),
-                            category: 'Account Receivable',
-                            amount: split1Amt,
-                            notes: '',
-                            isReceivable: true,
-                            debtType: effectiveDebtType,
-                            contactId: r.contactId || '',
-                            contactName: r.contactName || ''
-                        },
-                        {
-                            id: generateClientId(),
-                            category: 'Account Receivable',
-                            amount: '',
-                            notes: '',
-                            isReceivable: true,
-                            debtType: effectiveDebtType,
-                            contactId: '',
-                            contactName: ''
-                        }
-                    ];
-                } else if (r.type === 'income') {
-                    initialSplits = [
-                        {
-                            id: generateClientId(),
-                            category: r.category || 'Salary / Income',
-                            categoryId: r.categoryId || '',
-                            amount: split1Amt,
-                            notes: '',
-                            isReceivable: false
-                        },
-                        {
-                            id: generateClientId(),
-                            category: '',
-                            categoryId: '',
-                            amount: '',
-                            notes: '',
-                            isReceivable: false
-                        }
-                    ];
-                } else {
-                    initialSplits = [
-                        {
-                            id: generateClientId(),
-                            category: r.category || 'Food & Dining',
-                            categoryId: r.categoryId || '',
-                            amount: split1Amt,
-                            isReceivable: false,
-                            contactId: '',
-                            contactName: ''
-                        },
-                        {
-                            id: generateClientId(),
-                            category: '',
-                            categoryId: '',
-                            amount: '',
-                            isReceivable: false,
-                            contactId: '',
-                            contactName: ''
-                        }
-                    ];
-                }
+                initialSplits = createInitialSplitsForRow(r, generateClientId);
             }
 
             const updatedErrors = { ...r.errors };
             delete updatedErrors.splits;
+            delete updatedErrors.category;
             return syncUntouchedTransactionDetails({
                 ...r,
                 isSplitExpanded: expanding,
@@ -705,6 +605,7 @@ export default function AddTransactionModal({
             });
             const updatedErrors = { ...r.errors };
             delete updatedErrors.splits;
+            delete updatedErrors.category;
             return syncUntouchedTransactionDetails({ ...r, splits: updatedSplits, errors: updatedErrors });
         }));
     }, [isEditMode, settledDebtById]);
@@ -1219,7 +1120,8 @@ export default function AddTransactionModal({
                                                             });
                                                         }}
                                                         options={row.type === 'income' ? incomeCategoryOptions : expenseCategoryOptions}
-                                                        placeholder="Select category..."
+                                                        placeholder="Select or type category..."
+                                                        emptyMessage="No categories yet. Type a name to create one."
                                                         hasError={!!row.errors.category}
                                                         hasCreateAction={true}
                                                         onCreate={(name) => handleCreateCategory(row.rowId, row.type === 'income' ? 'income' : 'expense', name)}
@@ -1513,7 +1415,8 @@ export default function AddTransactionModal({
                                                                                 });
                                                                             }}
                                                                             options={incomeCategoryOptions}
-                                                                            placeholder="Income category..."
+                                                                            placeholder="Select or type category..."
+                                                                            emptyMessage="No categories yet. Type a name to create one."
                                                                             hasCreateAction={true}
                                                                             onCreate={(name) => handleCreateCategory(row.rowId, 'income', name)}
                                                                             createPromptPrefix="Create category"
@@ -1710,7 +1613,8 @@ export default function AddTransactionModal({
                                                                                 });
                                                                             }}
                                                                             options={expenseCategoryOptions}
-                                                                            placeholder="Split category..."
+                                                                            placeholder="Select or type category..."
+                                                                            emptyMessage="No categories yet. Type a name to create one."
                                                                             hasCreateAction={true}
                                                                             onCreate={(name) => handleCreateCategory(row.rowId, 'expense', name)}
                                                                             createPromptPrefix="Create category"
@@ -1736,10 +1640,11 @@ export default function AddTransactionModal({
                                                                             type="checkbox"
                                                                             checked={split.isReceivable}
                                                                             disabled={isSplitSettled}
-                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, {
-                                                                                isReceivable: e.target.checked,
-                                                                                category: e.target.checked ? 'Account Receivable' : (row.category || 'Food & Dining')
-                                                                            })}
+                                                                            onChange={(e) => handleUpdateSplit(
+                                                                                row.rowId,
+                                                                                split.id,
+                                                                                buildSplitReceivableToggleUpdates(e.target.checked)
+                                                                            )}
                                                                         />
                                                                         <span>Paid for someone</span>
                                                                     </label>

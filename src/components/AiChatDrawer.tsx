@@ -29,6 +29,7 @@ import type { Account } from '../firebase/db';
 import { api, ApiError, type StagedActionDto } from '../services/api';
 
 import { getLeafAccounts } from '../utils/accountHierarchy';
+import { resolveCopilotReceiptStaging } from '../utils/validators';
 import { buildVoiceHints } from '../utils/voiceHints';
 import { AI_MODEL_DISPLAY_NAME } from '../constants/ai';
 
@@ -550,9 +551,12 @@ export default function AiChatDrawer({
 
             const breakdown = res.breakdown;
             const curr = breakdown.currency === 'USD' ? '$' : '₱';
-            const itemsList = (breakdown.items || []).map(item => 
-                `- **${item.name}** (${item.quantity}x @ ${curr}${item.unitPrice.toFixed(2)}) → **${curr}${item.totalPrice.toFixed(2)}** *[${item.suggestedCategory}]*`
-            ).join('\n');
+            const itemsList = (breakdown.items || []).map(item => {
+                const categoryTag = item.suggestedCategory?.trim()
+                    ? ` *[${item.suggestedCategory.trim()}]*`
+                    : ' *[Uncategorized]*';
+                return `- **${item.name}** (${item.quantity}x @ ${curr}${item.unitPrice.toFixed(2)}) → **${curr}${item.totalPrice.toFixed(2)}**${categoryTag}`;
+            }).join('\n');
 
             const baseMarkdown = `### 🧾 Receipt Extracted: **${breakdown.merchant || 'Store'}**
 **Date:** ${breakdown.date || 'Today'}  
@@ -561,13 +565,13 @@ export default function AiChatDrawer({
 ${itemsList ? `**Line Items:**\n${itemsList}\n\n` : ''}**Subtotal:** ${curr}${breakdown.subtotal?.toFixed(2) || '0.00'}  
 ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)}  \n` : ''}${breakdown.tax ? `**Tax (VAT):** ${curr}${breakdown.tax.toFixed(2)}  \n` : ''}${breakdown.serviceCharge ? `**Service Charge:** ${curr}${breakdown.serviceCharge.toFixed(2)}  \n` : ''}**Grand Total:** **${curr}${breakdown.total?.toFixed(2) || '0.00'}**`;
 
-            const suggestedCategory = breakdown.items?.[0]?.suggestedCategory?.trim();
-            const matchedCategory = suggestedCategory
-                ? categories.find(c => c.name.toLowerCase() === suggestedCategory.toLowerCase())
-                : undefined;
-            const category = matchedCategory?.name;
+            const stagingResolution = resolveCopilotReceiptStaging({
+                items: breakdown.items || [],
+                categories
+            });
 
-            if (category) {
+            if (stagingResolution.canAutoStage && stagingResolution.dominantCategoryName) {
+                const category = stagingResolution.dominantCategoryName;
                 const accountDisplayName = getAccountDisplayName(selectedAccount, accounts);
                 const markdown = `${baseMarkdown}\n\n*I have staged this transaction for you. Please confirm to record it in your ledger:*`;
 
@@ -577,12 +581,9 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                     merchant: breakdown.merchant || 'Receipt Expense',
                     date: breakdown.date || new Date().toISOString().split('T')[0],
                     category,
+                    ...(stagingResolution.dominantCategoryId ? { categoryId: stagingResolution.dominantCategoryId } : {}),
                     account: accountDisplayName,
-                    itemizedBreakdown: (breakdown.items || []).map(item => ({
-                        name: item.name,
-                        price: item.totalPrice,
-                        category: item.suggestedCategory
-                    }))
+                    itemizedBreakdown: stagingResolution.itemizedBreakdown
                 };
 
                 const stageRes = await api.stageAction({
@@ -601,7 +602,10 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
 
                 setMessages([...updatedMessages, modelMessage]);
             } else {
-                const markdown = `${baseMarkdown}\n\n*I couldn't match this receipt to one of your categories. Reply with the category (and I'll stage it for confirmation).*`;
+                const missingPrompt = stagingResolution.unmatchedItemNames.length > 0
+                    ? `I couldn't match all receipt items to your categories (${stagingResolution.unmatchedItemNames.join(', ')}). Reply with the category for the missing item(s) and I'll stage it for confirmation.`
+                    : `I couldn't match this receipt to one of your categories. Reply with the category (and I'll stage it for confirmation).`;
+                const markdown = `${baseMarkdown}\n\n*${missingPrompt}*`;
 
                 const modelMessage: Message = {
                     role: 'model',

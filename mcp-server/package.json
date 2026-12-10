@@ -11,7 +11,7 @@
     "evals": "tsx src/test-evals.ts --tier smoke",
     "evals:domain": "tsx src/test-evals.ts --domain",
     "evals:all": "tsx src/test-evals.ts --all",
-    "test:unit": "tsx src/analytics/test-analytics.ts && tsx src/tests/test-contacts-debts.ts && tsx src/tests/anti-abuse.test.ts && tsx src/tests/test-staging.ts && tsx src/tests/test-transactions-lifecycle.ts && tsx src/tests/test-voice-transcription.ts && tsx src/tests/test-tool-registry.ts && tsx src/tests/test-agent-boot.ts && tsx src/tests/test-eval-helpers.ts",
+    "test:unit": "tsx src/analytics/test-analytics.ts && tsx src/tests/test-contacts-debts.ts && tsx src/tests/anti-abuse.test.ts && tsx src/tests/test-staging.ts && tsx src/tests/test-transactions-lifecycle.ts && tsx src/tests/test-voice-transcription.ts && tsx src/tests/test-tool-registry.ts && tsx src/tests/test-agent-boot.ts && tsx src/tests/test-eval-helpers.ts && tsx src/tests/test-category-defaults.ts",
     "test:security": "tsx src/tests/anti-abuse.test.ts",
     "reset:usage": "tsx src/scripts/reset-usage.ts"
   },
