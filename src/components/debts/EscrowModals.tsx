@@ -411,11 +411,14 @@ export function PayPoolBillModal({
 
         setIsSubmitting(true);
         try {
-            await paySubscriptionPoolBill(user.uid, { poolId: pool.id, accountId, date: date ? new Date(date) : undefined, note: note.trim() || undefined });
+            const result = await paySubscriptionPoolBill(user.uid, {
+                poolId: pool.id,
+                accountId,
+                date: date ? new Date(date) : undefined,
+                note: note.trim() || undefined
+            });
             if (onSaved) await onSaved();
-            if (preview) {
-                onBillPaid?.(formatBillPaidFeedback(pool.name, pool.monthlyCost, preview));
-            }
+            onBillPaid?.(formatBillPaidFeedback(result.poolName, result.billAmount, result.drawdown));
             setIsOpen(false);
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : 'Failed to pay bill.');

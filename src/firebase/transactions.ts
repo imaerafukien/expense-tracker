@@ -56,6 +56,7 @@ import {
     type PreparedInvestmentReversal
 } from './investments';
 import { assertSafeInvestmentTransactionUpdate } from '../utils/investmentLedger.ts';
+import { assertSafeEscrowTransactionUpdate } from '../utils/escrowAccounting.ts';
 import {
     assertSafeTransferFeeTransactionUpdate,
     isTransferFeeLeg,
@@ -668,6 +669,7 @@ export async function updateTransaction(
             const oldTx = txSnap.data() as Transaction;
             assertSafeInvestmentTransactionUpdate(oldTx, updates);
             assertSafeTransferFeeTransactionUpdate(oldTx, updates);
+            assertSafeEscrowTransactionUpdate(oldTx, updates);
             const isRepayment = isDebtRepaymentTransaction(oldTx);
             let preparedSettlementUpdate: PreparedDebtSettlementUpdate | null = null;
 

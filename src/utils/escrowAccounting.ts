@@ -912,3 +912,85 @@ export function formatBillPaidFeedback(
         message
     };
 }
+
+/**
+ * @purpose Enforces structural immutability on updates targeting subscription escrow transactions
+ *          (advance deposits, early-exit refunds, and master bill drawdowns).
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ *
+ * @invariant 1. Escrow-linked transactions cannot alter `type`, `amount` (>0.005), `accountId`, `toAccountId`, or `categorySplits`.
+ * @invariant 2. Deposit and refund financing transactions cannot change `category` or `categoryId` away from `'Subscription Escrow'`.
+ *
+ * @sideEffects Pure validation guard; throws descriptive Error directing users to Shared Pools reversal.
+ *
+ * @whyNot Allowing direct Home edits to escrow cash legs: Home transaction updates do not synchronize `subscription_pools`,
+ *         `escrow_entries`, or shortfall `debt_records`, which would break GAAP Unearned Revenue and Receivables parity.
+ */
+export function assertSafeEscrowTransactionUpdate(
+    oldTx: Partial<Pick<Transaction, 'type' | 'amount' | 'accountId' | 'toAccountId' | 'category' | 'categoryId' | 'escrowPoolId' | 'escrowEntryId' | 'escrowEntryType'>>,
+    updates: {
+        type?: string;
+        amount?: number;
+        accountId?: string;
+        toAccountId?: string;
+        category?: string;
+        categoryId?: string;
+        categorySplits?: unknown[];
+    }
+): void {
+    const isEscrowLinked = Boolean(
+        oldTx.escrowPoolId ||
+        oldTx.escrowEntryId ||
+        oldTx.escrowEntryType ||
+        oldTx.category === ESCROW_CATEGORY_NAME
+    );
+    if (!isEscrowLinked) {
+        return;
+    }
+
+    if (updates.type !== undefined && updates.type !== oldTx.type) {
+        throw new Error(
+            'Cannot change the transaction type of a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+    if (
+        updates.amount !== undefined &&
+        Math.abs(round2(updates.amount) - round2(Number(oldTx.amount || 0))) > 0.005
+    ) {
+        throw new Error(
+            'Cannot change the amount of a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+    if (updates.accountId !== undefined && (updates.accountId || '') !== (oldTx.accountId || '')) {
+        throw new Error(
+            'Cannot change the account of a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+    if (updates.toAccountId !== undefined && (updates.toAccountId || '') !== (oldTx.toAccountId || '')) {
+        throw new Error(
+            'Cannot change the destination account of a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+    if (updates.categorySplits !== undefined && updates.categorySplits.length > 0) {
+        throw new Error(
+            'Cannot add category splits to a subscription escrow transaction. Revert and re-record via Shared Pools instead.'
+        );
+    }
+
+    const isDepositOrRefund =
+        oldTx.escrowEntryType === 'deposit' ||
+        oldTx.escrowEntryType === 'refund' ||
+        (!oldTx.escrowEntryType && oldTx.category === ESCROW_CATEGORY_NAME);
+
+    if (isDepositOrRefund) {
+        if (updates.category !== undefined && updates.category !== ESCROW_CATEGORY_NAME) {
+            throw new Error(
+                "Cannot change the category of an escrow deposit or refund transaction from 'Subscription Escrow'."
+            );
+        }
+        if (updates.categoryId !== undefined && (updates.categoryId || '') !== (oldTx.categoryId || '')) {
+            throw new Error('Cannot change the category of an escrow deposit or refund transaction.');
+        }
+    }
+}

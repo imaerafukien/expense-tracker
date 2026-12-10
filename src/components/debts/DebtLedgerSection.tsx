@@ -49,7 +49,10 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
 
     const handleDeleteDebt = async (record: DebtRecord) => {
         if (!user || !record.id) return;
-        if (isEscrowShortfallDebt(record)) return;
+        if (isEscrowShortfallDebt(record)) {
+            alert('Cannot directly delete a subscription shortfall debt. Revert the master bill in Shared Pools -> History or delete the master subscription bill transaction in Home to undo it atomically.');
+            return;
+        }
         const confirmMsg = record.transactionId
             ? `Delete this ${record.type === 'receivable' ? 'receivable' : 'payable'} of ${formatCurrency(record.amount)}? This will also revert the linked account balance.`
             : `Delete this ${record.type === 'receivable' ? 'receivable' : 'payable'} of ${formatCurrency(record.amount)}?`;
@@ -180,7 +183,7 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
                                                         ? 'System-locked: revert the master bill in Shared Pools -> History or delete it in Home to remove this shortfall debt.'
                                                         : 'Delete debt record'}
                                                     aria-disabled={isShortfall}
-                                                    disabled={isShortfall || deletingDebtId === record.id}
+                                                    disabled={deletingDebtId === record.id}
                                                     onClick={() => handleDeleteDebt(record)}
                                                 >
                                                     <Trash2 size={14} />

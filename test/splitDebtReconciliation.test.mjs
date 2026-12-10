@@ -793,6 +793,25 @@ test('10. Non-Split linkedDebtRecordIds Preservation (4A: itemizedBreakdown & Es
             { id: 'd_rcpt', debtData: { contactId: 'c_a', contactName: 'Alice', type: 'receivable', amount: 500, amountSettled: 0, remainingAmount: 500, status: 'pending', accountId: 'acc_bpi_cc', accountName: 'BPI CC', isSplitItem: true } }
         ]
     }), /Cannot change transaction type on a transaction with linked receipt or escrow debt records/);
+
+    // (e) Escrow bill_drawdown must NEVER emit sync_account_only writes onto shortfall debts (with or without categorySplits key)
+    const escrowAccountChangeA = planSplitDebtReconciliation({
+        oldTx: escrowTx,
+        updates: { accountId: 'acc_bpi', account: 'BPI Savings', categorySplits: undefined },
+        oldSplitDebtItems: escrowItems,
+        resolvedAccountName: 'BPI Savings'
+    });
+    assert.strictEqual(escrowAccountChangeA.mode, 'preserve_non_split');
+    assert.strictEqual(escrowAccountChangeA.updateInPlace.length, 0);
+
+    const escrowAccountChangeB = planSplitDebtReconciliation({
+        oldTx: escrowTx,
+        updates: { accountId: 'acc_bpi', account: 'BPI Savings' },
+        oldSplitDebtItems: escrowItems,
+        resolvedAccountName: 'BPI Savings'
+    });
+    assert.strictEqual(escrowAccountChangeB.mode, 'preserve_non_split');
+    assert.strictEqual(escrowAccountChangeB.updateInPlace.length, 0);
 });
 
 test('11. Collapse Splits Behavior: Allowed for Unsettled Splits, Rejected for Settled Splits', () => {

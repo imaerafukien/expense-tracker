@@ -251,8 +251,7 @@
     padding: 1rem;
 }
 
-.modal-card,
-.modal-content {
+.modal-backdrop .modal-card {
     background: var(--canvas-subtle, #161b22);
     border: 1px solid var(--border-default, #30363d);
     border-radius: 8px;
@@ -263,7 +262,7 @@
     box-shadow: 0 16px 32px rgba(0, 0, 0, 0.5);
 }
 
-.modal-header {
+.modal-backdrop .modal-header {
     padding: 0.85rem 1.25rem;
     border-bottom: 1px solid var(--border-default, #30363d);
     display: flex;
@@ -271,7 +270,7 @@
     align-items: center;
 }
 
-.modal-header h3 {
+.modal-backdrop .modal-header h3 {
     font-size: 1.05rem;
     font-weight: 600;
     margin: 0;
@@ -298,7 +297,7 @@
     background: rgba(255, 255, 255, 0.08);
 }
 
-.modal-body {
+.modal-backdrop .modal-body {
     padding: 1rem 1.25rem;
     display: flex;
     flex-direction: column;
@@ -359,7 +358,7 @@
     outline: none;
 }
 
-.modal-footer {
+.modal-backdrop .modal-footer {
     padding: 0.75rem 1.25rem;
     border-top: 1px solid var(--border-default, #30363d);
     display: flex;
@@ -634,7 +633,7 @@
     color: var(--fg-default, #f0f6fc);
 }
 
-.modal-card.wide-modal {
+.modal-backdrop .modal-card.wide-modal {
     max-width: 680px;
 }
 
@@ -1109,9 +1108,8 @@
         overflow-y: auto;
     }
 
-    .modal-card,
-    .modal-content,
-    .modal-card.wide-modal {
+    .modal-backdrop .modal-card,
+    .modal-backdrop .modal-card.wide-modal {
         width: 100%;
         max-width: 100%;
         box-sizing: border-box;
@@ -1119,16 +1117,16 @@
         margin: auto 0;
     }
 
-    .modal-header {
+    .modal-backdrop .modal-header {
         padding: 0.7rem 0.9rem;
     }
 
-    .modal-body {
+    .modal-backdrop .modal-body {
         padding: 0.75rem 0.9rem;
         gap: 0.55rem;
     }
 
-    .modal-footer {
+    .modal-backdrop .modal-footer {
         padding: 0.65rem 0.9rem;
     }
 

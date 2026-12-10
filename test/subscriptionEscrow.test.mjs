@@ -26,6 +26,7 @@ import {
     isEscrowShortfallDebt,
     assertDebtRecordDeletable,
     assertDebtRecordUpdateAllowed,
+    assertSafeEscrowTransactionUpdate,
     formatBillPaidFeedback
 } from '../src/utils/escrowAccounting.ts';
 import { canDeleteContactSafely } from '../src/firebase/helpers.ts';
@@ -749,6 +750,23 @@ test('17. CSS Cascade & Mobile Overflow Containment Check (DebtTrackerPage.css)'
     // Also verify .modal-card base rule appears before @media (max-width: 540px)
     const modalCardBaseIdx = css.indexOf('.modal-card');
     assert.ok(modalCardBaseIdx !== -1 && modalCardBaseIdx < mobileIdx);
+
+    // F2 [P2]: Zero unscoped .modal-content / .modal-header / .modal-body / .modal-footer / .modal-card rules
+    assert.strictEqual(
+        /\.modal-content\b/.test(css),
+        false,
+        'DebtTrackerPage.css must not style .modal-content (cross-route leak into AddTransactionModal)'
+    );
+
+    const unscopedModalChrome = /(?:^|[},\s])(\.modal-(?:header|body|footer|card))\b/gm;
+    const matches = [...css.matchAll(unscopedModalChrome)];
+    for (const m of matches) {
+        const before = css.slice(Math.max(0, m.index - 32), m.index);
+        assert.ok(
+            before.includes('.modal-backdrop'),
+            `Expected ${m[1]} to be scoped under .modal-backdrop (found before: "${before.trim()}")`
+        );
+    }
 });
 
 test('18. Backend Guard Contracts & SPECS.md F16 Alignment', () => {
@@ -768,4 +786,71 @@ test('18. Backend Guard Contracts & SPECS.md F16 Alignment', () => {
     const specsSrc = fs.readFileSync(path.resolve('SPECS.md'), 'utf-8');
     assert.match(specsSrc, /system-lock/i);
     assert.match(specsSrc, /notes.*dueDate|due date/i);
+});
+
+test('19. assertSafeEscrowTransactionUpdate blocks structural mutations on escrow transactions (F1)', () => {
+    const billTx = {
+        type: 'expense',
+        amount: 384,
+        accountId: 'acc_bpi',
+        category: 'Subscriptions',
+        escrowPoolId: 'pool_1',
+        escrowEntryId: 'entry_1',
+        escrowEntryType: 'bill_drawdown'
+    };
+
+    // Metadata-only updates are allowed
+    assert.doesNotThrow(() => assertSafeEscrowTransactionUpdate(billTx, { note: 'Updated memo', merchant: 'YouTube' }));
+    assert.doesNotThrow(() => assertSafeEscrowTransactionUpdate(billTx, { amount: 384, accountId: 'acc_bpi', type: 'expense' }));
+
+    // Structural mutations are rejected
+    assert.throws(() => assertSafeEscrowTransactionUpdate(billTx, { type: 'transfer' }), /Cannot change the transaction type/);
+    assert.throws(() => assertSafeEscrowTransactionUpdate(billTx, { amount: 500 }), /Cannot change the amount/);
+    assert.throws(() => assertSafeEscrowTransactionUpdate(billTx, { accountId: 'acc_gcash' }), /Cannot change the account/);
+    assert.throws(() => assertSafeEscrowTransactionUpdate(billTx, { toAccountId: 'acc_dest' }), /Cannot change the destination account/);
+    assert.throws(
+        () => assertSafeEscrowTransactionUpdate(billTx, { categorySplits: [{ category: 'Food', amount: 384 }] }),
+        /Cannot add category splits/
+    );
+
+    // Deposit / refund category immutability
+    const depositTx = {
+        type: 'income',
+        amount: 384,
+        accountId: 'acc_bpi',
+        category: 'Subscription Escrow',
+        categoryId: 'cat_escrow',
+        escrowPoolId: 'pool_1',
+        escrowEntryType: 'deposit'
+    };
+    assert.throws(() => assertSafeEscrowTransactionUpdate(depositTx, { category: 'Salary' }), /Subscription Escrow/);
+    assert.throws(() => assertSafeEscrowTransactionUpdate(depositTx, { categoryId: 'cat_other' }), /Cannot change the category/);
+
+    // Non-escrow transaction passes untouched
+    assert.doesNotThrow(() => assertSafeEscrowTransactionUpdate({ type: 'expense', amount: 100, accountId: 'a1' }, { amount: 200 }));
+});
+
+test('20. Outcome-Review Fix Contracts (F1, F3, F4, F5)', () => {
+    const webTxSrc = fs.readFileSync(path.resolve('src/firebase/transactions.ts'), 'utf-8');
+    assert.ok(webTxSrc.includes('assertSafeEscrowTransactionUpdate(oldTx, updates)'));
+
+    const debtsSrc = fs.readFileSync(path.resolve('src/firebase/debts.ts'), 'utf-8');
+    assert.match(debtsSrc, /!isEscrowShortfallDebt\(debt\)\s*&&\s*amountSettled\s*<=\s*0\.005/);
+
+    const poolsSrc = fs.readFileSync(path.resolve('src/firebase/subscriptionPools.ts'), 'utf-8');
+    assert.match(poolsSrc, /billAmount:\s*number/);
+    assert.match(poolsSrc, /poolName:\s*string/);
+    assert.match(poolsSrc, /drawdown:\s*MasterBillDrawdownResult/);
+
+    const modalsSrc = fs.readFileSync(path.resolve('src/components/debts/EscrowModals.tsx'), 'utf-8');
+    assert.ok(modalsSrc.includes('formatBillPaidFeedback(result.poolName, result.billAmount, result.drawdown)'));
+
+    const poolsSectionSrc = fs.readFileSync(path.resolve('src/components/debts/SubscriptionPoolsSection.tsx'), 'utf-8');
+    assert.strictEqual(poolsSectionSrc.includes('!isHistoryExpanded && entries.length === 0'), false);
+    assert.ok(poolsSectionSrc.includes('pool.updatedAt'));
+    assert.ok(poolsSectionSrc.includes('pool.totalEscrowBalance'));
+
+    const ledgerSrc = fs.readFileSync(path.resolve('src/components/debts/DebtLedgerSection.tsx'), 'utf-8');
+    assert.match(ledgerSrc, /if\s*\(isEscrowShortfallDebt\(record\)\)\s*\{\s*alert\(/);
+    assert.ok(ledgerSrc.includes('disabled={deletingDebtId === record.id}'));
 });

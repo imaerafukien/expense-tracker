@@ -63,7 +63,8 @@ import {
     reverseEscrowLedgerEffect,
     executePaySubscriptionPoolBill,
     type EscrowBillStoreAdapter,
-    type EscrowDocRef
+    type EscrowDocRef,
+    type MasterBillDrawdownResult
 } from '../utils/escrowAccounting';
 
 /**
@@ -554,13 +555,23 @@ export function createFirestoreEscrowBillAdapter(
 export const paySubscriptionPoolBill = async (
     userId: string,
     params: PaySubscriptionPoolBillParams
-): Promise<{ entryId: string; transactionId: string; shortfallDebtIds: string[] }> => {
+): Promise<{
+    entryId: string;
+    transactionId: string;
+    shortfallDebtIds: string[];
+    billAmount: number;
+    poolName: string;
+    drawdown: MasterBillDrawdownResult;
+}> => {
     const adapter = createFirestoreEscrowBillAdapter(db, userId);
     const result = await executePaySubscriptionPoolBill(adapter, userId, params);
     return {
         entryId: result.entryId,
         transactionId: result.transactionId,
-        shortfallDebtIds: result.shortfallDebtIds
+        shortfallDebtIds: result.shortfallDebtIds,
+        billAmount: result.billAmount,
+        poolName: result.poolName,
+        drawdown: result.drawdown
     };
 };
 

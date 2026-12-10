@@ -10,7 +10,7 @@
  * @sideEffects Subscribes to escrow entries when pool history accordion is expanded; triggers modal handles and deletions.
  */
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
     PlusCircle,
     CreditCard,
@@ -82,7 +82,7 @@ function PoolCard({
     const [isLoadingHistory, setIsLoadingHistory] = useState(false);
     const [revertingId, setRevertingId] = useState<string | null>(null);
 
-    const loadHistory = async () => {
+    const loadHistory = useCallback(async () => {
         if (!user || !pool.id) return;
         setIsLoadingHistory(true);
         try {
@@ -93,13 +93,27 @@ function PoolCard({
         } finally {
             setIsLoadingHistory(false);
         }
-    };
+    }, [user, pool.id]);
+
+    const prevRefreshKeyRef = useRef<string>('');
+    useEffect(() => {
+        const refreshKey = `${String(pool.updatedAt ?? '')}|${pool.totalEscrowBalance ?? 0}`;
+        if (!isHistoryExpanded) {
+            prevRefreshKeyRef.current = refreshKey;
+            return;
+        }
+        if (prevRefreshKeyRef.current && prevRefreshKeyRef.current !== refreshKey) {
+            void loadHistory();
+        }
+        prevRefreshKeyRef.current = refreshKey;
+    }, [isHistoryExpanded, pool.updatedAt, pool.totalEscrowBalance, loadHistory]);
 
     const toggleHistory = () => {
-        if (!isHistoryExpanded && entries.length === 0) {
-            loadHistory();
+        const nextExpanded = !isHistoryExpanded;
+        if (nextExpanded) {
+            void loadHistory();
         }
-        setIsHistoryExpanded(!isHistoryExpanded);
+        setIsHistoryExpanded(nextExpanded);
     };
 
     const handleRevert = async (entry: EscrowLedgerEntry) => {
