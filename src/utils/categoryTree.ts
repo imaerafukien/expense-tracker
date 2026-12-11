@@ -63,6 +63,29 @@ export interface CategoryFilterableTransactionLike {
     }>;
 }
 
+/**
+ * @purpose Structural transaction shape accepted by the FormulaBar full-text and split-leg search matcher.
+ */
+export interface SearchableTransactionLike extends Omit<CategoryFilterableTransactionLike, 'categorySplits'> {
+    merchant?: string;
+    investmentHoldingName?: string;
+    transactionDetails?: string;
+    note?: string;
+    account?: string;
+    toAccount?: string;
+    contactName?: string;
+    amount: number;
+    categorySplits?: ReadonlyArray<{
+        category?: string;
+        categoryId?: string;
+        isReceivable?: boolean;
+        transactionDetails?: string;
+        notes?: string;
+        contactName?: string;
+        toAccount?: string;
+    }>;
+}
+
 const SYNTHETIC_CATEGORY_LABELS = new Set<string>([
     'transfer',
     'debt / receivable',
@@ -583,6 +606,54 @@ export function matchesCategorySearchQuery(
             if (
                 splitResolved.fullPath.toLowerCase().includes(q) ||
                 splitResolved.fullPath.toLowerCase().includes(normQ)
+            ) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/**
+ * @purpose Checks whether a FormulaBar search query matches a transaction's parent metadata,
+ *          resolved category hierarchy (via matchesCategorySearchQuery), or any split leg's
+ *          transactionDetails, notes, contactName, or destination account.
+ *
+ * @primitive CategoryTree (Domain: EXP)
+ * @invariant Preserves matchesCategorySearchQuery() semantics untouched for category-only predicates.
+ * @sideEffects Pure evaluation; zero mutations.
+ */
+export function matchesTransactionSearchQuery(
+    tx: SearchableTransactionLike,
+    query: string,
+    categories: readonly CategoryHierarchyRef[]
+): boolean {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+
+    if (
+        (tx.merchant && tx.merchant.toLowerCase().includes(q)) ||
+        (tx.investmentHoldingName && tx.investmentHoldingName.toLowerCase().includes(q)) ||
+        (tx.transactionDetails && tx.transactionDetails.toLowerCase().includes(q)) ||
+        (tx.note && tx.note.toLowerCase().includes(q)) ||
+        (tx.account && tx.account.toLowerCase().includes(q)) ||
+        (tx.toAccount && tx.toAccount.toLowerCase().includes(q)) ||
+        (tx.contactName && tx.contactName.toLowerCase().includes(q)) ||
+        (tx.category && tx.category.toLowerCase().includes(q)) ||
+        tx.amount.toString().includes(q) ||
+        matchesCategorySearchQuery(tx, query, categories)
+    ) {
+        return true;
+    }
+
+    if (tx.categorySplits && tx.categorySplits.length > 0) {
+        for (const split of tx.categorySplits) {
+            if (
+                (split.transactionDetails && split.transactionDetails.toLowerCase().includes(q)) ||
+                (split.notes && split.notes.toLowerCase().includes(q)) ||
+                (split.contactName && split.contactName.toLowerCase().includes(q)) ||
+                (split.toAccount && split.toAccount.toLowerCase().includes(q))
             ) {
                 return true;
             }

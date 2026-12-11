@@ -743,6 +743,10 @@
 
 .split-panel {
     grid-column: 1 / -1;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: visible;
     background: rgba(15, 23, 42, 0.5);
     border: 1px solid rgba(99, 102, 241, 0.25);
     border-radius: 0.5rem;
@@ -751,6 +755,11 @@
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
+}
+
+.split-panel:has(.combobox-dropdown) {
+    position: relative;
+    z-index: 30;
 }
 
 .split-panel-header {
@@ -792,20 +801,45 @@
 
 .split-item-row {
     display: grid;
-    grid-template-columns: minmax(180px, 1.6fr) 150px 155px minmax(180px, 1.6fr) 32px;
-    align-items: center;
-    gap: 0.65rem;
-    padding: 0.45rem 0.65rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.45rem;
+    padding: 0.5rem 0.65rem;
     background: rgba(30, 41, 59, 0.4);
     border: 1px solid rgba(255, 255, 255, 0.05);
     border-radius: 0.5rem;
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
 }
 
-.split-item-row.split-item-compact {
-    grid-template-columns: minmax(180px, 1.6fr) 150px minmax(180px, 1.8fr) 32px;
+.split-item-row:has(.combobox-dropdown) {
+    position: relative;
+    z-index: 25;
 }
 
-.split-item-row > * {
+.split-item-primary {
+    display: grid;
+    grid-template-columns: minmax(140px, 1.5fr) minmax(110px, 140px) auto minmax(140px, 1.4fr) 32px;
+    align-items: center;
+    gap: 0.55rem;
+}
+
+.split-item-row.split-item-compact .split-item-primary {
+    grid-template-columns: minmax(160px, 1.7fr) minmax(120px, 160px) 32px;
+}
+
+.split-item-meta {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 0.55rem;
+    align-items: start;
+    padding-top: 0.45rem;
+    border-top: 1px dashed rgba(255, 255, 255, 0.08);
+}
+
+.split-item-row > *,
+.split-item-primary > *,
+.split-item-meta > * {
     min-width: 0;
     max-width: 100%;
     box-sizing: border-box;
@@ -819,8 +853,19 @@
     min-width: 0;
 }
 
+.split-col-details,
 .split-col-note {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
     min-width: 0;
+}
+
+.split-meta-label {
+    font-size: 0.68rem;
+    font-weight: 600;
+    color: var(--fg-muted, #8b949e);
+    line-height: 1.2;
 }
 
 .split-col-receivable {
@@ -932,6 +977,13 @@
 @media (max-width: 860px) {
     .split-item-row,
     .split-item-row.split-item-compact {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.5rem;
+    }
+
+    .split-item-primary,
+    .split-item-row.split-item-compact .split-item-primary,
+    .split-item-meta {
         grid-template-columns: minmax(0, 1fr);
         gap: 0.5rem;
     }

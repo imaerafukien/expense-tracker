@@ -10,7 +10,9 @@ import path from 'node:path';
 import {
     planSplitDebtReconciliation,
     isDebtRecordSettled,
-    signedDebtImpact
+    signedDebtImpact,
+    formatSplitDebtDescription,
+    resolveSplitDebtNotesForCreate
 } from '../src/utils/splitDebtReconciliation.ts';
 import {
     hydrateTransactionDraftRows,
@@ -980,4 +982,262 @@ test('13. Source Contracts: Guard 2 Whole-Debt Split Expansion Block, transactio
     // AddTransactionModal.css includes settled pill styles
     assert.ok(cssSrc.includes('.split-settled-lock-pill'));
     assert.ok(cssSrc.includes('.split-item-row.is-settled-locked'));
+});
+
+test('14. formatSplitDebtDescription & resolveSplitDebtNotesForCreate Precedence (AGE-58 / #68)', () => {
+    // 1. Both Details & Notes -> "Details — Notes" (U+2014 em-dash)
+    assert.strictEqual(
+        formatSplitDebtDescription({ transactionDetails: '  Hotel Room  ', notes: '  Paid upfront  ' }),
+        'Hotel Room \u2014 Paid upfront'
+    );
+    assert.strictEqual(
+        resolveSplitDebtNotesForCreate(
+            { transactionDetails: 'Hotel Room', notes: 'Paid upfront' },
+            { debtType: 'receivable', merchant: 'Marriott', category: 'Travel' }
+        ),
+        'Hotel Room \u2014 Paid upfront'
+    );
+
+    // 2. Details only -> "Details"
+    assert.strictEqual(
+        formatSplitDebtDescription({ transactionDetails: 'Hotel Room', notes: '   ' }),
+        'Hotel Room'
+    );
+    assert.strictEqual(
+        resolveSplitDebtNotesForCreate(
+            { transactionDetails: 'Hotel Room', notes: '' },
+            { debtType: 'payable', merchant: 'Marriott' }
+        ),
+        'Hotel Room'
+    );
+
+    // 3. Notes only -> "Notes"
+    assert.strictEqual(
+        formatSplitDebtDescription({ transactionDetails: undefined, notes: 'Paid upfront' }),
+        'Paid upfront'
+    );
+    assert.strictEqual(
+        resolveSplitDebtNotesForCreate(
+            { transactionDetails: ' ', notes: 'Paid upfront' },
+            { debtType: 'receivable', merchant: 'Marriott' }
+        ),
+        'Paid upfront'
+    );
+
+    // 4. Both blank -> undefined for formatSplitDebtDescription, contextual fallback for resolveSplitDebtNotesForCreate
+    assert.strictEqual(
+        formatSplitDebtDescription({ transactionDetails: '  ', notes: undefined }),
+        undefined
+    );
+    assert.strictEqual(
+        resolveSplitDebtNotesForCreate(
+            { transactionDetails: '', notes: '' },
+            { debtType: 'receivable', merchant: 'Shopwise', category: 'Groceries' }
+        ),
+        'Split expense: Shopwise'
+    );
+    assert.strictEqual(
+        resolveSplitDebtNotesForCreate(
+            {},
+            { debtType: 'payable', category: 'Loans' }
+        ),
+        'Split debt: Loans'
+    );
+    assert.strictEqual(
+        resolveSplitDebtNotesForCreate(
+            {},
+            { debtType: 'receivable' }
+        ),
+        'Split expense: Receipt'
+    );
+});
+
+test('15. Settled L3 Split Details & Notes Edits vs Financial Locks & /debts Note Protection (AGE-58 / #68)', () => {
+    const oldTx = {
+        type: 'expense',
+        amount: 2000,
+        account: 'BPI CC',
+        accountId: 'acc_bpi_cc',
+        merchant: 'Hotel',
+        categorySplits: [
+            { id: 's1', category: 'Lodging', amount: 1000, isReceivable: false },
+            {
+                id: 's2',
+                category: 'Account Receivable',
+                amount: 1000,
+                notes: 'Original split note',
+                isReceivable: true,
+                debtType: 'receivable',
+                contactId: 'c_marven',
+                contactName: 'Marven',
+                debtRecordId: 'd_settled'
+            }
+        ],
+        linkedDebtRecordIds: ['d_settled']
+    };
+
+    const oldSplitDebtItems = [
+        {
+            id: 'd_settled',
+            debtData: {
+                contactId: 'c_marven',
+                contactName: 'Marven',
+                type: 'receivable',
+                amount: 1000,
+                amountSettled: 400,
+                remainingAmount: 600,
+                status: 'partial',
+                notes: 'Manual /debts note',
+                accountId: 'acc_bpi_cc',
+                accountName: 'BPI CC',
+                isSplitItem: true
+            }
+        }
+    ];
+
+    // (a) Unchanged Details & Notes protects manual /debts note (notesUpdate omitted)
+    const planUnchanged = planSplitDebtReconciliation({
+        oldTx,
+        updates: {
+            categorySplits: [
+                oldTx.categorySplits[0],
+                { ...oldTx.categorySplits[1] }
+            ]
+        },
+        oldSplitDebtItems
+    });
+    assert.strictEqual(planUnchanged.preserve.length, 1);
+    assert.strictEqual(planUnchanged.preserve[0].isSettled, true);
+    assert.strictEqual(planUnchanged.preserve[0].notesUpdate, undefined);
+
+    // (b) Explicit Details & Notes edit on settled split emits notesUpdate: "Details — Notes"
+    const planEdited = planSplitDebtReconciliation({
+        oldTx,
+        updates: {
+            categorySplits: [
+                oldTx.categorySplits[0],
+                { ...oldTx.categorySplits[1], transactionDetails: 'Room 402', notes: 'Shared stay' }
+            ]
+        },
+        oldSplitDebtItems
+    });
+    assert.strictEqual(planEdited.preserve[0].notesUpdate, 'Room 402 \u2014 Shared stay');
+
+    // (c) Blanking both Details & Notes on settled split omits notesUpdate (protects /debts)
+    const planCleared = planSplitDebtReconciliation({
+        oldTx,
+        updates: {
+            categorySplits: [
+                oldTx.categorySplits[0],
+                { ...oldTx.categorySplits[1], transactionDetails: undefined, notes: undefined }
+            ]
+        },
+        oldSplitDebtItems
+    });
+    assert.strictEqual(planCleared.preserve[0].notesUpdate, undefined);
+
+    // (d) Financial mutations on settled split still throw
+    assert.throws(() => planSplitDebtReconciliation({
+        oldTx,
+        updates: {
+            categorySplits: [
+                oldTx.categorySplits[0],
+                { ...oldTx.categorySplits[1], amount: 1200, transactionDetails: 'Room 402' }
+            ]
+        },
+        oldSplitDebtItems
+    }), /Cannot change amount on settled split debt/);
+    assert.throws(() => planSplitDebtReconciliation({
+        oldTx,
+        updates: {
+            categorySplits: [
+                oldTx.categorySplits[0],
+                { ...oldTx.categorySplits[1], contactId: 'c_other', transactionDetails: 'Room 402' }
+            ]
+        },
+        oldSplitDebtItems
+    }), /Cannot change contact on settled split debt/);
+    assert.throws(() => planSplitDebtReconciliation({
+        oldTx,
+        updates: {
+            categorySplits: [
+                oldTx.categorySplits[0],
+                { ...oldTx.categorySplits[1], debtType: 'payable', transactionDetails: 'Room 402' }
+            ]
+        },
+        oldSplitDebtItems
+    }), /Cannot change debt direction on settled split debt/);
+});
+
+test('16. Unsettled L2/M1 Split Details Updates & Blank-Clear /debts Note Protection (AGE-58 / #68)', () => {
+    const oldTx = {
+        type: 'expense',
+        amount: 1500,
+        account: 'BPI CC',
+        accountId: 'acc_bpi_cc',
+        merchant: 'Bistro',
+        categorySplits: [
+            { id: 's1', category: 'Food & Drinks', amount: 1000, isReceivable: false },
+            {
+                id: 's2',
+                category: 'Account Receivable',
+                amount: 500,
+                notes: 'Lunch',
+                isReceivable: true,
+                debtType: 'receivable',
+                contactId: 'c_alice',
+                contactName: 'Alice',
+                debtRecordId: 'd_u'
+            }
+        ],
+        linkedDebtRecordIds: ['d_u']
+    };
+    const oldSplitDebtItems = [
+        {
+            id: 'd_u',
+            debtData: {
+                contactId: 'c_alice',
+                contactName: 'Alice',
+                type: 'receivable',
+                amount: 500,
+                amountSettled: 0,
+                remainingAmount: 500,
+                status: 'pending',
+                notes: 'Manual /debts lunch note',
+                accountId: 'acc_bpi_cc',
+                accountName: 'BPI CC',
+                isSplitItem: true
+            }
+        }
+    ];
+
+    // (a) Adding transactionDetails on unsettled L2 leg updates DebtRecord.notes via updateInPlace
+    const planWithDetails = planSplitDebtReconciliation({
+        oldTx,
+        updates: {
+            categorySplits: [
+                oldTx.categorySplits[0],
+                { ...oldTx.categorySplits[1], transactionDetails: 'Ramen', notes: 'Lunch' }
+            ]
+        },
+        oldSplitDebtItems,
+        resolvedAccountName: 'BPI CC'
+    });
+    assert.strictEqual(planWithDetails.updateInPlace.length, 1);
+    assert.strictEqual(planWithDetails.updateInPlace[0].fields.notes, 'Ramen \u2014 Lunch');
+
+    // (b) Clearing both Details & Notes omits fields.notes (protects manual /debts note)
+    const planCleared = planSplitDebtReconciliation({
+        oldTx,
+        updates: {
+            categorySplits: [
+                oldTx.categorySplits[0],
+                { ...oldTx.categorySplits[1], transactionDetails: undefined, notes: undefined }
+            ]
+        },
+        oldSplitDebtItems,
+        resolvedAccountName: 'BPI CC'
+    });
+    assert.strictEqual(planCleared.preserve.length, 1);
+    assert.strictEqual(planCleared.updateInPlace.length, 0);
 });

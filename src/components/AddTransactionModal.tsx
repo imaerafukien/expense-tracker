@@ -619,6 +619,7 @@ export default function AddTransactionModal({
                     id: generateClientId(),
                     category: 'Transfer',
                     amount: '',
+                    transactionDetails: '',
                     notes: '',
                     isReceivable: false,
                     toAccountId: '',
@@ -629,6 +630,7 @@ export default function AddTransactionModal({
                     id: generateClientId(),
                     category: 'Account Receivable',
                     amount: '',
+                    transactionDetails: '',
                     notes: '',
                     isReceivable: true,
                     debtType: r.debtType || 'receivable',
@@ -641,6 +643,7 @@ export default function AddTransactionModal({
                     category: '',
                     categoryId: '',
                     amount: '',
+                    transactionDetails: '',
                     notes: '',
                     isReceivable: false,
                     contactId: '',
@@ -662,6 +665,37 @@ export default function AddTransactionModal({
             return syncUntouchedTransactionDetails({ ...r, splits: updated });
         }));
     }, [isEditMode, settledDebtById]);
+
+    /**
+     * @purpose Renders the uniform Row 2 metadata inputs (Transaction Details & Notes) on every split card,
+     *          remaining editable even when settled split financial controls are locked.
+     */
+    const renderSplitMetaRow = (rowId: string, split: SplitRowState, sIdx: number, notePlaceholder: string) => (
+        <div className="split-item-meta">
+            <div className="split-col-details">
+                <span className="split-meta-label">Transaction Details</span>
+                <input
+                    type="text"
+                    className="batch-text-input"
+                    value={split.transactionDetails || ''}
+                    onChange={(e) => handleUpdateSplit(rowId, split.id, { transactionDetails: e.target.value })}
+                    placeholder="Split item details (optional)..."
+                    aria-label={`Split ${sIdx + 1} Transaction Details`}
+                />
+            </div>
+            <div className="split-col-note">
+                <span className="split-meta-label">Notes</span>
+                <input
+                    type="text"
+                    className="batch-text-input"
+                    value={split.notes || ''}
+                    onChange={(e) => handleUpdateSplit(rowId, split.id, { notes: e.target.value })}
+                    placeholder={notePlaceholder}
+                    aria-label={`Split ${sIdx + 1} Note`}
+                />
+            </div>
+        </div>
+    );
 
     const handleAddRow = useCallback(() => {
         const defaultLeaf = getPreferredDefaultLeaf();
@@ -1404,54 +1438,47 @@ export default function AddTransactionModal({
                                                         if (row.type === 'income') {
                                                             return (
                                                                 <div key={split.id} className="split-item-row split-item-compact">
-                                                                    <div className="split-col-cat">
-                                                                        <Combobox
-                                                                            value={split.categoryId || split.category}
-                                                                            onChange={(val, opt) => {
-                                                                                const matchedCat = categoriesList.find(c => c.id === (opt?.id || val));
-                                                                                handleUpdateSplit(row.rowId, split.id, {
-                                                                                    categoryId: matchedCat?.id || opt?.id || '',
-                                                                                    category: matchedCat?.name || opt?.label || val
-                                                                                });
-                                                                            }}
-                                                                            options={incomeCategoryOptions}
-                                                                            placeholder="Select or type category..."
-                                                                            emptyMessage="No categories yet. Type a name to create one."
-                                                                            hasCreateAction={true}
-                                                                            onCreate={(name) => handleCreateCategory(row.rowId, 'income', name)}
-                                                                            createPromptPrefix="Create category"
-                                                                            ariaLabel={`Split ${sIdx + 1} Income Category`}
-                                                                        />
-                                                                    </div>
-                                                                    <div className="split-col-amount">
-                                                                        <div className="amount-input-wrapper">
-                                                                            <span className="currency-symbol">₱</span>
-                                                                            <MathNumericInput
-                                                                                placeholder="0.00"
-                                                                                value={split.amount}
-                                                                                onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
-                                                                                aria-label={`Split ${sIdx + 1} Amount`}
+                                                                    <div className="split-item-primary">
+                                                                        <div className="split-col-cat">
+                                                                            <Combobox
+                                                                                value={split.categoryId || split.category}
+                                                                                onChange={(val, opt) => {
+                                                                                    const matchedCat = categoriesList.find(c => c.id === (opt?.id || val));
+                                                                                    handleUpdateSplit(row.rowId, split.id, {
+                                                                                        categoryId: matchedCat?.id || opt?.id || '',
+                                                                                        category: matchedCat?.name || opt?.label || val
+                                                                                    });
+                                                                                }}
+                                                                                options={incomeCategoryOptions}
+                                                                                placeholder="Select or type category..."
+                                                                                emptyMessage="No categories yet. Type a name to create one."
+                                                                                hasCreateAction={true}
+                                                                                onCreate={(name) => handleCreateCategory(row.rowId, 'income', name)}
+                                                                                createPromptPrefix="Create category"
+                                                                                ariaLabel={`Split ${sIdx + 1} Income Category`}
                                                                             />
                                                                         </div>
+                                                                        <div className="split-col-amount">
+                                                                            <div className="amount-input-wrapper">
+                                                                                <span className="currency-symbol">₱</span>
+                                                                                <MathNumericInput
+                                                                                    placeholder="0.00"
+                                                                                    value={split.amount}
+                                                                                    onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
+                                                                                    aria-label={`Split ${sIdx + 1} Amount`}
+                                                                                />
+                                                                            </div>
+                                                                        </div>
+                                                                        <button
+                                                                            type="button"
+                                                                            className="btn-remove-split"
+                                                                            onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
+                                                                            aria-label="Remove split line"
+                                                                        >
+                                                                            <Trash2 size={13} />
+                                                                        </button>
                                                                     </div>
-                                                                    <div className="split-col-note">
-                                                                        <input
-                                                                            type="text"
-                                                                            className="batch-text-input"
-                                                                            value={split.notes || ''}
-                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, { notes: e.target.value })}
-                                                                            placeholder="Split note (optional)..."
-                                                                            aria-label={`Split ${sIdx + 1} Note`}
-                                                                        />
-                                                                    </div>
-                                                                    <button
-                                                                        type="button"
-                                                                        className="btn-remove-split"
-                                                                        onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
-                                                                        aria-label="Remove split line"
-                                                                    >
-                                                                        <Trash2 size={13} />
-                                                                    </button>
+                                                                    {renderSplitMetaRow(row.rowId, split, sIdx, 'Split note (optional)...')}
                                                                 </div>
                                                             );
                                                         }
@@ -1459,52 +1486,45 @@ export default function AddTransactionModal({
                                                         if (row.type === 'transfer') {
                                                             return (
                                                                 <div key={split.id} className="split-item-row split-item-compact">
-                                                                    <div className="split-col-cat">
-                                                                        <Combobox
-                                                                            value={split.toAccountId || accountsList.find(a => a.name === split.toAccount)?.id || ''}
-                                                                            onChange={(val, opt) => {
-                                                                                const found = accountsList.find(a => a.id === val);
-                                                                                handleUpdateSplit(row.rowId, split.id, {
-                                                                                    toAccountId: val,
-                                                                                    toAccount: found ? found.name : (opt?.label || ''),
-                                                                                    category: 'Transfer'
-                                                                                });
-                                                                            }}
-                                                                            options={getToAccountOptions(row)}
-                                                                            placeholder="Destination leaf account..."
-                                                                            hasCreateAction={false}
-                                                                            ariaLabel={`Split ${sIdx + 1} Destination Account`}
-                                                                        />
-                                                                    </div>
-                                                                    <div className="split-col-amount">
-                                                                        <div className="amount-input-wrapper">
-                                                                            <span className="currency-symbol">₱</span>
-                                                                            <MathNumericInput
-                                                                                placeholder="0.00"
-                                                                                value={split.amount}
-                                                                                onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
-                                                                                aria-label={`Split ${sIdx + 1} Amount`}
+                                                                    <div className="split-item-primary">
+                                                                        <div className="split-col-cat">
+                                                                            <Combobox
+                                                                                value={split.toAccountId || accountsList.find(a => a.name === split.toAccount)?.id || ''}
+                                                                                onChange={(val, opt) => {
+                                                                                    const found = accountsList.find(a => a.id === val);
+                                                                                    handleUpdateSplit(row.rowId, split.id, {
+                                                                                        toAccountId: val,
+                                                                                        toAccount: found ? found.name : (opt?.label || ''),
+                                                                                        category: 'Transfer'
+                                                                                    });
+                                                                                }}
+                                                                                options={getToAccountOptions(row)}
+                                                                                placeholder="Destination leaf account..."
+                                                                                hasCreateAction={false}
+                                                                                ariaLabel={`Split ${sIdx + 1} Destination Account`}
                                                                             />
                                                                         </div>
+                                                                        <div className="split-col-amount">
+                                                                            <div className="amount-input-wrapper">
+                                                                                <span className="currency-symbol">₱</span>
+                                                                                <MathNumericInput
+                                                                                    placeholder="0.00"
+                                                                                    value={split.amount}
+                                                                                    onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
+                                                                                    aria-label={`Split ${sIdx + 1} Amount`}
+                                                                                />
+                                                                            </div>
+                                                                        </div>
+                                                                        <button
+                                                                            type="button"
+                                                                            className="btn-remove-split"
+                                                                            onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
+                                                                            aria-label="Remove split line"
+                                                                        >
+                                                                            <Trash2 size={13} />
+                                                                        </button>
                                                                     </div>
-                                                                    <div className="split-col-note">
-                                                                        <input
-                                                                            type="text"
-                                                                            className="batch-text-input"
-                                                                            value={split.notes || ''}
-                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, { notes: e.target.value })}
-                                                                            placeholder="Transfer memo (optional)..."
-                                                                            aria-label={`Split ${sIdx + 1} Transfer Memo`}
-                                                                        />
-                                                                    </div>
-                                                                    <button
-                                                                        type="button"
-                                                                        className="btn-remove-split"
-                                                                        onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
-                                                                        aria-label="Remove split line"
-                                                                    >
-                                                                        <Trash2 size={13} />
-                                                                    </button>
+                                                                    {renderSplitMetaRow(row.rowId, split, sIdx, 'Transfer memo (optional)...')}
                                                                 </div>
                                                             );
                                                         }
@@ -1518,32 +1538,102 @@ export default function AddTransactionModal({
 
                                                             return (
                                                                 <div key={split.id} className={`split-item-row split-item-compact ${isSplitSettled ? 'is-settled-locked' : ''}`}>
+                                                                    <div className="split-item-primary">
+                                                                        <div className="split-col-cat">
+                                                                            <Combobox
+                                                                                value={split.contactId || ''}
+                                                                                onChange={(val, opt) => {
+                                                                                    const matched = contactsList.find(c => c.id === val);
+                                                                                    handleUpdateSplit(row.rowId, split.id, {
+                                                                                        contactId: val,
+                                                                                        contactName: matched?.name || opt?.label || val,
+                                                                                        isReceivable: true,
+                                                                                        debtType: row.debtType || 'receivable',
+                                                                                        category: 'Account Receivable'
+                                                                                    });
+                                                                                }}
+                                                                                options={contactOptions}
+                                                                                placeholder="Select contact..."
+                                                                                hasCreateAction={true}
+                                                                                onCreate={handleCreateContactInline}
+                                                                                createPromptPrefix="Add contact"
+                                                                                isDisabled={isSplitSettled}
+                                                                                ariaLabel={`Split ${sIdx + 1} Contact`}
+                                                                            />
+                                                                            {isSplitSettled && (
+                                                                                <span className="split-settled-lock-pill split-debt-compact-pill" title={settledTooltip}>
+                                                                                    <Lock size={11} aria-hidden="true" />
+                                                                                    <span>Settled</span>
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                        <div className="split-col-amount">
+                                                                            <div className={`amount-input-wrapper ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
+                                                                                <span className="currency-symbol">₱</span>
+                                                                                <MathNumericInput
+                                                                                    placeholder="0.00"
+                                                                                    value={split.amount}
+                                                                                    disabled={isSplitSettled}
+                                                                                    onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
+                                                                                    aria-label={`Split ${sIdx + 1} Amount`}
+                                                                                />
+                                                                            </div>
+                                                                        </div>
+                                                                        <button
+                                                                            type="button"
+                                                                            className="btn-remove-split"
+                                                                            disabled={isSplitSettled}
+                                                                            title={settledTooltip || 'Remove split line'}
+                                                                            onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
+                                                                            aria-label={isSplitSettled ? 'Settled split line cannot be removed' : 'Remove split line'}
+                                                                        >
+                                                                            <Trash2 size={13} />
+                                                                        </button>
+                                                                    </div>
+                                                                    {renderSplitMetaRow(row.rowId, split, sIdx, 'Debt note (optional)...')}
+                                                                </div>
+                                                            );
+                                                        }
+
+                                                        // Default: Expense Split (2-row card with optional "Paid for someone" A/R toggle + Details & Notes)
+                                                        const settledDebt = getSettledDebtForSplit(split);
+                                                        const isSplitSettled = Boolean(settledDebt);
+                                                        const settledTooltip = settledDebt
+                                                            ? `Locked: ₱${(settledDebt.amountSettled || 0).toFixed(2)} settled (${settledDebt.status}). Personal lines and newly added splits remain editable.`
+                                                            : undefined;
+
+                                                        return (
+                                                            <div key={split.id} className={`split-item-row ${isSplitSettled ? 'is-settled-locked' : ''}`}>
+                                                                <div className="split-item-primary">
                                                                     <div className="split-col-cat">
-                                                                        <Combobox
-                                                                            value={split.contactId || ''}
-                                                                            onChange={(val, opt) => {
-                                                                                const matched = contactsList.find(c => c.id === val);
-                                                                                handleUpdateSplit(row.rowId, split.id, {
-                                                                                    contactId: val,
-                                                                                    contactName: matched?.name || opt?.label || val,
-                                                                                    isReceivable: true,
-                                                                                    debtType: row.debtType || 'receivable',
-                                                                                    category: 'Account Receivable'
-                                                                                });
-                                                                            }}
-                                                                            options={contactOptions}
-                                                                            placeholder="Select contact..."
-                                                                            hasCreateAction={true}
-                                                                            onCreate={handleCreateContactInline}
-                                                                            createPromptPrefix="Add contact"
-                                                                            isDisabled={isSplitSettled}
-                                                                            ariaLabel={`Split ${sIdx + 1} Contact`}
-                                                                        />
-                                                                        {isSplitSettled && (
-                                                                            <span className="split-settled-lock-pill split-debt-compact-pill" title={settledTooltip}>
-                                                                                <Lock size={11} aria-hidden="true" />
-                                                                                <span>Settled</span>
+                                                                        {split.isReceivable ? (
+                                                                            <span className={`receivable-pill ${isSplitSettled ? 'is-settled-locked' : ''}`} title={settledTooltip}>
+                                                                                <span className="truncate">Receivable</span>
+                                                                                {isSplitSettled && (
+                                                                                    <span className="split-settled-lock-pill" title={settledTooltip}>
+                                                                                        <Lock size={11} aria-hidden="true" />
+                                                                                        <span>Settled</span>
+                                                                                    </span>
+                                                                                )}
                                                                             </span>
+                                                                        ) : (
+                                                                            <Combobox
+                                                                                value={split.categoryId || split.category}
+                                                                                onChange={(val, opt) => {
+                                                                                    const matchedCat = categoriesList.find(c => c.id === (opt?.id || val));
+                                                                                    handleUpdateSplit(row.rowId, split.id, {
+                                                                                        categoryId: matchedCat?.id || opt?.id || '',
+                                                                                        category: matchedCat?.name || opt?.label || val
+                                                                                    });
+                                                                                }}
+                                                                                options={expenseCategoryOptions}
+                                                                                placeholder="Select or type category..."
+                                                                                emptyMessage="No categories yet. Type a name to create one."
+                                                                                hasCreateAction={true}
+                                                                                onCreate={(name) => handleCreateCategory(row.rowId, 'expense', name)}
+                                                                                createPromptPrefix="Create category"
+                                                                                ariaLabel={`Split ${sIdx + 1} Category`}
+                                                                            />
                                                                         )}
                                                                     </div>
                                                                     <div className="split-col-amount">
@@ -1558,15 +1648,43 @@ export default function AddTransactionModal({
                                                                             />
                                                                         </div>
                                                                     </div>
-                                                                    <div className="split-col-note">
-                                                                        <input
-                                                                            type="text"
-                                                                            className="batch-text-input"
-                                                                            value={split.notes || ''}
-                                                                            onChange={(e) => handleUpdateSplit(row.rowId, split.id, { notes: e.target.value })}
-                                                                            placeholder="Debt note (optional)..."
-                                                                            aria-label={`Split ${sIdx + 1} Debt Note`}
-                                                                        />
+                                                                    <div className="split-col-receivable">
+                                                                        <label className={`split-receivable-checkbox ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
+                                                                            <input
+                                                                                type="checkbox"
+                                                                                checked={split.isReceivable}
+                                                                                disabled={isSplitSettled}
+                                                                                onChange={(e) => handleUpdateSplit(
+                                                                                    row.rowId,
+                                                                                    split.id,
+                                                                                    buildSplitReceivableToggleUpdates(e.target.checked)
+                                                                                )}
+                                                                            />
+                                                                            <span>Paid for someone</span>
+                                                                        </label>
+                                                                    </div>
+                                                                    <div className="split-col-contact">
+                                                                        {split.isReceivable ? (
+                                                                            <Combobox
+                                                                                value={split.contactId || ''}
+                                                                                onChange={(val, opt) => {
+                                                                                    const matched = contactsList.find(c => c.id === val);
+                                                                                    handleUpdateSplit(row.rowId, split.id, {
+                                                                                        contactId: val,
+                                                                                        contactName: matched?.name || opt?.label || val
+                                                                                    });
+                                                                                }}
+                                                                                options={contactOptions}
+                                                                                placeholder="Select contact..."
+                                                                                hasCreateAction={true}
+                                                                                onCreate={handleCreateContactInline}
+                                                                                createPromptPrefix="Add contact"
+                                                                                isDisabled={isSplitSettled}
+                                                                                ariaLabel={`Split ${sIdx + 1} Contact`}
+                                                                            />
+                                                                        ) : (
+                                                                            <div className="split-contact-placeholder">Personal expense</div>
+                                                                        )}
                                                                     </div>
                                                                     <button
                                                                         type="button"
@@ -1579,109 +1697,7 @@ export default function AddTransactionModal({
                                                                         <Trash2 size={13} />
                                                                     </button>
                                                                 </div>
-                                                            );
-                                                        }
-
-                                                        // Default: Expense Split (5-column layout with optional "Paid for someone" A/R toggle)
-                                                        const settledDebt = getSettledDebtForSplit(split);
-                                                        const isSplitSettled = Boolean(settledDebt);
-                                                        const settledTooltip = settledDebt
-                                                            ? `Locked: ₱${(settledDebt.amountSettled || 0).toFixed(2)} settled (${settledDebt.status}). Personal lines and newly added splits remain editable.`
-                                                            : undefined;
-
-                                                        return (
-                                                            <div key={split.id} className={`split-item-row ${isSplitSettled ? 'is-settled-locked' : ''}`}>
-                                                                <div className="split-col-cat">
-                                                                    {split.isReceivable ? (
-                                                                        <span className={`receivable-pill ${isSplitSettled ? 'is-settled-locked' : ''}`} title={settledTooltip}>
-                                                                            <span className="truncate">Receivable</span>
-                                                                            {isSplitSettled && (
-                                                                                <span className="split-settled-lock-pill" title={settledTooltip}>
-                                                                                    <Lock size={11} aria-hidden="true" />
-                                                                                    <span>Settled</span>
-                                                                                </span>
-                                                                            )}
-                                                                        </span>
-                                                                    ) : (
-                                                                        <Combobox
-                                                                            value={split.categoryId || split.category}
-                                                                            onChange={(val, opt) => {
-                                                                                const matchedCat = categoriesList.find(c => c.id === (opt?.id || val));
-                                                                                handleUpdateSplit(row.rowId, split.id, {
-                                                                                    categoryId: matchedCat?.id || opt?.id || '',
-                                                                                    category: matchedCat?.name || opt?.label || val
-                                                                                });
-                                                                            }}
-                                                                            options={expenseCategoryOptions}
-                                                                            placeholder="Select or type category..."
-                                                                            emptyMessage="No categories yet. Type a name to create one."
-                                                                            hasCreateAction={true}
-                                                                            onCreate={(name) => handleCreateCategory(row.rowId, 'expense', name)}
-                                                                            createPromptPrefix="Create category"
-                                                                            ariaLabel={`Split ${sIdx + 1} Category`}
-                                                                        />
-                                                                    )}
-                                                                </div>
-                                                                <div className="split-col-amount">
-                                                                    <div className={`amount-input-wrapper ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
-                                                                        <span className="currency-symbol">₱</span>
-                                                                        <MathNumericInput
-                                                                            placeholder="0.00"
-                                                                            value={split.amount}
-                                                                            disabled={isSplitSettled}
-                                                                            onChange={(val) => handleUpdateSplit(row.rowId, split.id, { amount: val })}
-                                                                            aria-label={`Split ${sIdx + 1} Amount`}
-                                                                        />
-                                                                    </div>
-                                                                </div>
-                                                                <div className="split-col-receivable">
-                                                                    <label className={`split-receivable-checkbox ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
-                                                                        <input
-                                                                            type="checkbox"
-                                                                            checked={split.isReceivable}
-                                                                            disabled={isSplitSettled}
-                                                                            onChange={(e) => handleUpdateSplit(
-                                                                                row.rowId,
-                                                                                split.id,
-                                                                                buildSplitReceivableToggleUpdates(e.target.checked)
-                                                                            )}
-                                                                        />
-                                                                        <span>Paid for someone</span>
-                                                                    </label>
-                                                                </div>
-                                                                <div className="split-col-contact">
-                                                                    {split.isReceivable ? (
-                                                                        <Combobox
-                                                                            value={split.contactId || ''}
-                                                                            onChange={(val, opt) => {
-                                                                                const matched = contactsList.find(c => c.id === val);
-                                                                                handleUpdateSplit(row.rowId, split.id, {
-                                                                                    contactId: val,
-                                                                                    contactName: matched?.name || opt?.label || val
-                                                                                });
-                                                                            }}
-                                                                            options={contactOptions}
-                                                                            placeholder="Select contact..."
-                                                                            hasCreateAction={true}
-                                                                            onCreate={handleCreateContactInline}
-                                                                            createPromptPrefix="Add contact"
-                                                                            isDisabled={isSplitSettled}
-                                                                            ariaLabel={`Split ${sIdx + 1} Contact`}
-                                                                        />
-                                                                    ) : (
-                                                                        <div className="split-contact-placeholder">Personal expense</div>
-                                                                    )}
-                                                                </div>
-                                                                <button
-                                                                    type="button"
-                                                                    className="btn-remove-split"
-                                                                    disabled={isSplitSettled}
-                                                                    title={settledTooltip || 'Remove split line'}
-                                                                    onClick={() => handleRemoveSplitItem(row.rowId, split.id)}
-                                                                    aria-label={isSplitSettled ? 'Settled split line cannot be removed' : 'Remove split line'}
-                                                                >
-                                                                    <Trash2 size={13} />
-                                                                </button>
+                                                                {renderSplitMetaRow(row.rowId, split, sIdx, 'Split note (optional)...')}
                                                             </div>
                                                         );
                                                     })}

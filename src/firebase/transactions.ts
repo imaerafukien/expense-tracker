@@ -66,6 +66,7 @@ import {
 } from '../utils/transferFeeLedger.ts';
 import {
     planSplitDebtReconciliation,
+    resolveSplitDebtNotesForCreate,
     type ExistingSplitDebtSnapshot
 } from '../utils/splitDebtReconciliation.ts';
 
@@ -472,7 +473,11 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                                 amountSettled: 0,
                                 remainingAmount: split.amount,
                                 status: 'pending',
-                                notes: split.notes || `Split ${splitDebtType === 'payable' ? 'debt' : 'expense'}: ${tx.merchant || tx.category || 'Receipt'}`,
+                                notes: resolveSplitDebtNotesForCreate(split, {
+                                    debtType: splitDebtType,
+                                    merchant: tx.merchant,
+                                    category: tx.category
+                                }),
                                 createdAt: Timestamp.now(),
                                 updatedAt: Timestamp.now()
                             });
