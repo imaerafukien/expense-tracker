@@ -26,8 +26,8 @@ import { formatCurrency } from './formatters.ts';
 import {
     resolveInvestmentFeeCategory,
     roundCurrency2
-} from './investmentLedger.ts';
-import type { CategoryRefLike } from './validators';
+} from './investmentMath.ts';
+import type { CategoryRefLike } from './transactionSanitizers.ts';
 import { evaluateMathExpression, resolveNumericDraft } from './mathExpression.ts';
 
 /**
