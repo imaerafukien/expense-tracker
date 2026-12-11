@@ -572,5 +572,72 @@ test('12. Split Card 2-Row Responsive Grid Cascade, Track Budget, Z-Index & SOA 
     );
 });
 
+test('13. Debt Ledger Filters CSS Cascade, Combobox Overflow, Search Width Bound & JSX Nesting (AGE-59)', () => {
+    const debtCss = fs.readFileSync(path.resolve('src/pages/DebtTrackerPage.css'), 'utf-8');
+    const debtLedgerTsx = fs.readFileSync(path.resolve('src/components/debts/DebtLedgerSection.tsx'), 'utf-8');
+
+    // (a) Base rules: overflow: visible, min-width: 0, max-width: 100%, z-index: 20, search bounds
+    const workspaceMatch = debtCss.match(/\.debt-ledger-workspace\s*\{([^}]+)\}/);
+    assert.ok(workspaceMatch, '.debt-ledger-workspace rule must exist in DebtTrackerPage.css');
+    assert.match(workspaceMatch[1], /overflow:\s*visible/, '.debt-ledger-workspace must set overflow: visible');
+    assert.match(workspaceMatch[1], /min-width:\s*0/, '.debt-ledger-workspace must set min-width: 0');
+    assert.match(workspaceMatch[1], /max-width:\s*100%/, '.debt-ledger-workspace must set max-width: 100%');
+
+    const filtersMatch = debtCss.match(/\.debt-ledger-filters\s*\{([^}]+)\}/);
+    assert.ok(filtersMatch, '.debt-ledger-filters rule must exist in DebtTrackerPage.css');
+    assert.match(filtersMatch[1], /overflow:\s*visible/, '.debt-ledger-filters must set overflow: visible');
+    assert.match(filtersMatch[1], /min-width:\s*0/, '.debt-ledger-filters must set min-width: 0');
+    assert.match(filtersMatch[1], /max-width:\s*100%/, '.debt-ledger-filters must set max-width: 100%');
+
+    assert.match(
+        debtCss,
+        /\.debt-ledger-filters:has\(\.combobox-dropdown\)\s*\{[^}]*z-index:\s*20/,
+        '.debt-ledger-filters:has(.combobox-dropdown) must elevate z-index: 20'
+    );
+
+    const searchWrapMatch = debtCss.match(/\.debt-filter-search-wrap\s*\{([^}]+)\}/);
+    assert.ok(searchWrapMatch, '.debt-filter-search-wrap rule must exist in DebtTrackerPage.css');
+    assert.match(searchWrapMatch[1], /min-width:\s*180px/, '.debt-filter-search-wrap must enforce min-width: 180px');
+    assert.match(searchWrapMatch[1], /max-width:\s*280px/, '.debt-filter-search-wrap must enforce max-width: 280px');
+
+    // (b) Strict cascade order: base < @media (max-width: 768px) < @media (max-width: 540px)
+    const baseFiltersIdx = debtCss.indexOf('.debt-ledger-filters');
+    const media768Idx = debtCss.indexOf('@media (max-width: 768px)');
+    const media540Idx = debtCss.indexOf('@media (max-width: 540px)');
+    assert.ok(baseFiltersIdx !== -1, 'Expected base .debt-ledger-filters rule');
+    assert.ok(media768Idx !== -1, 'Expected @media (max-width: 768px) block in DebtTrackerPage.css');
+    assert.ok(media540Idx !== -1, 'Expected @media (max-width: 540px) block in DebtTrackerPage.css');
+    assert.ok(
+        baseFiltersIdx < media768Idx && media768Idx < media540Idx,
+        'Debt filter CSS cascade must preserve base < @media (max-width: 768px) < @media (max-width: 540px)'
+    );
+
+    const media768Block = extractMediaQueryBlock(debtCss, '@media (max-width: 768px)');
+    assert.ok(media768Block, 'Expected extractable @media (max-width: 768px) block');
+    assert.match(
+        media768Block,
+        /\.debt-ledger-filters[\s\S]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
+        '@media (max-width: 768px) must set .debt-ledger-filters to repeat(2, minmax(0, 1fr))'
+    );
+
+    const media540Block = extractMediaQueryBlock(debtCss, '@media (max-width: 540px)');
+    assert.ok(media540Block, 'Expected extractable @media (max-width: 540px) block');
+    assert.match(
+        media540Block,
+        /\.debt-filter-contact[\s\S]*\.debt-filter-search-wrap[\s\S]*grid-column:\s*1\s*\/\s*-1/,
+        '@media (max-width: 540px) must span .debt-filter-contact and .debt-filter-search-wrap across 1 / -1'
+    );
+
+    // (c) JSX nesting contract: .debt-ledger-filters strictly outside & before .debt-table-wrapper
+    const filtersTsxIdx = debtLedgerTsx.indexOf('className="debt-ledger-filters"');
+    const wrapperTsxIdx = debtLedgerTsx.indexOf('className="debt-table-wrapper"');
+    assert.ok(filtersTsxIdx !== -1, 'DebtLedgerSection.tsx must render className="debt-ledger-filters"');
+    assert.ok(wrapperTsxIdx !== -1, 'DebtLedgerSection.tsx must render className="debt-table-wrapper"');
+    assert.ok(
+        filtersTsxIdx < wrapperTsxIdx,
+        'className="debt-ledger-filters" must appear strictly outside and before className="debt-table-wrapper"'
+    );
+});
+
 
 

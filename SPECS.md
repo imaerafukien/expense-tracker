@@ -187,6 +187,9 @@ The copilot agent must enforce these rules at all times:
 - [x] Expandable Payment History drawer on debt records with 1-click `Revert` per payment and fallback `Revert Settlement` for legacy records
 - [x] Edit Debt Record modal allowing edits to notes, due date, contact (with balance transfer), and principal amount/funding account (locked when settlements exist)
 - [x] Debt Tracker page shows outstanding balances per contact
+- [x] Debt Records & Logs tab provides local tab-persistent filtering by Contact (searchable `Combobox` with `All Contacts` and orphaned `Deleted / Archived` contacts), Type (`All Types` / `Receivable` / `Payable`), Status (`All Statuses` / `Pending` / `Partial` / `Settled`), and Description/Contact search (`notes` + `contactName` only, excluding internal IDs and synthetic `'Shared Bill / Item'`), with a 1-click `Clear` reset that preserves expanded payment drawers
+- [x] Debt Records & Logs renders a compact filtered summary strip (`Showing X of Y` + filtered `Receivables Remaining` / `Payables Remaining` + `Filtered` badge) while top-level global KPI `SummaryCard`s and tab record count remain strictly invariant
+- [x] Zero-match filter state clearly separates `"No debt records match your filters"` (with `Clear Filters` recovery) from the true empty state (`"No debt records recorded yet"`)
 
 ---
 

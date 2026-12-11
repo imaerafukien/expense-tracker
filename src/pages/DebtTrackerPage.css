@@ -1100,8 +1100,257 @@
     border-radius: 6px;
 }
 
+/* ==========================================================================
+   Debt Records & Logs Filter Toolbar, Summary Strip & Empty State (AGE-59)
+   ========================================================================== */
+.debt-ledger-workspace {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+    max-width: 100%;
+    overflow: visible;
+}
+
+.debt-ledger-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+    max-width: 100%;
+    overflow: visible;
+    position: relative;
+}
+
+.debt-ledger-filters:has(.combobox-dropdown) {
+    z-index: 20;
+}
+
+.debt-filter-contact {
+    position: relative;
+    flex: 0 1 230px;
+    min-width: 190px;
+    max-width: 260px;
+    box-sizing: border-box;
+}
+
+.debt-filter-select,
+.debt-filter-search {
+    min-height: 38px;
+    height: 38px;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 0.45rem 0.7rem;
+    border-radius: 6px;
+    background: var(--canvas-inset, #010409);
+    border: 1px solid var(--border-default, #30363d);
+    color: var(--fg-default, #f0f6fc);
+    font-size: 0.84rem;
+    outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.debt-filter-select:focus,
+.debt-filter-search:focus {
+    border-color: var(--accent-fg, #58a6ff);
+    box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.25);
+}
+
+.debt-filter-select option {
+    background-color: #161b22;
+    color: #f0f6fc;
+}
+
+.debt-filter-select {
+    flex: 0 0 145px;
+    width: 145px;
+    cursor: pointer;
+}
+
+.debt-filter-search-wrap {
+    position: relative;
+    flex: 1 1 200px;
+    min-width: 180px;
+    max-width: 280px;
+    box-sizing: border-box;
+}
+
+.debt-filter-search-icon {
+    position: absolute;
+    left: 0.65rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--fg-muted, #8b949e);
+    pointer-events: none;
+}
+
+.debt-filter-search {
+    width: 100%;
+    padding-left: 2rem;
+}
+
+.debt-filter-clear-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    flex: 0 0 auto;
+    min-height: 38px;
+    height: 38px;
+    padding: 0 0.75rem;
+    border-radius: 6px;
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.82rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    box-sizing: border-box;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.debt-filter-clear-btn:hover {
+    color: var(--fg-default, #f0f6fc);
+    border-color: #8b949e;
+}
+
+.debt-ledger-summary-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.25rem;
+    padding: 0.75rem 1rem;
+    border-radius: 8px;
+    background: var(--canvas-subtle, #161b22);
+    border: 1px solid var(--border-default, #30363d);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.debt-ledger-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+}
+
+.debt-ledger-stat-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted, #8b949e);
+    font-weight: 600;
+}
+
+.debt-ledger-filter-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.05rem 0.4rem;
+    border-radius: 999px;
+    font-size: 0.64rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: rgba(88, 166, 255, 0.14);
+    border: 1px solid rgba(88, 166, 255, 0.35);
+    color: var(--accent-fg, #58a6ff);
+}
+
+.debt-ledger-stat-val {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--fg-default, #f0f6fc);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-variant-numeric: tabular-nums;
+}
+
+.debt-ledger-stat-val.is-positive {
+    color: var(--success-fg, #3fb950);
+}
+
+.debt-ledger-stat-val.is-negative {
+    color: var(--danger-fg, #f85149);
+}
+
+.debt-ledger-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    padding: 2.5rem 1.25rem;
+    border-radius: 8px;
+    border: 1px dashed var(--border-default, #30363d);
+    background: var(--canvas-subtle, #161b22);
+    color: var(--fg-muted, #8b949e);
+    text-align: center;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.debt-ledger-empty h3 {
+    margin: 0;
+    color: var(--fg-default, #f0f6fc);
+}
+
+.debt-ledger-empty p {
+    margin: 0;
+}
+
+.debt-ledger-empty-icon {
+    opacity: 0.65;
+}
+
+@media (max-width: 768px) {
+    .debt-ledger-filters {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.6rem;
+    }
+
+    .debt-filter-contact,
+    .debt-filter-select,
+    .debt-filter-search-wrap {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .debt-filter-clear-btn {
+        grid-column: 1 / -1;
+        justify-self: start;
+    }
+}
+
 /* Mobile Responsive Overrides (placed strictly after all base & modifier rules) */
 @media (max-width: 540px) {
+    .debt-ledger-filters {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.5rem;
+    }
+
+    .debt-filter-contact,
+    .debt-filter-search-wrap {
+        grid-column: 1 / -1;
+    }
+
+    .debt-filter-clear-btn {
+        grid-column: 1 / -1;
+        width: 100%;
+        justify-self: stretch;
+    }
+
+    .debt-ledger-summary-strip {
+        padding: 0.6rem 0.75rem;
+        gap: 0.55rem 1rem;
+    }
+
     .modal-backdrop {
         padding: 0.5rem;
         align-items: flex-start;
