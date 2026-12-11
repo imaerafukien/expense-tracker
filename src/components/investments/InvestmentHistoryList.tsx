@@ -63,7 +63,6 @@ function formatHistoryDate(date: Date): string {
 function getSyncPillClass(item: ProjectedInvestmentHistoryItem): string {
     if (item.type === 'valuation_update') return 'is-valuation';
     if (item.linkageState === 'bidirectionally_linked') return 'is-linked';
-    if (item.linkageState === 'legacy_linked') return 'is-legacy';
     return 'is-holding-only';
 }
 
@@ -206,7 +205,6 @@ export function InvestmentHistoryList({
                 >
                     <option value="all">All Sync States</option>
                     <option value="bidirectionally_linked">Synced to Home</option>
-                    <option value="legacy_linked">Legacy Sync</option>
                     <option value="holding_only">Holding Only</option>
                 </select>
 
@@ -408,7 +406,6 @@ export function InvestmentHistoryList({
                                             <div className="inv-history-sync-cell">
                                                 <span
                                                     className={`inv-sync-pill ${getSyncPillClass(item)}`}
-                                                    title={item.legacyNotice?.message}
                                                 >
                                                     {item.syncBadgeLabel}
                                                 </span>
@@ -480,7 +477,6 @@ export function InvestmentHistoryList({
                                     </div>
                                     <span
                                         className={`inv-sync-pill ${getSyncPillClass(item)}`}
-                                        title={item.legacyNotice?.message}
                                     >
                                         {item.syncBadgeLabel}
                                     </span>

@@ -13,7 +13,9 @@ import {
     resolveCategoryHierarchyPath,
     matchCategorySearchBranches,
     matchesCategoryBranchFilter,
-    matchesCategorySearchQuery
+    matchesCategorySearchQuery,
+    buildHierarchicalCategoryBreakdown,
+    buildHierarchicalMatrixRows
 } from '../src/utils/categoryTree.ts';
 
 const SAMPLE_CATEGORIES = [
@@ -206,4 +208,61 @@ test('4. FormulaBar Branch Search & Recursive Descendant Filtering', () => {
     assert.strictEqual(matchesCategorySearchQuery(txLegacyCoffee, 'restaurants > coffee', SAMPLE_CATEGORIES), true);
     assert.strictEqual(matchesCategorySearchQuery(txSplitOperatingCoffee, 'restaurants', SAMPLE_CATEGORIES), true);
     assert.strictEqual(matchesCategorySearchQuery(txSplitReceivableOnly, 'restaurants', SAMPLE_CATEGORIES), false);
+});
+
+test('5. Hierarchical Breakdown & Matrix Rows: strict ID lookup, cross-type isolation, & synthetic adhoc-* preservation (AGE-61)', () => {
+    const expenseEntries = [
+        { categoryId: 'cat_personal_other', categoryName: 'Other', amount: 120 },
+        { categoryId: 'cat_work_other', categoryName: 'Other', amount: 300 },
+        // Cross-type income categoryId on an expense must route to adhoc-* rather than dropping spend
+        { categoryId: 'cat_side_hustle', categoryName: 'Side Hustle', amount: 250 },
+        // Synthetic category without categoryId must route to adhoc-*
+        { categoryName: 'Transaction Fees', amount: 35 }
+    ];
+    const grandTotal = 120 + 300 + 250 + 35;
+
+    const breakdown = buildHierarchicalCategoryBreakdown(SAMPLE_CATEGORIES, expenseEntries, {
+        filterType: 'expense',
+        totalSum: grandTotal
+    });
+    const byId = new Map(breakdown.map(r => [r.id, r]));
+
+    // Same-named children under different parents never collide
+    assert.strictEqual(byId.get('cat_personal')?.totalAmount, 120);
+    assert.strictEqual(byId.get('cat_personal_other')?.totalAmount, 120);
+    assert.strictEqual(byId.get('cat_work')?.totalAmount, 300);
+    assert.strictEqual(byId.get('cat_work_other')?.totalAmount, 300);
+
+    // Cross-type categoryId & synthetic label route to adhoc-* with exact sum conservation
+    assert.strictEqual(byId.get('adhoc-Side Hustle')?.totalAmount, 250);
+    assert.strictEqual(byId.get('adhoc-Transaction Fees')?.totalAmount, 35);
+
+    const rootSum = breakdown
+        .filter(r => r.depth === 0)
+        .reduce((acc, r) => acc + r.totalAmount, 0);
+    assert.strictEqual(rootSum, grandTotal);
+
+    // Income breakdown routes synthetic 'Dividends' without categoryId to adhoc-Dividends
+    const incomeBreakdown = buildHierarchicalCategoryBreakdown(SAMPLE_CATEGORIES, [
+        { categoryId: 'cat_income_coffee', categoryName: 'Coffee', amount: 500 },
+        { categoryName: 'Dividends', amount: 150 }
+    ], { filterType: 'income', totalSum: 650 });
+    const incById = new Map(incomeBreakdown.map(r => [r.id, r]));
+    assert.strictEqual(incById.get('cat_side_hustle')?.totalAmount, 500);
+    assert.strictEqual(incById.get('adhoc-Dividends')?.totalAmount, 150);
+
+    // Annual matrix rows mirror identical strict ID / cross-type / adhoc-* routing
+    const matrixRows = buildHierarchicalMatrixRows(SAMPLE_CATEGORIES, [
+        { categoryId: 'cat_personal_other', categoryName: 'Other', month: 0, amount: 120 },
+        { categoryId: 'cat_work_other', categoryName: 'Other', month: 1, amount: 300 },
+        { categoryId: 'cat_side_hustle', categoryName: 'Side Hustle', month: 2, amount: 250 },
+        { categoryName: 'Transaction Fees', month: 2, amount: 35 }
+    ], { filterType: 'expense' });
+    const mById = new Map(matrixRows.map(r => [r.id, r]));
+    assert.strictEqual(mById.get('cat_personal')?.total, 120);
+    assert.strictEqual(mById.get('cat_work')?.total, 300);
+    assert.strictEqual(mById.get('adhoc-Side Hustle')?.months[2], 250);
+    assert.strictEqual(mById.get('adhoc-Transaction Fees')?.months[2], 35);
+    const matrixRootSum = matrixRows.filter(r => r.depth === 0).reduce((acc, r) => acc + r.total, 0);
+    assert.strictEqual(matrixRootSum, grandTotal);
 });

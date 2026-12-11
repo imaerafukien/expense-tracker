@@ -701,6 +701,60 @@ export interface FlattenedMatrixRow {
 }
 
 /**
+ * @purpose Builds a strict type-scoped lookup index mapping category IDs to Category documents,
+ *          preventing cross-type category IDs from matching and silently dropping spend.
+ */
+function buildTypedCategoryIndex(
+    categories: Category[],
+    filterType: 'expense' | 'income'
+): Map<string, Category> {
+    const typedById = new Map<string, Category>();
+    for (const c of categories) {
+        if (c.id && c.type === filterType) {
+            typedById.set(c.id, c);
+        }
+    }
+    return typedById;
+}
+
+/**
+ * @purpose Routes an aggregated category amount entry either to a typed tree node by strict categoryId
+ *          or to an ad-hoc root bucket (preserving synthetic labels and cross-type IDs without loss).
+ */
+function resolveCategoryBucket(
+    entry: Pick<CategoryAmountEntry, 'categoryId' | 'categoryName'>,
+    typedById: Map<string, Category>,
+    filterType: 'expense' | 'income'
+): { kind: 'tree'; id: string } | { kind: 'adhoc'; name: string } {
+    const matched = entry.categoryId ? typedById.get(entry.categoryId) : undefined;
+    if (matched) {
+        return { kind: 'tree', id: matched.id || matched.name };
+    }
+    const name = entry.categoryName.trim() || (filterType === 'expense' ? 'General Expense' : 'General Revenue');
+    return { kind: 'adhoc', name };
+}
+
+/**
+ * @purpose Appends synthetic/unmatched ad-hoc root CategoryNode entries onto an existing category tree.
+ */
+function appendAdHocRootNodes(
+    tree: CategoryNode[],
+    names: Iterable<string>,
+    filterType: 'expense' | 'income'
+): void {
+    for (const name of names) {
+        tree.push({
+            category: { name, type: filterType } as Category,
+            id: `adhoc-${name}`,
+            name,
+            depth: 0,
+            fullPath: name,
+            children: []
+        });
+    }
+}
+
+/**
  * @purpose Takes a flat list of category documents and spending amounts, builds a hierarchical roll-up tree, and flattens into pre-order display rows.
  *
  * If a parent category has children AND also has direct spending (e.g. transactions logged directly
@@ -717,13 +771,8 @@ export function buildHierarchicalCategoryBreakdown(
 ): FlattenedBreakdownRow[] {
     const { filterType } = options;
 
-    // 1. Build lookup maps for categories
-    const catById = new Map<string, Category>();
-    const catByName = new Map<string, Category>();
-    for (const c of categories) {
-        if (c.id) catById.set(c.id, c);
-        catByName.set(c.name.trim().toLowerCase(), c);
-    }
+    // 1. Build strict type-scoped lookup index by categoryId
+    const typedById = buildTypedCategoryIndex(categories, filterType);
 
     // 2. Accumulate direct spending by category ID or ad-hoc name
     const directAmountMap = new Map<string, number>();
@@ -734,15 +783,11 @@ export function buildHierarchicalCategoryBreakdown(
         if (!entry.amount || entry.amount <= 0) continue;
         calculatedTotal += entry.amount;
 
-        const matched = (entry.categoryId ? catById.get(entry.categoryId) : undefined)
-            || catByName.get(entry.categoryName.trim().toLowerCase());
-
-        if (matched) {
-            const id = matched.id || matched.name;
-            directAmountMap.set(id, (directAmountMap.get(id) || 0) + entry.amount);
+        const bucket = resolveCategoryBucket(entry, typedById, filterType);
+        if (bucket.kind === 'tree') {
+            directAmountMap.set(bucket.id, (directAmountMap.get(bucket.id) || 0) + entry.amount);
         } else {
-            const adHocName = entry.categoryName.trim() || (filterType === 'expense' ? 'General Expense' : 'General Revenue');
-            adHocRoots.set(adHocName, (adHocRoots.get(adHocName) || 0) + entry.amount);
+            adHocRoots.set(bucket.name, (adHocRoots.get(bucket.name) || 0) + entry.amount);
         }
     }
 
@@ -750,19 +795,10 @@ export function buildHierarchicalCategoryBreakdown(
         ? options.totalSum
         : calculatedTotal;
 
-    // 3. Build category tree
+    // 3. Build category tree & append ad-hoc roots
     const tree = buildCategoryTree(categories, { filterType });
-
-    // 4. Add any ad-hoc root categories that have spending
+    appendAdHocRootNodes(tree, adHocRoots.keys(), filterType);
     for (const [name, amount] of adHocRoots.entries()) {
-        tree.push({
-            category: { name, type: filterType } as Category,
-            id: `adhoc-${name}`,
-            name,
-            depth: 0,
-            fullPath: name,
-            children: []
-        });
         directAmountMap.set(`adhoc-${name}`, amount);
     }
 
@@ -898,12 +934,7 @@ export function buildHierarchicalMatrixRows(
 ): FlattenedMatrixRow[] {
     const { filterType } = options;
 
-    const catById = new Map<string, Category>();
-    const catByName = new Map<string, Category>();
-    for (const c of categories) {
-        if (c.id) catById.set(c.id, c);
-        catByName.set(c.name.trim().toLowerCase(), c);
-    }
+    const typedById = buildTypedCategoryIndex(categories, filterType);
 
     // Direct 12-month array by category ID or ad-hoc name
     const directMonthsMap = new Map<string, number[]>();
@@ -914,32 +945,21 @@ export function buildHierarchicalMatrixRows(
         const m = entry.month;
         if (m < 0 || m >= 12) continue;
 
-        const matched = (entry.categoryId ? catById.get(entry.categoryId) : undefined)
-            || catByName.get(entry.categoryName.trim().toLowerCase());
-
-        if (matched) {
-            const id = matched.id || matched.name;
-            const arr = directMonthsMap.get(id) || Array(12).fill(0);
+        const bucket = resolveCategoryBucket(entry, typedById, filterType);
+        if (bucket.kind === 'tree') {
+            const arr = directMonthsMap.get(bucket.id) || Array(12).fill(0);
             arr[m] += entry.amount;
-            directMonthsMap.set(id, arr);
+            directMonthsMap.set(bucket.id, arr);
         } else {
-            const adHocName = entry.categoryName.trim() || (filterType === 'expense' ? 'General Expense' : 'General Revenue');
-            const arr = adHocRoots.get(adHocName) || Array(12).fill(0);
+            const arr = adHocRoots.get(bucket.name) || Array(12).fill(0);
             arr[m] += entry.amount;
-            adHocRoots.set(adHocName, arr);
+            adHocRoots.set(bucket.name, arr);
         }
     }
 
     const tree = buildCategoryTree(categories, { filterType });
+    appendAdHocRootNodes(tree, adHocRoots.keys(), filterType);
     for (const [name, months] of adHocRoots.entries()) {
-        tree.push({
-            category: { name, type: filterType } as Category,
-            id: `adhoc-${name}`,
-            name,
-            depth: 0,
-            fullPath: name,
-            children: []
-        });
         directMonthsMap.set(`adhoc-${name}`, months);
     }
 

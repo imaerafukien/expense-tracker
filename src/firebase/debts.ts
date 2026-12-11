@@ -53,7 +53,6 @@ export {
     getAllDebtPayments,
     subscribeToAllDebtPayments,
     revertDebtPayment,
-    revertLegacySettlement,
     prepareDebtPaymentRecordInTx,
     applyDebtPaymentRecordInTx,
     prepareDebtPaymentReversalInTx,

@@ -11,8 +11,8 @@
  * @invariant 2. GAAP identity: `Math.abs(netWorth - (assets - liabilities)) < 0.01` holds at every bucket.
  * @invariant 3. Leaf-Account invariant: Parent account group headers are excluded from anchor and Leg 1 deltas.
  * @invariant 4. Local-timezone calendar clamping: Never uses `.toISOString().split('T')[0]`.
- * @invariant 5. M1 non-destructive compatibility: Unlogged opening balances, legacy valuation updates,
- *               unlogged legacy settlements, and archived pools/orphans degrade deterministically with zero guess-linking.
+ * @invariant 5. Non-destructive fallback: Unlogged opening balances, missing previousCurrentValue on valuations,
+ *               and archived pools/orphans degrade deterministically with zero guess-linking.
  *
  * @sideEffects Pure in-memory calculation; zero DOM, network, or Firestore mutations.
  *
@@ -46,12 +46,10 @@ export type NetWorthGranularity = 'daily' | 'weekly' | 'monthly' | 'quarterly' |
 export type NetWorthHorizon = '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
 
 /**
- * @purpose Deterministic Migration Tier M1 legacy notice codes surfaced when pre-subledger artifacts affect history.
+ * @purpose Deterministic notice codes surfaced when unlogged baselines or archived/orphan records affect history.
  */
 export type NetWorthLegacyNoticeCode =
     | 'UNLOGGED_OPENING_BASELINE'
-    | 'LEGACY_VALUATION_NO_PREVIOUS'
-    | 'LEGACY_SETTLED_DEBT_NO_PAYMENTS'
     | 'ARCHIVED_POOL_OR_ORPHAN_TX';
 
 /**
@@ -157,18 +155,12 @@ const FULL_MONTHS = [
 
 const NOTICE_ORDER: readonly NetWorthLegacyNoticeCode[] = [
     'UNLOGGED_OPENING_BASELINE',
-    'LEGACY_VALUATION_NO_PREVIOUS',
-    'LEGACY_SETTLED_DEBT_NO_PAYMENTS',
     'ARCHIVED_POOL_OR_ORPHAN_TX'
 ] as const;
 
 const NOTICE_MESSAGES: Record<NetWorthLegacyNoticeCode, string> = {
     UNLOGGED_OPENING_BASELINE:
         "Historical curve anchors at today's live balances and preserves unlogged opening balances or holdings prior to recorded sub-ledger events.",
-    LEGACY_VALUATION_NO_PREVIOUS:
-        'Some older investment valuation updates lack a prior-value snapshot and are treated as flat on the timeline.',
-    LEGACY_SETTLED_DEBT_NO_PAYMENTS:
-        'Some settled debts predate granular payment logs and use recorded repayment or settlement timestamps.',
     ARCHIVED_POOL_OR_ORPHAN_TX:
         'Entries from archived subscription pools or deleted accounts are excluded from historical deltas.'
 };
@@ -561,7 +553,6 @@ export function buildNetWorthHistory(input: BuildNetWorthHistoryInput): NetWorth
     // Leg 1: Cash & Credit Cards (transactions, tx.date)
     const txById = new Map<string, Transaction>();
     const txByLinkedDebtId = new Map<string, Transaction>();
-    const explicitRepaymentTxsByDebtId = new Map<string, Transaction[]>();
 
     for (const tx of transactions) {
         if (tx.id) {
@@ -579,10 +570,6 @@ export function buildNetWorthHistory(input: BuildNetWorthHistoryInput): NetWorth
                 if (!txByLinkedDebtId.has(tx.debtRecordId)) {
                     txByLinkedDebtId.set(tx.debtRecordId, tx);
                 }
-            } else if (!tx.debtPaymentId) {
-                const list = explicitRepaymentTxsByDebtId.get(tx.debtRecordId) ?? [];
-                list.push(tx);
-                explicitRepaymentTxsByDebtId.set(tx.debtRecordId, list);
             }
         }
 
@@ -630,7 +617,6 @@ export function buildNetWorthHistory(input: BuildNetWorthHistoryInput): NetWorth
                 delta = round2((log.amount || 0) - log.previousCurrentValue);
             } else {
                 delta = 0;
-                flagNotice('LEGACY_VALUATION_NO_PREVIOUS');
             }
         }
 
@@ -674,15 +660,7 @@ export function buildNetWorthHistory(input: BuildNetWorthHistoryInput): NetWorth
     }
 
     // 3b. Granular debt_payments settlements
-    const loggedPaymentSumByDebtId = new Map<string, number>();
     for (const p of debtPayments) {
-        if (p.debtRecordId) {
-            loggedPaymentSumByDebtId.set(
-                p.debtRecordId,
-                round2((loggedPaymentSumByDebtId.get(p.debtRecordId) ?? 0) + (p.amount || 0))
-            );
-        }
-
         const parent = p.debtRecordId ? debtById.get(p.debtRecordId) : undefined;
         const cid = p.contactId || parent?.contactId;
         if (!cid || !contactBalanceMap.has(cid)) continue;
@@ -704,55 +682,6 @@ export function buildNetWorthHistory(input: BuildNetWorthHistoryInput): NetWorth
         recordEventTimestamp(ts);
         if (delta !== 0) {
             events.push({ timestamp: ts, kind: 'contact', contactId: cid, delta });
-        }
-    }
-
-    // 3c. Legacy settled debts without matching debt_payments (zero fuzzy matching)
-    for (const debt of debtRecords) {
-        if (!debt.contactId || !contactBalanceMap.has(debt.contactId)) continue;
-        const loggedSum = debt.id ? (loggedPaymentSumByDebtId.get(debt.id) ?? 0) : 0;
-        const unlogged = round2((debt.amountSettled || 0) - loggedSum);
-        if (unlogged <= 0.005) continue;
-
-        flagNotice('LEGACY_SETTLED_DEBT_NO_PAYMENTS');
-        let remainingUnlogged = unlogged;
-
-        const explicitTxs = debt.id ? (explicitRepaymentTxsByDebtId.get(debt.id) ?? []) : [];
-        for (const repTx of explicitTxs) {
-            if (remainingUnlogged <= 0.005) break;
-            const repAmt = round2(Math.min(remainingUnlogged, repTx.amount || 0));
-            if (repAmt <= 0.005) continue;
-
-            const repDate = toValidDate(repTx.date);
-            if (repDate && repDate.getTime() <= todayEndMs) {
-                const repTs = repDate.getTime();
-                const repDelta = debt.type === 'receivable' ? -repAmt : repAmt;
-                recordEventTimestamp(repTs);
-                if (repDelta !== 0) {
-                    events.push({ timestamp: repTs, kind: 'contact', contactId: debt.contactId, delta: repDelta });
-                }
-            }
-            remainingUnlogged = round2(remainingUnlogged - repAmt);
-        }
-
-        if (remainingUnlogged > 0.005) {
-            const linkedTx = resolveDebtLinkedTx(debt);
-            const createDate =
-                toValidDate(linkedTx?.date) ??
-                toValidDate(debt.date) ??
-                toValidDate(debt.createdAt);
-            const fallbackDate =
-                toValidDate(debt.settledAt) ??
-                toValidDate(debt.updatedAt) ??
-                createDate;
-            if (fallbackDate && fallbackDate.getTime() <= todayEndMs) {
-                const fbTs = fallbackDate.getTime();
-                const remDelta = debt.type === 'receivable' ? -remainingUnlogged : remainingUnlogged;
-                recordEventTimestamp(fbTs);
-                if (remDelta !== 0) {
-                    events.push({ timestamp: fbTs, kind: 'contact', contactId: debt.contactId, delta: remDelta });
-                }
-            }
         }
     }
 

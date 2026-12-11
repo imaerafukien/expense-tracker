@@ -369,23 +369,17 @@ export interface InvestmentHolding {
 }
 
 /**
- * @purpose Deterministic linkage classification for an InvestmentLog under Migration Tier M1.
+ * @purpose Deterministic linkage classification for an InvestmentLog.
  */
 export type InvestmentLogLinkageState =
     | 'holding_only'
-    | 'legacy_linked'
     | 'bidirectionally_linked';
 
 /**
- * @purpose Structured non-destructive notice surfaced when operating on pre-AGE-47 legacy or audit-only investment records.
+ * @purpose Structured non-destructive notice surfaced when deleting an audit-only investment valuation record.
  */
 export interface InvestmentLegacyNotice {
-    code:
-        | 'LEGACY_LINKED_LOG'
-        | 'LEGACY_LINKED_EDIT'
-        | 'LEGACY_LINKED_DELETE'
-        | 'VALUATION_AUDIT_ONLY_DELETE'
-        | 'LEGACY_HOLDING_NO_QUANTITY';
+    code: 'VALUATION_AUDIT_ONLY_DELETE';
     severity: 'info' | 'warning';
     title: string;
     message: string;

@@ -631,13 +631,14 @@ test('7. M1 Legacy Fixtures: all 4 named legacy states + Read/Edit/Delete/Duplic
         assert.equal(dupRes.points[dupRes.points.length - 1].netWorth, 9500);
     }
 
-    // 7b. LEGACY_VALUATION_NO_PREVIOUS
+    // 7b. Valuation update with previousCurrentValue delta & missing-snapshot flat-0 (0 legacy notices)
     {
         const investments = [
-            { id: 'inv-1', userId: 'u1', name: 'Old Crypto', categoryId: 'c1', categoryName: 'Crypto', institution: 'Binance', totalInvested: 1000, currentValue: 1800 }
+            { id: 'inv-1', userId: 'u1', name: 'Bitcoin', categoryId: 'c1', categoryName: 'Crypto', institution: 'Coins.ph', totalInvested: 435561.26, currentValue: 315817.75 }
         ];
         const investmentLogs = [
-            { id: 'l-val', userId: 'u1', holdingId: 'inv-1', holdingName: 'Old Crypto', type: 'valuation_update', amount: 1800, date: new Date(2026, 3, 5) }
+            { id: 'l-contrib', userId: 'u1', holdingId: 'inv-1', holdingName: 'Bitcoin', type: 'contribution', amount: 435561.26, date: new Date(2026, 1, 10) },
+            { id: 'l-val', userId: 'u1', holdingId: 'inv-1', holdingName: 'Bitcoin', type: 'valuation_update', amount: 315817.75, previousCurrentValue: 435561.26, date: new Date(2026, 3, 5) }
         ];
         const res = buildNetWorthHistory({
             accounts: [],
@@ -653,33 +654,46 @@ test('7. M1 Legacy Fixtures: all 4 named legacy states + Read/Edit/Delete/Duplic
             horizon: '6M',
             now
         });
-        assert.ok(res.summary.legacyNotices.some(n => n.code === 'LEGACY_VALUATION_NO_PREVIOUS'));
-        assert.equal(res.points[0].netWorth, 1800);
-        assert.equal(res.points[res.points.length - 1].netWorth, 1800);
+        assert.strictEqual(res.summary.legacyNotices.length, 0);
+        const byKey = new Map(res.points.map(p => [p.key, p]));
+        // Delta = 315817.75 - 435561.26 = -119743.51 -> prior to Apr 5, NW was 435561.26
+        assert.equal(byKey.get('2026-03').netWorth, 435561.26);
+        assert.equal(byKey.get('2026-04').netWorth, 315817.75);
+
+        // Missing previousCurrentValue degrades silently to flat-0 with 0 LEGACY_VALUATION_NO_PREVIOUS notices
+        const flatRes = buildNetWorthHistory({
+            accounts: [],
+            contacts: [],
+            transactions: [],
+            debtRecords: [],
+            debtPayments: [],
+            investments: [{ id: 'inv-2', userId: 'u1', name: 'Old Crypto', categoryId: 'c1', categoryName: 'Crypto', institution: 'Binance', totalInvested: 1000, currentValue: 1800 }],
+            investmentLogs: [{ id: 'l-val-flat', userId: 'u1', holdingId: 'inv-2', holdingName: 'Old Crypto', type: 'valuation_update', amount: 1800, date: new Date(2026, 3, 5) }],
+            subscriptionPools: [],
+            escrowEntries: [],
+            granularity: 'monthly',
+            horizon: '6M',
+            now
+        });
+        assert.strictEqual(flatRes.summary.legacyNotices.every(n => n.code === 'UNLOGGED_OPENING_BASELINE'), true);
+        assert.equal(flatRes.points[0].netWorth, 1800);
+        assert.equal(flatRes.points[flatRes.points.length - 1].netWorth, 1800);
     }
 
-    // 7c. LEGACY_SETTLED_DEBT_NO_PAYMENTS (explicit-FK repayment tx, unlinked settled debt, zero fuzzy matching)
+    // 7c. Unlinked debt_payments (accountId === undefined, transactionId === undefined) settle Leg 3 with 0 Leg 1 delta & 0 notices
     {
         const accounts = [{ id: 'acc-bank', userId: 'u1', name: 'Bank', type: 'bank', balance: 1000 }];
         const contacts = [
-            { id: 'c-1', userId: 'u1', name: 'User1', currentBalance: 0 },
-            { id: 'c-2', userId: 'u1', name: 'User2', currentBalance: 0 },
-            { id: 'c-3', userId: 'u1', name: 'User3', currentBalance: 0 }
+            { id: 'c-1', userId: 'u1', name: 'User1', currentBalance: 0 }
         ];
         const transactions = [
-            // Explicit-FK Debt Repayment for d-explicit (no debtPaymentId, 0 debt_payments)
-            { id: 't-lend1', userId: 'u1', type: 'expense', amount: 500, category: 'Debt / Receivable', account: 'Bank', accountId: 'acc-bank', contactId: 'c-1', debtType: 'receivable', debtRecordId: 'd-explicit', date: new Date(2026, 1, 10) },
-            { id: 't-rep1', userId: 'u1', type: 'income', amount: 500, category: 'Debt Repayment', account: 'Bank', accountId: 'acc-bank', contactId: 'c-1', debtRecordId: 'd-explicit', date: new Date(2026, 2, 10) },
-            // Unlinked fuzzy lookalike tx WITHOUT debtRecordId (must NOT be guess-linked to d-fuzzy-guard!)
-            { id: 't-unrelated', userId: 'u1', type: 'income', amount: 300, category: 'Debt Repayment', account: 'Bank', accountId: 'acc-bank', contactId: 'c-3', date: new Date(2026, 1, 20) }
+            { id: 't-open', userId: 'u1', type: 'income', amount: 1000, category: 'Salary', account: 'Bank', accountId: 'acc-bank', date: new Date(2026, 0, 15) }
         ];
         const debtRecords = [
-            // (a) Explicit-FK repayment tx at Mar 10 -> zero phantom jump between Feb and Mar
-            { id: 'd-explicit', userId: 'u1', contactId: 'c-1', contactName: 'User1', transactionId: 't-lend1', type: 'receivable', amount: 500, amountSettled: 500, remainingAmount: 0, status: 'settled', settledAt: new Date(2026, 4, 1), createdAt: new Date(2026, 1, 10) },
-            // (b) Unlinked settled debt -> offsets at settledAt (Apr 15)
-            { id: 'd-unlinked', userId: 'u1', contactId: 'c-2', contactName: 'User2', type: 'receivable', amount: 200, amountSettled: 200, remainingAmount: 0, status: 'settled', settledAt: new Date(2026, 3, 15), createdAt: new Date(2026, 1, 10) },
-            // (c) Settled debt with NO debtRecordId on t-unrelated -> must offset at settledAt (Apr 20), NOT t-unrelated date (Feb 20)
-            { id: 'd-fuzzy-guard', userId: 'u1', contactId: 'c-3', contactName: 'User3', type: 'receivable', amount: 300, amountSettled: 300, remainingAmount: 0, status: 'settled', settledAt: new Date(2026, 3, 20), createdAt: new Date(2026, 1, 10) }
+            { id: 'd-unlinked', userId: 'u1', contactId: 'c-1', contactName: 'User1', type: 'receivable', amount: 500, amountSettled: 500, remainingAmount: 0, status: 'settled', settledAt: new Date(2026, 3, 15), createdAt: new Date(2026, 1, 10) }
+        ];
+        const debtPayments = [
+            { id: 'backfill-debt-pay-d-unlinked', userId: 'u1', debtRecordId: 'd-unlinked', contactId: 'c-1', amount: 500, date: new Date(2026, 3, 15), createdAt: new Date(2026, 3, 15), note: 'Historical settlement backfill (AGE-61)' }
         ];
 
         const res = buildNetWorthHistory({
@@ -687,7 +701,7 @@ test('7. M1 Legacy Fixtures: all 4 named legacy states + Read/Edit/Delete/Duplic
             contacts,
             transactions,
             debtRecords,
-            debtPayments: [],
+            debtPayments,
             investments: [],
             investmentLogs: [],
             subscriptionPools: [],
@@ -697,18 +711,14 @@ test('7. M1 Legacy Fixtures: all 4 named legacy states + Read/Edit/Delete/Duplic
             now
         });
 
-        const notice = res.summary.legacyNotices.find(n => n.code === 'LEGACY_SETTLED_DEBT_NO_PAYMENTS');
-        assert.ok(notice);
-        assert.equal(notice.count, 3);
-
+        assert.strictEqual(res.summary.legacyNotices.length, 0);
         const byKey = new Map(res.points.map(p => [p.key, p]));
-        // In Feb: d-explicit (+500) + d-unlinked (+200) + d-fuzzy-guard (+300) = 1000 receivables!
-        // Because t-rep1 is in Mar and t-unrelated was NOT fuzzy-linked to d-fuzzy-guard!
-        assert.equal(byKey.get('2026-02').breakdown.receivables, 1000);
-        // In Mar: t-rep1 consumed d-explicit (-500), leaving 500 receivables (d-unlinked + d-fuzzy-guard)
+        assert.equal(byKey.get('2026-02').breakdown.receivables, 500);
+        assert.equal(byKey.get('2026-02').breakdown.cashAndBank, 1000);
         assert.equal(byKey.get('2026-03').breakdown.receivables, 500);
-        // In Apr: d-unlinked & d-fuzzy-guard settled at Apr 15 & Apr 20 -> 0 receivables
+        assert.equal(byKey.get('2026-03').breakdown.cashAndBank, 1000);
         assert.equal(byKey.get('2026-04').breakdown.receivables, 0);
+        assert.equal(byKey.get('2026-04').breakdown.cashAndBank, 1000);
     }
 
     // 7d. ARCHIVED_POOL_OR_ORPHAN_TX

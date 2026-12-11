@@ -117,7 +117,6 @@ export default function AddTransactionModal({
     const isInvestmentLinkedEdit = isEditMode && Boolean(transactionToEdit && isInvestmentProtectedTransaction(transactionToEdit));
     const isTransferFeeLegEdit = isEditMode && Boolean(transactionToEdit && isTransferFeeLeg(transactionToEdit));
     const isStructuralLockedEdit = isInvestmentLinkedEdit || isTransferFeeLegEdit;
-    const isModernInvestmentEdit = isEditMode && Boolean(transactionToEdit?.investmentLogId);
     const modalTitleId = useId();
     const explicitAccountChosenRef = useRef<string | null>(null);
 
@@ -1002,13 +1001,9 @@ export default function AddTransactionModal({
                                                 {!isRepaymentEdit && isInvestmentLinkedEdit && (
                                                     <span
                                                         className="repayment-locked-badge split-debt-locked-badge"
-                                                        title={
-                                                            isModernInvestmentEdit
-                                                                ? 'Synced investment event: manage structural changes in /investments.'
-                                                                : 'Legacy investment transaction: structural fields are locked; edit Notes or Details here.'
-                                                        }
+                                                        title="Synced investment event: manage structural changes in /investments."
                                                     >
-                                                        <Lock size={10} aria-hidden="true" /> {isModernInvestmentEdit ? 'Investment Event' : 'Legacy Investment'}
+                                                        <Lock size={10} aria-hidden="true" /> Investment Event
                                                     </span>
                                                 )}
                                                 {!isRepaymentEdit && isTransferFeeLegEdit && (

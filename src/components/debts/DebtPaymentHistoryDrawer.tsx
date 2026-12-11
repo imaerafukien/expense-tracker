@@ -1,7 +1,7 @@
 /**
  * @purpose Expandable per-debt payment history drawer for the Debt Tracker ledger.
  *          Streams a debt record's settlement subledger in real time and offers 1-click reversal
- *          of individual payments (or of a legacy lump-sum settlement with no payment breakdown).
+ *          of individual payments (both bank-linked and unlinked IOU payments).
  *
  * @primitive DebtPayment (Domain: EXP)
  *
@@ -15,18 +15,17 @@ import { RotateCcw } from 'lucide-react';
 import { formatCurrency } from '../../utils/formatters';
 import {
     revertDebtPayment,
-    revertLegacySettlement,
     subscribeToDebtPayments,
     type DebtRecord,
     type DebtPayment
 } from '../../firebase/db';
 
 /**
- * @purpose Renders the payment history table (or legacy-settlement fallback) for a single debt record.
+ * @purpose Renders the payment history table for a single debt record.
  *
  * @primitive DebtPayment (Domain: EXP)
  *
- * @sideEffects Subscribes to `debt_payments`; calls revertDebtPayment / revertLegacySettlement on confirm.
+ * @sideEffects Subscribes to `debt_payments`; calls revertDebtPayment on confirm.
  */
 export default function DebtPaymentHistoryDrawer({
     debt,
@@ -60,7 +59,10 @@ export default function DebtPaymentHistoryDrawer({
 
     const handleRevert = async (payment: DebtPayment) => {
         if (!debt.id || !payment.id) return;
-        const confirmMsg = `Revert payment of ${formatCurrency(payment.amount)}? This will restore remaining debt to ${formatCurrency((debt.remainingAmount || 0) + payment.amount)} and reverse account balance.`;
+        const accountEffect = payment.accountId
+            ? 'and reverse account balance.'
+            : '(no bank account balance will change).';
+        const confirmMsg = `Revert payment of ${formatCurrency(payment.amount)}? This will restore remaining debt to ${formatCurrency((debt.remainingAmount || 0) + payment.amount)} ${accountEffect}`;
         if (!window.confirm(confirmMsg)) return;
 
         setRevertingId(payment.id);
@@ -70,23 +72,6 @@ export default function DebtPaymentHistoryDrawer({
         } catch (err) {
             console.error('Error reverting payment:', err);
             alert(err instanceof Error ? err.message : 'Failed to revert payment.');
-        } finally {
-            setRevertingId(null);
-        }
-    };
-
-    const handleRevertLegacy = async () => {
-        if (!debt.id) return;
-        const confirmMsg = `Revert settlement of ${formatCurrency(debt.amountSettled)}? This will restore remaining debt to ${formatCurrency(debt.amount)} and reset status to pending.`;
-        if (!window.confirm(confirmMsg)) return;
-
-        setRevertingId('legacy');
-        try {
-            await revertLegacySettlement(userId, debt.id);
-            onRevertSuccess();
-        } catch (err) {
-            console.error('Error reverting legacy settlement:', err);
-            alert(err instanceof Error ? err.message : 'Failed to revert legacy settlement.');
         } finally {
             setRevertingId(null);
         }
@@ -104,17 +89,7 @@ export default function DebtPaymentHistoryDrawer({
                 <div style={{ padding: '0.75rem', fontSize: '0.85rem', color: 'var(--fg-muted)' }}>Loading payments...</div>
             ) : payments.length === 0 ? (
                 <div className="payment-history-empty">
-                    <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--fg-muted)' }}>
-                        Legacy settlement recorded without individual payment breakdown ({formatCurrency(debt.amountSettled)}).
-                    </p>
-                    <button
-                        type="button"
-                        className="btn-revert-mini"
-                        disabled={revertingId === 'legacy'}
-                        onClick={handleRevertLegacy}
-                    >
-                        <RotateCcw size={12} className="mr-1" /> Revert Settlement
-                    </button>
+                    <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--fg-muted)' }}>No payment records found.</p>
                 </div>
             ) : (
                 <table className="payment-history-table">

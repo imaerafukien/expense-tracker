@@ -106,9 +106,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                 ? 'Delete this Transfer Fee? This will atomically delete BOTH this Transfer Fee and its paired parent Fund Transfer, and reverse both account balances. To remove only the fee, edit the parent transfer instead.'
                 : tx.type === 'transfer' && Boolean(tx.feeTransactionId)
                     ? 'Delete this Fund Transfer? This will atomically delete BOTH this transfer and its linked Transfer Fee, and reverse all associated account balances.'
-                    : tx.category === 'Investments'
-                        ? 'Delete this legacy investment transaction? This will reverse your account balance only — your investment holding in /investments will NOT be modified automatically.'
-                        : 'Delete this transaction from ledger?';
+                    : 'Delete this transaction from ledger?';
         if (!window.confirm(confirmMessage)) return;
         if (!onDeleteTransaction) return;
 
