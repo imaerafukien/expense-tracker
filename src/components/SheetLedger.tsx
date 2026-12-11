@@ -347,7 +347,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                             {row.badges.itemizedCount} items
                                                         </span>
                                                     )}
-                                                    {row.badges.debtBadgeLabel && (
+                                                    {row.badges.debtBadgeLabel && row.badges.splitReceivableCount === 0 && (
                                                         <span
                                                             className="itemized-chip debt-chip"
                                                             title={tx.contactName ? `Linked to ${tx.contactName}` : 'Linked Debt'}
@@ -355,14 +355,18 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                             {row.badges.debtBadgeLabel}
                                                         </span>
                                                     )}
-                                                    {row.badges.splitReceivableCount > 0 && (
-                                                        <span
-                                                            className="itemized-chip debt-chip"
-                                                            title={`${row.badges.splitReceivableCount} receivable split(s)`}
-                                                        >
-                                                            {row.badges.splitReceivableCount} Split A/R
-                                                        </span>
-                                                    )}
+                                                    {row.badges.splitReceivableCount > 0 && (() => {
+                                                        const isPayableSplit = tx.debtType === 'payable' ||
+                                                            (row.splitSubRows.some((s) => s.isReceivable) && row.splitSubRows.filter((s) => s.isReceivable).every((s) => s.debtType === 'payable'));
+                                                        return (
+                                                            <span
+                                                                className="itemized-chip debt-chip"
+                                                                title={`${row.badges.splitReceivableCount} ${isPayableSplit ? 'payable' : 'receivable'} split(s)`}
+                                                            >
+                                                                {row.badges.splitReceivableCount} {isPayableSplit ? 'Split A/P' : 'Split A/R'}
+                                                            </span>
+                                                        );
+                                                    })()}
                                                     {row.badges.escrowBadgeLabel && (
                                                         <span
                                                             className="itemized-chip escrow-chip"

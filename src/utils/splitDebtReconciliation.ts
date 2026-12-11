@@ -436,15 +436,61 @@ export function planSplitDebtReconciliation(
     }
     const unmatchedOldIds = new Set<string>(oldSplitDebtItems.map((item) => item.id));
 
+    const resolveSplitDebtType = (split: CategorySplit): DebtType =>
+        split.debtType || updates.debtType || oldTx.debtType || 'receivable';
+
     const oldSplitDescriptionByDebtId = new Map<string, string | undefined>();
+    const claimedOldIdsForDesc = new Set<string>();
+    const legacyOldSplits: CategorySplit[] = [];
     for (const oldSplit of oldTx.categorySplits || []) {
         if (oldSplit.debtRecordId) {
             oldSplitDescriptionByDebtId.set(oldSplit.debtRecordId, formatSplitDebtDescription(oldSplit));
+            claimedOldIdsForDesc.add(oldSplit.debtRecordId);
+        } else if (isDebtSplitLine(oldSplit)) {
+            legacyOldSplits.push(oldSplit);
         }
     }
 
-    const resolveSplitDebtType = (split: CategorySplit): DebtType =>
-        split.debtType || updates.debtType || oldTx.debtType || 'receivable';
+    if (legacyOldSplits.length > 0) {
+        const orderedOldItems = [
+            ...oldSplitDebtItems.filter((item) => !claimedOldIdsForDesc.has(item.id) && isDebtRecordSettled(item.debtData)),
+            ...oldSplitDebtItems.filter((item) => !claimedOldIdsForDesc.has(item.id) && !isDebtRecordSettled(item.debtData))
+        ];
+        const remainingLegacySplits: CategorySplit[] = [];
+
+        // Pass 2a description mapping for legacy splits lacking debtRecordId
+        for (const oldSplit of legacyOldSplits) {
+            const oldSplitType = oldSplit.debtType || oldTx.debtType || 'receivable';
+            const candidate = orderedOldItems.find(
+                (item) =>
+                    !claimedOldIdsForDesc.has(item.id) &&
+                    item.debtData.contactId === oldSplit.contactId &&
+                    item.debtData.type === oldSplitType &&
+                    Math.abs(oldSplit.amount - item.debtData.amount) <= PRINCIPAL_DIFF_EPSILON
+            );
+            if (candidate) {
+                claimedOldIdsForDesc.add(candidate.id);
+                oldSplitDescriptionByDebtId.set(candidate.id, formatSplitDebtDescription(oldSplit));
+            } else {
+                remainingLegacySplits.push(oldSplit);
+            }
+        }
+
+        // Pass 2b relaxed fallback for remaining legacy splits without debtRecordId
+        for (const oldSplit of remainingLegacySplits) {
+            const oldSplitType = oldSplit.debtType || oldTx.debtType || 'receivable';
+            const candidate = oldSplitDebtItems.find(
+                (item) =>
+                    !claimedOldIdsForDesc.has(item.id) &&
+                    item.debtData.contactId === oldSplit.contactId &&
+                    item.debtData.type === oldSplitType
+            );
+            if (candidate) {
+                claimedOldIdsForDesc.add(candidate.id);
+                oldSplitDescriptionByDebtId.set(candidate.id, formatSplitDebtDescription(oldSplit));
+            }
+        }
+    }
 
     const debtSplitIndices: number[] = [];
     for (let i = 0; i < reconciledSplits.length; i++) {

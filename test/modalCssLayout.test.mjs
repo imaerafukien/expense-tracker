@@ -552,6 +552,24 @@ test('12. Split Card 2-Row Responsive Grid Cascade, Track Budget, Z-Index & SOA 
         /\.sheet-split-subrow\.status-expense\s*>\s*td\.col-date/,
         'Mobile SheetLedger.css must mirror 3px left accent onto .sheet-split-subrow > td.col-date when .col-index is hidden'
     );
+
+    // (d) Col 4 .desc-content multi-chip wrapping & redundant Receivable/Debt omission (AGE-58 Stage 5 fix)
+    const descContentMatch = sheetCssContent.match(/\.desc-content\s*\{([^}]+)\}/);
+    assert.ok(descContentMatch, '.desc-content rule must exist in SheetLedger.css');
+    assert.match(descContentMatch[1], /flex-wrap:\s*wrap/, '.desc-content must use flex-wrap: wrap so multi-chip rows never clip internally');
+    assert.match(descContentMatch[1], /row-gap:\s*3px/, '.desc-content must specify row-gap: 3px');
+
+    const detailsTextMatch = sheetCssContent.match(/\.details-text\s*\{([^}]+)\}/);
+    assert.ok(detailsTextMatch, '.details-text rule must exist in SheetLedger.css');
+    assert.match(detailsTextMatch[1], /flex:\s*1\s+1\s+80px/, '.details-text must keep readable flex-basis (1 1 80px) so chips wrap before collapsing details');
+    assert.match(detailsTextMatch[1], /min-width:\s*0/, '.details-text must keep min-width: 0');
+
+    const sheetTsxContent = fs.readFileSync(path.resolve('src/components/SheetLedger.tsx'), 'utf-8');
+    assert.match(
+        sheetTsxContent,
+        /row\.badges\.debtBadgeLabel\s*&&\s*row\.badges\.splitReceivableCount\s*===\s*0/,
+        'SheetLedger.tsx must omit redundant Receivable/Debt badge when {n} Split A/R (or Split A/P) chip is rendered'
+    );
 });
 
 
