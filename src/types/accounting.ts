@@ -198,9 +198,7 @@ export interface DebtPayment {
     contactId: string;
     amount: number;
     accountId?: string;        // Canonical leaf account ID (undefined if unlinked IOU)
-    paymentAccountId?: string; // Backward compatibility alias
     accountName?: string;      // Leaf account display name
-    paymentAccountName?: string;
     transactionId?: string;    // Linked Transaction document ID in users/{userId}/transactions
     date: Date;
     note?: string;

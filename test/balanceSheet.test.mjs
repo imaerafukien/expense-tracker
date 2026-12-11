@@ -180,9 +180,8 @@ test('2. Cross-Type Parent Groups (Maya Bank+Wallet, BPI Bank+Credit, Unionbank 
         { id: 'ub', userId: 'u1', name: 'Unionbank', type: 'bank', balance: 0 },
         { id: 'ub-cc', userId: 'u1', name: 'Unionbank CC', type: 'credit', parentAccountId: 'ub', balance: 5000, creditLimit: 50000 },
 
-        // Empty parent shells that must never leak as standalone leaf rows
-        { id: 'empty-shell-flag', userId: 'u1', name: 'Empty Flag Shell', type: 'bank', balance: 500, isGroupHeader: true },
-        { id: 'empty-shell-children', userId: 'u1', name: 'Empty Children Shell', type: 'wallet', balance: 300, children: [{}] }
+        // Empty parent shell that must never leak as standalone leaf row
+        { id: 'empty-shell-flag', userId: 'u1', name: 'Empty Flag Shell', type: 'bank', balance: 500, isGroupHeader: true }
     ];
 
     const leaves = getTransactableLeafAccounts(accounts);
@@ -222,7 +221,6 @@ test('2. Cross-Type Parent Groups (Maya Bank+Wallet, BPI Bank+Credit, Unionbank 
     // Empty parent shells never appear in any bucket
     const allLiquidNames = projection.liquidAssetBuckets.flatMap(b => b.rows.map(r => r.name));
     assert.strictEqual(allLiquidNames.includes('Empty Flag Shell'), false);
-    assert.strictEqual(allLiquidNames.includes('Empty Children Shell'), false);
 
     // Credit Card Liabilities groups BPI and Unionbank with availableCredit metadata on leaf rows
     assert.deepStrictEqual(

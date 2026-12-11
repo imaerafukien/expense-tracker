@@ -18,9 +18,9 @@ import {
     calculatePortfolioMetrics,
     resolveInvestmentFeeCategory,
     validateInvestmentLogInput,
-    computeInvestmentLogPlan,
     formatInvestmentLogNetPreview
 } from '../src/utils/roiCalculator.ts';
+import { planInvestmentLogCreate } from '../src/utils/investmentLedger.ts';
 
 test('1. Proportional Share Allocation: Exactly splits shares based on capital contribution', () => {
     // Total 100 shares, ₱100,000 invested. Broker 1 invested ₱40,000 -> 40 shares
@@ -193,7 +193,7 @@ test('10. calculateHoldingMetrics: Preserves initial capital basis when subseque
     assert.ok(metrics.annualizedXirrPct > 8 && metrics.annualizedXirrPct < 11, `Expected ~9.5%, got ${metrics.annualizedXirrPct}%`);
 });
 
-test('11. validateInvestmentLogInput & computeInvestmentLogPlan: Contribution with fee follows Option 1A dual ledger accounting', () => {
+test('11. validateInvestmentLogInput & planInvestmentLogCreate: Contribution with fee follows Option 1A dual ledger accounting', () => {
     const validation = validateInvestmentLogInput({
         userId: 'u1',
         holdingId: 'h1',
@@ -212,7 +212,7 @@ test('11. validateInvestmentLogInput & computeInvestmentLogPlan: Contribution wi
     assert.strictEqual(validation.isValid, true);
     assert.ok(validation.sanitizedData);
 
-    const plan = computeInvestmentLogPlan(validation.sanitizedData);
+    const plan = planInvestmentLogCreate(validation.sanitizedData, { name: validation.sanitizedData.holdingName, totalInvested: 0, currentValue: 0 });
 
     assert.strictEqual(plan.holdingDelta.mode, 'increment');
     assert.strictEqual(plan.holdingDelta.totalInvestedDelta, 9050);
@@ -257,7 +257,7 @@ test('12. Zero and blank fees normalize to 0 and emit only the single financing 
         assert.strictEqual(validation.isValid, true);
         assert.strictEqual(validation.sanitizedData?.fee, 0);
 
-        const plan = computeInvestmentLogPlan(validation.sanitizedData);
+        const plan = planInvestmentLogCreate(validation.sanitizedData, { name: validation.sanitizedData.holdingName, totalInvested: 0, currentValue: 0 });
         assert.strictEqual(plan.accountDelta.feeDelta, 0);
         assert.strictEqual(plan.accountDelta.netBalanceDelta, -9050);
         assert.strictEqual(plan.ledgerTransactions.length, 1);
@@ -280,7 +280,7 @@ test('13. Dividend and withdrawal with fee compute single aggregated net inflow 
         date: '2026-11-21'
     });
     assert.strictEqual(divValidation.isValid, true);
-    const divPlan = computeInvestmentLogPlan(divValidation.sanitizedData);
+    const divPlan = planInvestmentLogCreate(divValidation.sanitizedData, { name: divValidation.sanitizedData.holdingName, totalInvested: 0, currentValue: 0 });
 
     assert.strictEqual(divPlan.holdingDelta.mode, 'none');
     assert.strictEqual(divPlan.holdingDelta.totalInvestedDelta, 0);
@@ -307,7 +307,7 @@ test('13. Dividend and withdrawal with fee compute single aggregated net inflow 
         date: '2026-11-21'
     });
     assert.strictEqual(wdrValidation.isValid, true);
-    const wdrPlan = computeInvestmentLogPlan(wdrValidation.sanitizedData);
+    const wdrPlan = planInvestmentLogCreate(wdrValidation.sanitizedData, { name: wdrValidation.sanitizedData.holdingName, totalInvested: 0, currentValue: 0 });
 
     assert.strictEqual(wdrPlan.holdingDelta.mode, 'increment');
     assert.strictEqual(wdrPlan.holdingDelta.currentValueDelta, -9050);
@@ -392,7 +392,7 @@ test('14. Boundary validation rejects negative fee, NaN fee, and inflow fee > am
         date: '2026-11-21'
     });
     assert.strictEqual(contribWireFee.isValid, true);
-    const contribPlan = computeInvestmentLogPlan(contribWireFee.sanitizedData);
+    const contribPlan = planInvestmentLogCreate(contribWireFee.sanitizedData, { name: contribWireFee.sanitizedData.holdingName, totalInvested: 0, currentValue: 0 });
     assert.strictEqual(contribPlan.accountDelta.netBalanceDelta, -250);
 });
 
@@ -421,7 +421,7 @@ test('15. Strict double-entry guard rejects fee > 0 when unlinked (-- No Account
         date: '2026-11-21'
     });
     assert.strictEqual(unlinkedZeroFee.isValid, true);
-    const plan = computeInvestmentLogPlan(unlinkedZeroFee.sanitizedData);
+    const plan = planInvestmentLogCreate(unlinkedZeroFee.sanitizedData, { name: unlinkedZeroFee.sanitizedData.holdingName, totalInvested: 0, currentValue: 0 });
     assert.strictEqual(plan.accountDelta.netBalanceDelta, 0);
     assert.strictEqual(plan.ledgerTransactions.length, 0);
 });

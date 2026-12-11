@@ -544,7 +544,7 @@ test('6. Duplicate Contacts on Same Transaction: 1 Settled + 1 Unsettled for Mar
     }), /Duplicate split debt reference/);
 });
 
-test('7. Legacy Splits Without debtRecordId (Pass 2a & Pass 2b Fallback, Including Duplicate Contacts)', () => {
+test('7. Corrupted Persisted Splits Without debtRecordId Throw Before Writes', () => {
     const oldTx = {
         type: 'expense',
         amount: 1500,
@@ -556,13 +556,13 @@ test('7. Legacy Splits Without debtRecordId (Pass 2a & Pass 2b Fallback, Includi
         ],
         linkedDebtRecordIds: ['d_leg1', 'd_leg2']
     };
+    assert.strictEqual(oldTx.categorySplits[0].debtRecordId, undefined);
     const oldSplitDebtItems = [
         { id: 'd_leg1', debtData: { contactId: 'c_marven', contactName: 'Marven', type: 'receivable', amount: 1000, amountSettled: 1000, remainingAmount: 0, status: 'settled', accountId: 'acc_bpi_cc', accountName: 'BPI CC', isSplitItem: true } },
         { id: 'd_leg2', debtData: { contactId: 'c_marven', contactName: 'Marven', type: 'receivable', amount: 500, amountSettled: 0, remainingAmount: 500, status: 'pending', accountId: 'acc_bpi_cc', accountName: 'BPI CC', isSplitItem: true } }
     ];
 
-    // (a) [Marven 1000, Marven 600] -> Pass 2a claims d_leg1, Pass 2b claims d_leg2
-    const planA = planSplitDebtReconciliation({
+    assert.throws(() => planSplitDebtReconciliation({
         oldTx,
         updates: {
             amount: 1600,
@@ -572,25 +572,7 @@ test('7. Legacy Splits Without debtRecordId (Pass 2a & Pass 2b Fallback, Includi
             ]
         },
         oldSplitDebtItems
-    });
-    assert.strictEqual(planA.preserve[0].debtRecordId, 'd_leg1');
-    assert.strictEqual(planA.preserve[0].isSettled, true);
-    assert.strictEqual(planA.updateInPlace[0].debtRecordId, 'd_leg2');
-    assert.strictEqual(planA.updateInPlace[0].fields.amount, 600);
-    assert.deepStrictEqual(planA.contactDeltas, { c_marven: 100 });
-
-    // (b) [Marven 1200, Marven 500] (settled leg altered!) -> d_leg1 stays unmatched and throws settled error
-    assert.throws(() => planSplitDebtReconciliation({
-        oldTx,
-        updates: {
-            amount: 1700,
-            categorySplits: [
-                { id: 's1', category: 'Account Receivable', amount: 1200, isReceivable: true, contactId: 'c_marven', contactName: 'Marven' },
-                { id: 's2', category: 'Account Receivable', amount: 500, isReceivable: true, contactId: 'c_marven', contactName: 'Marven' }
-            ]
-        },
-        oldSplitDebtItems
-    }), /Cannot remove or modify settled split debt/);
+    }), /Corrupted split transaction: existing debt split.*missing debtRecordId/);
 });
 
 test('8. Unchanged Unsettled Split & /debts Notes Protection', () => {

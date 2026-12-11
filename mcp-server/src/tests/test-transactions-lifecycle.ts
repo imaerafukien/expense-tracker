@@ -480,7 +480,8 @@ async function runTransactionsLifecycleTests() {
         const passed = updateRes.success &&
                        updatedGcashBal === 700 &&
                        updatedTxData.amount === 300 &&
-                       updatedTxData.note === 'Updated lunch cost';
+                       updatedTxData.note === 'Updated lunch cost' &&
+                       updatedTxData.notes === undefined;
 
         results.push({
             name: 'update_transaction: amount change balance reversal & application',
@@ -740,8 +741,13 @@ async function runTransactionsLifecycleTests() {
         const txCol = mockDb.getCollection(`users/${userId}/transactions`);
         const txDocs = (await txCol.get()).docs;
         const balancingTx = txDocs.find((d: { data: () => Record<string, unknown> }) => d.data().category === 'Debt Repayment');
+        const balancingTxData = balancingTx?.data();
 
-        const passed = passedPartial && passedFull && !!balancingTx;
+        const passed = passedPartial &&
+                       passedFull &&
+                       !!balancingTxData &&
+                       typeof balancingTxData.note === 'string' &&
+                       balancingTxData.notes === undefined;
 
         results.push({
             name: 'record_debt_payment: partial vs settled, contact & account balance update',
@@ -1278,16 +1284,13 @@ async function runTransactionsLifecycleTests() {
     try {
         const rawGroupAccounts: AccountDoc[] = [
             { id: 'acc_empty_grp', name: 'Empty Vault Group', type: 'bank', isGroupHeader: true, isDefault: true, balance: 0 },
-            { id: 'acc_child_shell', name: 'Children Shell', type: 'bank', children: ['c1'], balance: 0 },
             { id: 'acc_a0_leaf', name: 'Wallet A0', type: 'wallet', balance: 500 }
         ];
         const enriched = enrichAccountsWithHierarchy(rawGroupAccounts);
         const emptyGrpEnriched = enriched.find(a => a.id === 'acc_empty_grp');
-        const childShellEnriched = enriched.find(a => a.id === 'acc_child_shell');
         const a0LeafEnriched = enriched.find(a => a.id === 'acc_a0_leaf');
 
         const resEmptyByName = resolveAccountFromList(enriched, 'Empty Vault Group');
-        const resChildShell = resolveAccountFromList(enriched, 'acc_child_shell');
         const resA0Leaf = resolveAccountFromList(enriched, 'Wallet A0');
 
         const onlyGroups = enrichAccountsWithHierarchy([
@@ -1311,12 +1314,9 @@ async function runTransactionsLifecycleTests() {
             emptyGrpEnriched?.isParent === true &&
             emptyGrpEnriched?.isDefault === undefined &&
             isGroupHeaderAccount(emptyGrpEnriched) &&
-            childShellEnriched?.isParent === true &&
             !isGroupHeaderAccount(a0LeafEnriched!) &&
             !resEmptyByName.account &&
             Boolean(resEmptyByName.error?.includes('empty parent group header')) &&
-            !resChildShell.account &&
-            Boolean(resChildShell.error?.includes('empty parent group header')) &&
             resA0Leaf.account?.id === 'acc_a0_leaf' &&
             !resNoLeaf.account &&
             Boolean(resNoLeaf.error?.includes('No leaf accounts are configured')) &&
@@ -1328,7 +1328,7 @@ async function runTransactionsLifecycleTests() {
             name: 'AGE-54.1: Strict leaf-account & empty-group guards + empty get_accounts',
             passed,
             details: passed
-                ? 'Blocked isGroupHeader/children shells, stripped isDefault, resolved A0 leaf, and returned [] on empty accounts'
+                ? 'Blocked isGroupHeader shells, stripped isDefault, resolved A0 leaf, and returned [] on empty accounts'
                 : `Failed leaf guard: emptyErr=${resEmptyByName.error}, emptyGetAccounts=${emptyGetAccounts.length}`
         });
     } catch (err) {
@@ -1772,7 +1772,7 @@ async function runTransactionsLifecycleTests() {
         }
 
         // Valid edit 400 -> 1000 settles debt
-        await handleUpdateTransaction(userId, { transactionId: 'tx_repay_ok', amount: 1000 });
+        await handleUpdateTransaction(userId, { transactionId: 'tx_repay_ok', amount: 1000, accountId: 'acc_bpi' });
         const debtAfterEdit = (await debtsCol.doc('d_dave').get()).data();
         const payAfterEdit = (await paymentsCol.doc('pay_dave_1').get()).data();
         const daveAfterEdit = (await contactsCol.doc('c_dave').get()).data()?.currentBalance; // 600 - 600 = 0
@@ -1792,6 +1792,10 @@ async function runTransactionsLifecycleTests() {
             debtAfterEdit?.status === 'settled' &&
             debtAfterEdit?.remainingAmount === 0 &&
             payAfterEdit?.amount === 1000 &&
+            payAfterEdit?.accountId === 'acc_bpi' &&
+            payAfterEdit?.accountName === 'BPI' &&
+            payAfterEdit?.paymentAccountId === undefined &&
+            payAfterEdit?.paymentAccountName === undefined &&
             daveAfterEdit === 0 &&
             bpiAfterEdit === 6000 &&
             debtAfterDel?.status === 'pending' &&
@@ -2232,7 +2236,9 @@ async function runTransactionsLifecycleTests() {
         const feeAfterDisp = (await txCol.doc('tx_fee_disp').get()).data();
         const p11bPassed =
             settledAfterDisp?.note === 'Verified settled via display name' &&
-            feeAfterDisp?.note === 'Fee verified via display name';
+            settledAfterDisp?.notes === undefined &&
+            feeAfterDisp?.note === 'Fee verified via display name' &&
+            feeAfterDisp?.notes === undefined;
 
         // P1-2: Reject expense->income & expense->transfer on unsettled whole debt without changing category,
         // while allowing category:'Food & Dining' conversion

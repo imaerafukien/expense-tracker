@@ -141,12 +141,12 @@ function buildHoldingUpdatePayload(holdingUpdate: PlannedHoldingUpdate): Record<
 /**
  * @purpose Verifies an account snapshot exists, is a leaf account, and is not a credit card liability.
  */
-function assertNonCreditLeafAccountSnap(accSnap: DocumentSnapshot): Account & { isGroupHeader?: boolean; children?: unknown[] } {
+function assertNonCreditLeafAccountSnap(accSnap: DocumentSnapshot): Account & { isGroupHeader?: boolean } {
     if (!accSnap.exists()) {
         throw new Error('Linked leaf account not found.');
     }
-    const accData = accSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
-    if (accData.isGroupHeader || (Array.isArray(accData.children) && accData.children.length > 0)) {
+    const accData = accSnap.data() as Account & { isGroupHeader?: boolean };
+    if (accData.isGroupHeader) {
         throw new Error(
             'Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.'
         );

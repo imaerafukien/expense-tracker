@@ -296,18 +296,6 @@ export function wouldCreateCycle(
 }
 
 /**
- * @purpose Validates if setting `targetParentId` as the parent of `categoryId` would create a circular loop.
- * Backwards-compatible wrapper around `wouldCreateCycle`.
- */
-export function detectCycle(
-    categoryId: string,
-    targetParentId: string | null | undefined,
-    categories: Category[]
-): boolean {
-    return wouldCreateCycle(categories, categoryId, targetParentId);
-}
-
-/**
  * @purpose Returns all descendant IDs (children, grandchildren, etc.) for a given category.
  * Used for referential integrity checks (e.g. preventing deletion if descendants have transactions)
  * and recursive category branch filtering.

@@ -100,8 +100,8 @@ function toFirestoreTimestamp(value: unknown): Timestamp {
  */
 function assertLeafAccountSnap(snap: DocumentSnapshot, contextLabel: string): void {
     if (!snap.exists()) return;
-    const data = snap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
-    if (data.isGroupHeader || (Array.isArray(data.children) && data.children.length > 0)) {
+    const data = snap.data() as Account & { isGroupHeader?: boolean };
+    if (data.isGroupHeader) {
         throw new Error(`Cannot link ${contextLabel} to a parent group header account. Please select a leaf account.`);
     }
 }
@@ -258,8 +258,8 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                         debtRecordId: tx.debtRecordId!,
                         contactId: tx.contactId || '',
                         amount: tx.amount,
-                        paymentAccountId: tx.accountId,
-                        paymentAccountName: tx.account,
+                        accountId: tx.accountId,
+                        accountName: tx.account,
                         note: tx.note,
                         merchant: tx.merchant,
                         transactionDetails: tx.transactionDetails,
@@ -645,20 +645,15 @@ export const addTransaction = async (transaction: Transaction): Promise<string> 
  *
  * @sideEffects Commits atomic Firestore runTransaction updating transactions, accounts, debt_records, and contacts.
  *
- * @param userIdOrTxId Target user UID or transaction ID (supporting legacy 2-arg signature).
- * @param txIdOrUpdates Target transaction ID or updates object.
- * @param maybeUpdates Optional updates object if 3 arguments passed.
+ * @param userId Target user UID.
+ * @param transactionId Target transaction ID.
+ * @param updates Partial transaction fields to update.
  */
 export async function updateTransaction(
-    userIdOrTxId: string,
-    txIdOrUpdates: string | Partial<Transaction>,
-    maybeUpdates?: Partial<Transaction>
+    userId: string,
+    transactionId: string,
+    updates: Partial<Transaction>
 ): Promise<void> {
-    const isThreeArgs = typeof txIdOrUpdates === 'string';
-    const userId = isThreeArgs ? userIdOrTxId : (txIdOrUpdates as Partial<Transaction>).userId;
-    const transactionId = isThreeArgs ? txIdOrUpdates : userIdOrTxId;
-    const updates = isThreeArgs ? (maybeUpdates || {}) : (txIdOrUpdates as Partial<Transaction>);
-
     if (!userId) {
         throw new Error(`Cannot update transaction ${transactionId}: userId is required.`);
     }

@@ -270,8 +270,8 @@ export function compareBalanceSheetItems(
  *
  * @primitive AccountHierarchy (Domain: EXP)
  *
- * @invariant Preserves all ₱0.00 leaf accounts while excluding accounts referenced as `parentAccountId`,
- *            accounts with `isGroupHeader === true`, or accounts with non-empty `children` arrays.
+ * @invariant Preserves all ₱0.00 leaf accounts while excluding accounts referenced as `parentAccountId`
+ *            or accounts with `isGroupHeader === true`.
  *
  * @sideEffects Pure filter operation; zero side effects.
  *
@@ -279,11 +279,8 @@ export function compareBalanceSheetItems(
  */
 export function getTransactableLeafAccounts(accounts: Account[]): Account[] {
     return getLeafAccounts(accounts, accounts).filter((acc) => {
-        const shell = acc as Account & { isGroupHeader?: boolean; children?: unknown[] };
+        const shell = acc as Account & { isGroupHeader?: boolean };
         if (shell.isGroupHeader === true) {
-            return false;
-        }
-        if (Array.isArray(shell.children) && shell.children.length > 0) {
             return false;
         }
         return true;

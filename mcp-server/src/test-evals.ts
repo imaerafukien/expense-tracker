@@ -134,8 +134,8 @@ export function buildV2EvalFixtures(userId: string, now: Timestamp = Timestamp.n
     ];
 
     const transactions = [
-        { id: 'tx-sample-01', userId, amount: 350, type: 'expense', category: 'Food & Dining', categoryId: 'cat_food', account: 'GCash', accountId: 'acc_gcash', date: now, notes: 'Sample dinner', updatedAt: now },
-        { id: 'tx-sample-02', userId, amount: 200, type: 'expense', category: 'Transportation', categoryId: 'cat_transpo', account: 'GCash', accountId: 'acc_gcash', date: now, notes: 'Sample taxi', updatedAt: now },
+        { id: 'tx-sample-01', userId, amount: 350, type: 'expense', category: 'Food & Dining', categoryId: 'cat_food', account: 'GCash', accountId: 'acc_gcash', date: now, note: 'Sample dinner', updatedAt: now },
+        { id: 'tx-sample-02', userId, amount: 200, type: 'expense', category: 'Transportation', categoryId: 'cat_transpo', account: 'GCash', accountId: 'acc_gcash', date: now, note: 'Sample taxi', updatedAt: now },
         {
             id: 'tx-split-01',
             userId,
@@ -222,7 +222,7 @@ export function buildV2EvalFixtures(userId: string, now: Timestamp = Timestamp.n
     ];
 
     const investment_logs = [
-        { id: 'inv-log-01', userId, investmentId: 'inv-mp2-01', type: 'contribution', amount: 50000, sourceAccountId: 'acc_bpi_personal', date: now, updatedAt: now }
+        { id: 'inv-log-01', userId, holdingId: 'inv-mp2-01', type: 'contribution', amount: 50000, sourceAccountId: 'acc_bpi_personal', date: now, updatedAt: now }
     ];
 
     return {

@@ -206,8 +206,8 @@ export const addDebtRecord = async (
                     throw new Error(`Account ${debt.accountId} not found.`);
                 }
 
-                const accData = accSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
-                if (accData.isGroupHeader || (accData.children && accData.children.length > 0)) {
+                const accData = accSnap.data() as Account & { isGroupHeader?: boolean };
+                if (accData.isGroupHeader) {
                     throw new Error('Cannot link debt to a parent group header account. Please choose a leaf account.');
                 }
 
@@ -376,8 +376,8 @@ export const updateDebtRecord = async (
                     if (!newAccSnap.exists()) {
                         throw new Error(`Account ${targetAccountId} not found.`);
                     }
-                    const data = newAccSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
-                    if (data.isGroupHeader || (data.children && data.children.length > 0)) {
+                    const data = newAccSnap.data() as Account & { isGroupHeader?: boolean };
+                    if (data.isGroupHeader) {
                         throw new Error('Cannot link debt to a parent group header account. Please choose a leaf account.');
                     }
                     newAccData = data;

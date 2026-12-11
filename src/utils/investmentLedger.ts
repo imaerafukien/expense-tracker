@@ -733,24 +733,24 @@ export type PlannedTransactionMutation =
     | { action: 'delete'; txId: string };
 
 /**
- * @purpose Backward-compatible accounting plan interface consumed by computeInvestmentLogPlan.
+ * @purpose Holding principal and market valuation delta computed for an investment event log.
  */
-export interface InvestmentLogAccountingPlan {
-    logPayload: Omit<InvestmentLog, 'id' | 'createdAt'>;
-    holdingDelta: {
-        mode: 'increment' | 'set' | 'none';
-        totalInvestedDelta: number;
-        currentValueDelta: number;
-        newCurrentValue?: number;
-    };
-    accountDelta: {
-        accountId?: string;
-        accountName?: string;
-        principalDelta: number;
-        feeDelta: number;
-        netBalanceDelta: number;
-    };
-    ledgerTransactions: PlannedLedgerTransaction[];
+export interface InvestmentHoldingDelta {
+    mode: 'increment' | 'set' | 'none';
+    totalInvestedDelta: number;
+    currentValueDelta: number;
+    newCurrentValue?: number;
+}
+
+/**
+ * @purpose Linked funding account principal, fee, and net balance delta for an investment event log.
+ */
+export interface InvestmentAccountDelta {
+    accountId?: string;
+    accountName?: string;
+    principalDelta: number;
+    feeDelta: number;
+    netBalanceDelta: number;
 }
 
 /**
@@ -768,9 +768,9 @@ export interface CreateInvestmentPlanIds {
 export interface InvestmentLogCreatePlan {
     linkageState: InvestmentLogLinkageState;
     logPayload: Omit<InvestmentLog, 'id' | 'createdAt'>;
-    holdingDelta: InvestmentLogAccountingPlan['holdingDelta'];
+    holdingDelta: InvestmentHoldingDelta;
     holdingUpdate: PlannedHoldingUpdate;
-    accountDelta: InvestmentLogAccountingPlan['accountDelta'];
+    accountDelta: InvestmentAccountDelta;
     ledgerTransactions: PlannedLedgerTransaction[];
     principalTransaction?: PlannedLedgerTransaction;
     feeTransaction?: PlannedLedgerTransaction;
@@ -932,7 +932,7 @@ export function planInvestmentLogCreate(
     const baseInvested = roundCurrency2(currentHolding.totalInvested || 0);
     const baseValue = roundCurrency2(currentHolding.currentValue || 0);
 
-    let holdingDelta: InvestmentLogAccountingPlan['holdingDelta'];
+    let holdingDelta: InvestmentHoldingDelta;
     let holdingUpdate: PlannedHoldingUpdate;
 
     if (sanitized.type === 'contribution') {
@@ -1009,7 +1009,7 @@ export function planInvestmentLogCreate(
     }
 
     const isLinkedAccountEvent = Boolean(sanitized.sourceAccountId && sanitized.type !== 'valuation_update');
-    let accountDelta: InvestmentLogAccountingPlan['accountDelta'] = {
+    let accountDelta: InvestmentAccountDelta = {
         accountId: undefined,
         accountName: undefined,
         principalDelta: 0,
@@ -1085,28 +1085,6 @@ export function planInvestmentLogCreate(
         ledgerTransactions,
         principalTransaction,
         feeTransaction
-    };
-}
-
-/**
- * @purpose Backward-compatible wrapper preserving the legacy computeInvestmentLogPlan contract.
- *
- * @primitive InvestmentLog (Domain: EXP)
- * @sideEffects Pure planning calculation; zero mutations.
- */
-export function computeInvestmentLogPlan(
-    sanitized: SanitizedInvestmentLogInput
-): InvestmentLogAccountingPlan {
-    const plan = planInvestmentLogCreate(sanitized, {
-        name: sanitized.holdingName,
-        totalInvested: 0,
-        currentValue: 0
-    });
-    return {
-        logPayload: plan.logPayload,
-        holdingDelta: plan.holdingDelta,
-        accountDelta: plan.accountDelta,
-        ledgerTransactions: plan.ledgerTransactions
     };
 }
 
