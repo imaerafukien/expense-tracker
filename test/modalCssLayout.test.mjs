@@ -465,5 +465,94 @@ test('11. Inline Math Popover Containment & Zero Stale Number-Spinner Selectors 
     assert.match(mobileMathBlock, /\.math-op-btn\s*\{[^}]*min-width:\s*36px/, '@media (max-width: 540px) .math-op-btn must enforce min-width: 36px');
 });
 
+test('12. Split Card 2-Row Responsive Grid Cascade, Track Budget, Z-Index & SOA Sub-Row Containment (AGE-58 / #68)', () => {
+    // (a) .split-panel containment & Combobox z-index layering
+    const splitPanelMatch = cssContent.match(/\.split-panel\s*\{([^}]+)\}/);
+    assert.ok(splitPanelMatch, '.split-panel rule must exist');
+    assert.match(splitPanelMatch[1], /overflow:\s*visible/, '.split-panel must keep overflow: visible for Combobox popovers');
+    assert.match(splitPanelMatch[1], /box-sizing:\s*border-box/, '.split-panel must enforce box-sizing: border-box');
+    assert.match(splitPanelMatch[1], /width:\s*100%/, '.split-panel must enforce width: 100%');
+    assert.match(splitPanelMatch[1], /max-width:\s*100%/, '.split-panel must enforce max-width: 100%');
+    assert.match(
+        cssContent,
+        /\.split-panel:has\(\.combobox-dropdown\)\s*\{[^}]*z-index:\s*30/,
+        '.split-panel:has(.combobox-dropdown) must elevate z-index: 30'
+    );
+    assert.match(
+        cssContent,
+        /\.split-item-row:has\(\.combobox-dropdown\)\s*\{[^}]*z-index:\s*25/,
+        '.split-item-row:has(.combobox-dropdown) must elevate z-index: 25'
+    );
+
+    // (b) 2-row card base rules must appear BEFORE @media (max-width: 860px)
+    const splitMedia860Index = cssContent.search(/@media\s*\(max-width:\s*860px\)\s*\{[\s\S]*?\.split-item-primary/);
+    assert.ok(splitMedia860Index !== -1, 'Expected @media (max-width: 860px) block overriding .split-item-primary');
+
+    const basePrimaryMatch = cssContent.match(/\.split-item-primary\s*\{([^}]+)\}/);
+    assert.ok(basePrimaryMatch, 'Base .split-item-primary rule must exist');
+    const primaryColsMatch = basePrimaryMatch[1].match(/grid-template-columns:\s*([^;]+);/);
+    assert.ok(primaryColsMatch, 'Expected grid-template-columns on .split-item-primary');
+
+    const primaryTracks = primaryColsMatch[1].trim().match(/minmax\([^)]+\)|[^\s]+/g) || [];
+    assert.strictEqual(primaryTracks.length, 5, `Expected 5 tracks on Expense .split-item-primary, got ${primaryTracks.length}`);
+    // Sum min widths (auto treated as ~138px checkbox label) + 4 * 0.55rem (35.2px) <= 721px inside .split-panel at 861px
+    const primaryMinSum = primaryTracks.reduce((sum, track) => {
+        if (track === 'auto') return sum + 138;
+        const minMatch = track.match(/(\d+(?:\.\d+)?)px/);
+        assert.ok(minMatch, `Expected pixel minimum width in track "${track}"`);
+        return sum + parseFloat(minMatch[1]);
+    }, 0);
+    const primaryTotalMinWidth = primaryMinSum + 4 * 8.8;
+    assert.ok(
+        primaryTotalMinWidth <= 721,
+        `Expense .split-item-primary min-track sum (${primaryTotalMinWidth.toFixed(1)}px) must fit <= 721px at 861px viewport`
+    );
+
+    const compactPrimaryMatch = cssContent.match(/\.split-item-row\.split-item-compact\s+\.split-item-primary\s*\{([^}]+)\}/);
+    assert.ok(compactPrimaryMatch, 'Base .split-item-row.split-item-compact .split-item-primary rule must exist');
+    const compactColsMatch = compactPrimaryMatch[1].match(/grid-template-columns:\s*([^;]+);/);
+    assert.ok(compactColsMatch, 'Expected grid-template-columns on compact .split-item-primary');
+    const compactTracks = compactColsMatch[1].trim().match(/minmax\([^)]+\)|[^\s]+/g) || [];
+    assert.strictEqual(compactTracks.length, 3, `Expected 3 tracks on compact .split-item-primary, got ${compactTracks.length}`);
+
+    const metaMatch = cssContent.match(/\.split-item-meta\s*\{([^}]+)\}/);
+    assert.ok(metaMatch, 'Base .split-item-meta rule must exist');
+    assert.match(metaMatch[1], /grid-template-columns:\s*minmax\(0,\s*1\.15fr\)\s*minmax\(0,\s*1fr\)/, '.split-item-meta must use minmax(0, 1.15fr) minmax(0, 1fr)');
+
+    assert.ok(cssContent.indexOf('.split-item-primary') < splitMedia860Index, 'Base .split-item-primary must precede @media (max-width: 860px)');
+    assert.ok(cssContent.indexOf('.split-item-meta') < splitMedia860Index, 'Base .split-item-meta must precede @media (max-width: 860px)');
+
+    // Child clamping on both row containers
+    assert.match(
+        cssContent,
+        /\.split-item-row\s*>\s*\*[\s\S]*?\.split-item-primary\s*>\s*\*[\s\S]*?\.split-item-meta\s*>\s*\*[\s\S]*?min-width:\s*0/,
+        '.split-item-row > *, .split-item-primary > *, .split-item-meta > * must clamp min-width: 0'
+    );
+
+    // Narrow @media (max-width: 860px) collapses primary & meta to single-column minmax(0, 1fr)
+    const media860Slice = cssContent.slice(splitMedia860Index);
+    const media860End = media860Slice.indexOf('\n}\n') !== -1 ? media860Slice.indexOf('\n}\n') + 3 : media860Slice.length;
+    const media860Block = media860Slice.slice(0, media860End);
+    assert.ok(media860Block.includes('.split-item-primary'), '@media (max-width: 860px) must collapse .split-item-primary');
+    assert.ok(media860Block.includes('.split-item-meta'), '@media (max-width: 860px) must collapse .split-item-meta');
+    assert.match(media860Block, /grid-template-columns:\s*minmax\(0,\s*1fr\)/, '@media (max-width: 860px) must use minmax(0, 1fr)');
+
+    // (c) SheetLedger SOA expandable split sub-rows containment & mobile border
+    assert.ok(sheetCssContent.includes('.split-expand-toggle'), 'SheetLedger.css must define .split-expand-toggle');
+    assert.ok(sheetCssContent.includes('.sheet-split-subrow'), 'SheetLedger.css must define .sheet-split-subrow');
+    assert.match(
+        sheetCssContent,
+        /\.sheet-split-subrow\.status-expense\s*>\s*td:first-child/,
+        'SheetLedger.css must mirror 3px left accent on .sheet-split-subrow > td:first-child'
+    );
+    const sheetMobileBlock = extractMediaQueryBlock(sheetCssContent, '@media (max-width: 768px)');
+    assert.ok(sheetMobileBlock, 'Expected @media (max-width: 768px) block in SheetLedger.css');
+    assert.match(
+        sheetMobileBlock,
+        /\.sheet-split-subrow\.status-expense\s*>\s*td\.col-date/,
+        'Mobile SheetLedger.css must mirror 3px left accent onto .sheet-split-subrow > td.col-date when .col-index is hidden'
+    );
+});
+
 
 

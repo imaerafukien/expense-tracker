@@ -19,6 +19,7 @@ import {
     ArrowLeftRight,
     ArrowUpDown,
     AlertCircle,
+    ChevronRight,
     X
 } from 'lucide-react';
 import type { Transaction } from '../firebase/db';
@@ -69,6 +70,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
     const [internalSortBy, setInternalSortBy] = useState<LedgerSortBy>('date');
     const [sortAnnouncement, setSortAnnouncement] = useState('');
     const [expandedCategoryRowIds, setExpandedCategoryRowIds] = useState<Set<string>>(() => new Set());
+    const [expandedSplitRowIds, setExpandedSplitRowIds] = useState<Set<string>>(() => new Set());
     const menuRef = useRef<HTMLDivElement | null>(null);
     const tableCaptionId = useId();
 
@@ -128,6 +130,21 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
      */
     const toggleCategoryExpansion = (rowKey: string) => {
         setExpandedCategoryRowIds(prev => {
+            const next = new Set(prev);
+            if (next.has(rowKey)) {
+                next.delete(rowKey);
+            } else {
+                next.add(rowKey);
+            }
+            return next;
+        });
+    };
+
+    /**
+     * @purpose Toggles inline visibility of aligned per-leg split breakdown sub-rows beneath a split parent row.
+     */
+    const toggleSplitRowExpansion = (rowKey: string) => {
+        setExpandedSplitRowIds(prev => {
             const next = new Set(prev);
             if (next.has(rowKey)) {
                 next.delete(rowKey);
@@ -258,260 +275,358 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                 const isIncome = tx.type === 'income';
                                 const isTransfer = tx.type === 'transfer';
                                 const isMenuOpen = activeMenuId === tx.id;
+                                const rowKey = tx.id || row.id;
+                                const isSplitExpanded = row.splitSubRows.length > 0 && expandedSplitRowIds.has(rowKey);
 
                                 return (
-                                    <tr
-                                        key={tx.id || `${row.id}-${idx}`}
-                                        className={`sheet-row ${row.statusClass} ${deletingId === tx.id ? 'row-deleting' : ''}`}
-                                    >
-                                        {/* 1. No. */}
-                                        <td className="col-index tabular-nums">
-                                            {row.rowNumber}
-                                        </td>
-
-                                        {/* 2. Date */}
-                                        <td
-                                            className="col-date tabular-nums"
-                                            title={row.createdAtFormatted ? `Created: ${row.createdAtFormatted}` : undefined}
+                                    <React.Fragment key={tx.id || `${row.id}-${idx}`}>
+                                        <tr
+                                            className={`sheet-row ${row.statusClass} ${deletingId === tx.id ? 'row-deleting' : ''}`}
                                         >
-                                            <div className="date-cell-stack">
-                                                <span>{row.dateFormatted}</span>
-                                                {activeSortBy === 'createdAt' && row.createdAtFormatted && (
-                                                    <span className="created-at-sub">{row.createdAtFormatted}</span>
-                                                )}
-                                            </div>
-                                        </td>
+                                            {/* 1. No. */}
+                                            <td className="col-index tabular-nums">
+                                                {row.rowNumber}
+                                            </td>
 
-                                        {/* 3. Name */}
-                                        <td className="col-name">
-                                            <div className="name-cell-content">
-                                                {isIncome ? (
-                                                    <ArrowUpRight size={13} className="type-icon type-income" aria-hidden="true" />
-                                                ) : isTransfer ? (
-                                                    <ArrowLeftRight size={13} className="type-icon type-transfer" aria-hidden="true" />
-                                                ) : (
-                                                    <ArrowDownRight size={13} className="type-icon type-expense" aria-hidden="true" />
-                                                )}
-                                                <span className="merchant-name" title={row.name}>{row.name}</span>
-                                            </div>
-                                        </td>
-
-                                        {/* 4. Transaction Details */}
-                                        <td className="col-desc">
-                                            <div className="desc-content">
-                                                <span
-                                                    className={`details-text ${row.transactionDetails === '—' ? 'details-empty' : ''}`}
-                                                    title={row.transactionDetails !== '—' ? row.transactionDetails : undefined}
-                                                >
-                                                    {row.transactionDetails}
-                                                </span>
-                                                {row.badges.hasReceipt && (
-                                                    <span className="receipt-chip" title="Receipt image attached">
-                                                        <ReceiptIcon size={11} aria-hidden="true" />
-                                                        <span>Receipt</span>
-                                                    </span>
-                                                )}
-                                                {row.badges.itemizedCount > 0 && (
-                                                    <span className="itemized-chip" title={`${row.badges.itemizedCount} itemized items`}>
-                                                        {row.badges.itemizedCount} items
-                                                    </span>
-                                                )}
-                                                {row.badges.debtBadgeLabel && (
-                                                    <span
-                                                        className="itemized-chip debt-chip"
-                                                        title={tx.contactName ? `Linked to ${tx.contactName}` : 'Linked Debt'}
-                                                    >
-                                                        {row.badges.debtBadgeLabel}
-                                                    </span>
-                                                )}
-                                                {row.badges.splitReceivableCount > 0 && (
-                                                    <span
-                                                        className="itemized-chip debt-chip"
-                                                        title={`${row.badges.splitReceivableCount} receivable split(s)`}
-                                                    >
-                                                        {row.badges.splitReceivableCount} Split A/R
-                                                    </span>
-                                                )}
-                                                {row.badges.escrowBadgeLabel && (
-                                                    <span
-                                                        className="itemized-chip escrow-chip"
-                                                        title={tx.escrowPoolName ? `Pool: ${tx.escrowPoolName}` : 'Subscription Escrow'}
-                                                    >
-                                                        {row.badges.escrowBadgeLabel}
-                                                    </span>
-                                                )}
-                                                {row.badges.investmentBadgeLabel && (
-                                                    <span
-                                                        className="itemized-chip investment-chip"
-                                                        title={tx.investmentHoldingName ? `Investment: ${tx.investmentHoldingName}` : 'Investment Event'}
-                                                    >
-                                                        {row.badges.investmentBadgeLabel}
-                                                    </span>
-                                                )}
-                                                {row.badges.transferFeeBadgeLabel && (
-                                                    <span
-                                                        className="itemized-chip transfer-fee-chip"
-                                                        title="Linked to parent fund transfer"
-                                                    >
-                                                        {row.badges.transferFeeBadgeLabel}
-                                                    </span>
-                                                )}
-                                            </div>
-                                        </td>
-
-                                        {/* 5. Category */}
-                                        <td className="col-category">
-                                            {row.categoryAncestors.length > 0 ? (
-                                                (() => {
-                                                    const rowKey = tx.id || row.id;
-                                                    const isExpanded = expandedCategoryRowIds.has(rowKey);
-                                                    return (
-                                                        <button
-                                                            type="button"
-                                                            className={`category-badge is-nested ${isExpanded ? 'is-expanded' : ''}`}
-                                                            aria-expanded={isExpanded}
-                                                            title={row.categoryFullPath}
-                                                            onClick={() => toggleCategoryExpansion(rowKey)}
-                                                        >
-                                                            <span className="category-ancestors">
-                                                                {row.categoryAncestorPath}
-                                                            </span>
-                                                            <span className="category-leaf-row">
-                                                                {row.categoryColor && (
-                                                                    <span
-                                                                        className="category-swatch-dot"
-                                                                        style={{ backgroundColor: row.categoryColor }}
-                                                                        aria-hidden="true"
-                                                                    />
-                                                                )}
-                                                                <span className="category-label">{row.categoryLeaf}</span>
-                                                            </span>
-                                                        </button>
-                                                    );
-                                                })()
-                                            ) : (
-                                                <span className="category-badge" title={row.categoryFullPath}>
-                                                    {row.categoryColor && (
-                                                        <span
-                                                            className="category-swatch-dot"
-                                                            style={{ backgroundColor: row.categoryColor }}
-                                                            aria-hidden="true"
-                                                        />
-                                                    )}
-                                                    <span className="category-label">{row.category}</span>
-                                                </span>
-                                            )}
-                                        </td>
-
-                                        {/* 6. Accounts */}
-                                        <td className="col-account">
-                                            <span className="account-badge" title={row.accountsLabel}>
-                                                {row.accountsLabel}
-                                            </span>
-                                        </td>
-
-                                        {/* 7. Debit */}
-                                        <td className="col-debit tabular-nums">
-                                            {row.debitAmount !== null ? (
-                                                <span className={`amount-value ${isTransfer ? 'amount-transfer' : 'amount-income'}`}>
-                                                    {formatCurrency(row.debitAmount)}
-                                                </span>
-                                            ) : (
-                                                <span className="amount-empty">—</span>
-                                            )}
-                                        </td>
-
-                                        {/* 8. Credit */}
-                                        <td className="col-credit tabular-nums">
-                                            {row.creditAmount !== null ? (
-                                                <span className={`amount-value ${isTransfer ? 'amount-transfer' : 'amount-expense'}`}>
-                                                    {formatCurrency(row.creditAmount)}
-                                                </span>
-                                            ) : (
-                                                <span className="amount-empty">—</span>
-                                            )}
-                                        </td>
-
-                                        {/* 9. Notes */}
-                                        <td className="col-notes">
-                                            <span
-                                                className={`notes-cell-text ${row.notes === '—' ? 'notes-empty' : ''}`}
-                                                title={row.notes !== '—' ? row.notes : undefined}
+                                            {/* 2. Date */}
+                                            <td
+                                                className="col-date tabular-nums"
+                                                title={row.createdAtFormatted ? `Created: ${row.createdAtFormatted}` : undefined}
                                             >
-                                                {row.notes}
-                                            </span>
-                                        </td>
-
-                                        {/* 10. Actions */}
-                                        <td className="col-actions">
-                                            <div className="row-actions-group">
-                                                {onDuplicateTransaction && (
-                                                    <button
-                                                        type="button"
-                                                        className="sheet-duplicate-btn"
-                                                        onClick={() => onDuplicateTransaction(tx)}
-                                                        aria-label="Duplicate transaction"
-                                                        title="Duplicate transaction"
-                                                    >
-                                                        <Copy size={13} aria-hidden="true" />
-                                                    </button>
-                                                )}
-                                                <div className="action-wrapper" ref={isMenuOpen ? menuRef : null}>
-                                                    <button
-                                                        type="button"
-                                                        className="sheet-action-trigger"
-                                                        onClick={() => setActiveMenuId(isMenuOpen ? null : (tx.id || null))}
-                                                        title="Row actions"
-                                                        aria-label="Row actions"
-                                                        aria-expanded={isMenuOpen}
-                                                    >
-                                                        <MoreHorizontal size={14} aria-hidden="true" />
-                                                    </button>
-
-                                                    {isMenuOpen && (
-                                                        <div className="sheet-action-dropdown">
-                                                            {onDuplicateTransaction && (
-                                                                <button
-                                                                    type="button"
-                                                                    className="dropdown-item"
-                                                                    onClick={() => {
-                                                                        onDuplicateTransaction(tx);
-                                                                        setActiveMenuId(null);
-                                                                    }}
-                                                                >
-                                                                    <Copy size={12} aria-hidden="true" />
-                                                                    <span>Duplicate Row</span>
-                                                                </button>
-                                                            )}
-                                                            {onEditTransaction && (
-                                                                <button
-                                                                    type="button"
-                                                                    className="dropdown-item"
-                                                                    onClick={() => {
-                                                                        onEditTransaction(tx);
-                                                                        setActiveMenuId(null);
-                                                                    }}
-                                                                >
-                                                                    <Edit2 size={12} aria-hidden="true" />
-                                                                    <span>Edit Row</span>
-                                                                </button>
-                                                            )}
-                                                            {onDeleteTransaction && tx.id && (
-                                                                <button
-                                                                    type="button"
-                                                                    className="dropdown-item delete-item"
-                                                                    onClick={() => handleDelete(tx)}
-                                                                >
-                                                                    <Trash2 size={12} aria-hidden="true" />
-                                                                    <span>Delete Row</span>
-                                                                </button>
-                                                            )}
-                                                        </div>
+                                                <div className="date-cell-stack">
+                                                    <span>{row.dateFormatted}</span>
+                                                    {activeSortBy === 'createdAt' && row.createdAtFormatted && (
+                                                        <span className="created-at-sub">{row.createdAtFormatted}</span>
                                                     )}
                                                 </div>
-                                            </div>
-                                        </td>
-                                    </tr>
+                                            </td>
+
+                                            {/* 3. Name */}
+                                            <td className="col-name">
+                                                <div className="name-cell-content">
+                                                    {isIncome ? (
+                                                        <ArrowUpRight size={13} className="type-icon type-income" aria-hidden="true" />
+                                                    ) : isTransfer ? (
+                                                        <ArrowLeftRight size={13} className="type-icon type-transfer" aria-hidden="true" />
+                                                    ) : (
+                                                        <ArrowDownRight size={13} className="type-icon type-expense" aria-hidden="true" />
+                                                    )}
+                                                    <span className="merchant-name" title={row.name}>{row.name}</span>
+                                                </div>
+                                            </td>
+
+                                            {/* 4. Transaction Details */}
+                                            <td className="col-desc">
+                                                <div className="desc-content">
+                                                    <span
+                                                        className={`details-text ${row.transactionDetails === '—' ? 'details-empty' : ''}`}
+                                                        title={row.transactionDetails !== '—' ? row.transactionDetails : undefined}
+                                                    >
+                                                        {row.transactionDetails}
+                                                    </span>
+                                                    {row.splitSubRows.length > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            className={`split-expand-toggle ${isSplitExpanded ? 'is-expanded' : ''}`}
+                                                            aria-expanded={isSplitExpanded}
+                                                            title={isSplitExpanded ? 'Hide split breakdown' : `Show ${row.badges.splitCount} split lines`}
+                                                            onClick={() => toggleSplitRowExpansion(rowKey)}
+                                                        >
+                                                            <ChevronRight size={11} className="split-expand-chevron" aria-hidden="true" />
+                                                            <span>{row.badges.splitCount} splits</span>
+                                                        </button>
+                                                    )}
+                                                    {row.badges.hasReceipt && (
+                                                        <span className="receipt-chip" title="Receipt image attached">
+                                                            <ReceiptIcon size={11} aria-hidden="true" />
+                                                            <span>Receipt</span>
+                                                        </span>
+                                                    )}
+                                                    {row.badges.itemizedCount > 0 && (
+                                                        <span className="itemized-chip" title={`${row.badges.itemizedCount} itemized items`}>
+                                                            {row.badges.itemizedCount} items
+                                                        </span>
+                                                    )}
+                                                    {row.badges.debtBadgeLabel && (
+                                                        <span
+                                                            className="itemized-chip debt-chip"
+                                                            title={tx.contactName ? `Linked to ${tx.contactName}` : 'Linked Debt'}
+                                                        >
+                                                            {row.badges.debtBadgeLabel}
+                                                        </span>
+                                                    )}
+                                                    {row.badges.splitReceivableCount > 0 && (
+                                                        <span
+                                                            className="itemized-chip debt-chip"
+                                                            title={`${row.badges.splitReceivableCount} receivable split(s)`}
+                                                        >
+                                                            {row.badges.splitReceivableCount} Split A/R
+                                                        </span>
+                                                    )}
+                                                    {row.badges.escrowBadgeLabel && (
+                                                        <span
+                                                            className="itemized-chip escrow-chip"
+                                                            title={tx.escrowPoolName ? `Pool: ${tx.escrowPoolName}` : 'Subscription Escrow'}
+                                                        >
+                                                            {row.badges.escrowBadgeLabel}
+                                                        </span>
+                                                    )}
+                                                    {row.badges.investmentBadgeLabel && (
+                                                        <span
+                                                            className="itemized-chip investment-chip"
+                                                            title={tx.investmentHoldingName ? `Investment: ${tx.investmentHoldingName}` : 'Investment Event'}
+                                                        >
+                                                            {row.badges.investmentBadgeLabel}
+                                                        </span>
+                                                    )}
+                                                    {row.badges.transferFeeBadgeLabel && (
+                                                        <span
+                                                            className="itemized-chip transfer-fee-chip"
+                                                            title="Linked to parent fund transfer"
+                                                        >
+                                                            {row.badges.transferFeeBadgeLabel}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </td>
+
+                                            {/* 5. Category */}
+                                            <td className="col-category">
+                                                {row.categoryAncestors.length > 0 ? (
+                                                    (() => {
+                                                        const isExpanded = expandedCategoryRowIds.has(rowKey);
+                                                        return (
+                                                            <button
+                                                                type="button"
+                                                                className={`category-badge is-nested ${isExpanded ? 'is-expanded' : ''}`}
+                                                                aria-expanded={isExpanded}
+                                                                title={row.categoryFullPath}
+                                                                onClick={() => toggleCategoryExpansion(rowKey)}
+                                                            >
+                                                                <span className="category-ancestors">
+                                                                    {row.categoryAncestorPath}
+                                                                </span>
+                                                                <span className="category-leaf-row">
+                                                                    {row.categoryColor && (
+                                                                        <span
+                                                                            className="category-swatch-dot"
+                                                                            style={{ backgroundColor: row.categoryColor }}
+                                                                            aria-hidden="true"
+                                                                        />
+                                                                    )}
+                                                                    <span className="category-label">{row.categoryLeaf}</span>
+                                                                </span>
+                                                            </button>
+                                                        );
+                                                    })()
+                                                ) : (
+                                                    <span className="category-badge" title={row.categoryFullPath}>
+                                                        {row.categoryColor && (
+                                                            <span
+                                                                className="category-swatch-dot"
+                                                                style={{ backgroundColor: row.categoryColor }}
+                                                                aria-hidden="true"
+                                                            />
+                                                        )}
+                                                        <span className="category-label">{row.category}</span>
+                                                    </span>
+                                                )}
+                                            </td>
+
+                                            {/* 6. Accounts */}
+                                            <td className="col-account">
+                                                <span className="account-badge" title={row.accountsLabel}>
+                                                    {row.accountsLabel}
+                                                </span>
+                                            </td>
+
+                                            {/* 7. Debit */}
+                                            <td className="col-debit tabular-nums">
+                                                {row.debitAmount !== null ? (
+                                                    <span className={`amount-value ${isTransfer ? 'amount-transfer' : 'amount-income'}`}>
+                                                        {formatCurrency(row.debitAmount)}
+                                                    </span>
+                                                ) : (
+                                                    <span className="amount-empty">—</span>
+                                                )}
+                                            </td>
+
+                                            {/* 8. Credit */}
+                                            <td className="col-credit tabular-nums">
+                                                {row.creditAmount !== null ? (
+                                                    <span className={`amount-value ${isTransfer ? 'amount-transfer' : 'amount-expense'}`}>
+                                                        {formatCurrency(row.creditAmount)}
+                                                    </span>
+                                                ) : (
+                                                    <span className="amount-empty">—</span>
+                                                )}
+                                            </td>
+
+                                            {/* 9. Notes */}
+                                            <td className="col-notes">
+                                                <span
+                                                    className={`notes-cell-text ${row.notes === '—' ? 'notes-empty' : ''}`}
+                                                    title={row.notes !== '—' ? row.notes : undefined}
+                                                >
+                                                    {row.notes}
+                                                </span>
+                                            </td>
+
+                                            {/* 10. Actions */}
+                                            <td className="col-actions">
+                                                <div className="row-actions-group">
+                                                    {onDuplicateTransaction && (
+                                                        <button
+                                                            type="button"
+                                                            className="sheet-duplicate-btn"
+                                                            onClick={() => onDuplicateTransaction(tx)}
+                                                            aria-label="Duplicate transaction"
+                                                            title="Duplicate transaction"
+                                                        >
+                                                            <Copy size={13} aria-hidden="true" />
+                                                        </button>
+                                                    )}
+                                                    <div className="action-wrapper" ref={isMenuOpen ? menuRef : null}>
+                                                        <button
+                                                            type="button"
+                                                            className="sheet-action-trigger"
+                                                            onClick={() => setActiveMenuId(isMenuOpen ? null : (tx.id || null))}
+                                                            title="Row actions"
+                                                            aria-label="Row actions"
+                                                            aria-expanded={isMenuOpen}
+                                                        >
+                                                            <MoreHorizontal size={14} aria-hidden="true" />
+                                                        </button>
+
+                                                        {isMenuOpen && (
+                                                            <div className="sheet-action-dropdown">
+                                                                {onDuplicateTransaction && (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="dropdown-item"
+                                                                        onClick={() => {
+                                                                            onDuplicateTransaction(tx);
+                                                                            setActiveMenuId(null);
+                                                                        }}
+                                                                    >
+                                                                        <Copy size={12} aria-hidden="true" />
+                                                                        <span>Duplicate Row</span>
+                                                                    </button>
+                                                                )}
+                                                                {onEditTransaction && (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="dropdown-item"
+                                                                        onClick={() => {
+                                                                            onEditTransaction(tx);
+                                                                            setActiveMenuId(null);
+                                                                        }}
+                                                                    >
+                                                                        <Edit2 size={12} aria-hidden="true" />
+                                                                        <span>Edit Row</span>
+                                                                    </button>
+                                                                )}
+                                                                {onDeleteTransaction && tx.id && (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="dropdown-item delete-item"
+                                                                        onClick={() => handleDelete(tx)}
+                                                                    >
+                                                                        <Trash2 size={12} aria-hidden="true" />
+                                                                        <span>Delete Row</span>
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </td>
+                                        </tr>
+
+                                        {isSplitExpanded && row.splitSubRows.map((sub) => (
+                                            <tr
+                                                key={`${rowKey}-sub-${sub.id}`}
+                                                className={`sheet-split-subrow ${row.statusClass}`}
+                                            >
+                                                <td className="col-index tabular-nums">
+                                                    <span className="split-subrow-arrow" aria-hidden="true">↳</span>
+                                                </td>
+                                                <td className="col-date tabular-nums">
+                                                    <span className="split-subrow-index">Split {sub.indexLabel}</span>
+                                                </td>
+                                                <td className="col-name">
+                                                    <span
+                                                        className={`split-subrow-name ${sub.name === '—' ? 'details-empty' : ''}`}
+                                                        title={sub.name !== '—' ? sub.name : undefined}
+                                                    >
+                                                        {sub.name}
+                                                    </span>
+                                                </td>
+                                                <td className="col-desc">
+                                                    <div className="desc-content">
+                                                        <span
+                                                            className={`details-text ${sub.transactionDetails === '—' ? 'details-empty' : ''}`}
+                                                            title={sub.transactionDetails !== '—' ? sub.transactionDetails : undefined}
+                                                        >
+                                                            {sub.transactionDetails}
+                                                        </span>
+                                                        {sub.isReceivable && (
+                                                            <span
+                                                                className="itemized-chip debt-chip"
+                                                                title={sub.contactName ? `Linked to ${sub.contactName}` : 'Linked split debt'}
+                                                            >
+                                                                {sub.debtType === 'payable' ? 'A/P' : 'A/R'}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                                <td className="col-category">
+                                                    <span className="category-badge" title={sub.categoryFullPath}>
+                                                        {sub.categoryColor && (
+                                                            <span
+                                                                className="category-swatch-dot"
+                                                                style={{ backgroundColor: sub.categoryColor }}
+                                                                aria-hidden="true"
+                                                            />
+                                                        )}
+                                                        <span className="category-label">{sub.categoryLeaf}</span>
+                                                    </span>
+                                                </td>
+                                                <td className="col-account">
+                                                    <span className="account-badge" title={sub.accountsLabel}>
+                                                        {sub.accountsLabel}
+                                                    </span>
+                                                </td>
+                                                <td className="col-debit tabular-nums">
+                                                    {sub.debitAmount !== null ? (
+                                                        <span className={`amount-value ${isTransfer ? 'amount-transfer' : 'amount-income'}`}>
+                                                            {formatCurrency(sub.debitAmount)}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="amount-empty">—</span>
+                                                    )}
+                                                </td>
+                                                <td className="col-credit tabular-nums">
+                                                    {sub.creditAmount !== null ? (
+                                                        <span className={`amount-value ${isTransfer ? 'amount-transfer' : 'amount-expense'}`}>
+                                                            {formatCurrency(sub.creditAmount)}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="amount-empty">—</span>
+                                                    )}
+                                                </td>
+                                                <td className="col-notes">
+                                                    <span
+                                                        className={`notes-cell-text ${sub.notes === '—' ? 'notes-empty' : ''}`}
+                                                        title={sub.notes !== '—' ? sub.notes : undefined}
+                                                    >
+                                                        {sub.notes}
+                                                    </span>
+                                                </td>
+                                                <td className="col-actions" />
+                                            </tr>
+                                        ))}
+                                    </React.Fragment>
                                 );
                             })
                         )}

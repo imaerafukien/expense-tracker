@@ -58,6 +58,8 @@ test('1. createInitialSplitsForRow — Expense with blank parent produces blank 
         category: '',
         categoryId: '',
         amount: '500',
+        transactionDetails: '',
+        notes: '',
         isReceivable: false,
         contactId: '',
         contactName: ''
@@ -67,6 +69,8 @@ test('1. createInitialSplitsForRow — Expense with blank parent produces blank 
         category: '',
         categoryId: '',
         amount: '',
+        transactionDetails: '',
+        notes: '',
         isReceivable: false,
         contactId: '',
         contactName: ''
@@ -125,9 +129,12 @@ test('4. createInitialSplitsForRow — Income with blank vs explicit parent (zer
     assert.strictEqual(blankSplits[0].category, '');
     assert.strictEqual(blankSplits[0].categoryId, '');
     assert.strictEqual(blankSplits[0].amount, '1000');
+    assert.strictEqual(blankSplits[0].transactionDetails, '');
     assert.strictEqual(blankSplits[0].notes, '');
     assert.strictEqual(blankSplits[0].isReceivable, false);
     assert.strictEqual(blankSplits[1].category, '');
+    assert.strictEqual(blankSplits[1].transactionDetails, '');
+    assert.strictEqual(blankSplits[1].notes, '');
     assert.ok(!JSON.stringify(blankSplits).includes('Salary / Income'));
 
     const explicitIncome = {
@@ -154,9 +161,13 @@ test('5. createInitialSplitsForRow — Transfer & Debt parity', () => {
     assert.strictEqual(transferSplits.length, 2);
     assert.strictEqual(transferSplits[0].category, 'Transfer');
     assert.strictEqual(transferSplits[0].amount, '750');
+    assert.strictEqual(transferSplits[0].transactionDetails, '');
+    assert.strictEqual(transferSplits[0].notes, '');
     assert.strictEqual(transferSplits[0].toAccountId, 'acc_wallet');
     assert.strictEqual(transferSplits[0].toAccount, 'Wallet');
     assert.strictEqual(transferSplits[1].category, 'Transfer');
+    assert.strictEqual(transferSplits[1].transactionDetails, '');
+    assert.strictEqual(transferSplits[1].notes, '');
     assert.strictEqual(transferSplits[1].toAccountId, '');
     assert.strictEqual(transferSplits[1].toAccount, '');
 
@@ -174,10 +185,14 @@ test('5. createInitialSplitsForRow — Transfer & Debt parity', () => {
     assert.strictEqual(debtSplits[0].isReceivable, true);
     assert.strictEqual(debtSplits[0].debtType, 'receivable');
     assert.strictEqual(debtSplits[0].amount, '400');
+    assert.strictEqual(debtSplits[0].transactionDetails, '');
+    assert.strictEqual(debtSplits[0].notes, '');
     assert.strictEqual(debtSplits[0].contactId, 'c_alex');
     assert.strictEqual(debtSplits[0].contactName, 'Alex');
     assert.strictEqual(debtSplits[1].category, 'Account Receivable');
     assert.strictEqual(debtSplits[1].isReceivable, true);
+    assert.strictEqual(debtSplits[1].transactionDetails, '');
+    assert.strictEqual(debtSplits[1].notes, '');
     assert.strictEqual(debtSplits[1].contactId, '');
     assert.strictEqual(debtSplits[1].contactName, '');
 });

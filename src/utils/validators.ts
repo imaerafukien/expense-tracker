@@ -628,6 +628,7 @@ export interface SplitRowState {
     category: string;
     categoryId?: string;
     amount: string;
+    transactionDetails?: string;
     notes?: string;
     isReceivable: boolean;
     debtType?: DebtType;
@@ -987,6 +988,7 @@ export function sanitizeDuplicateTransactionDraft(
             category: split.category,
             categoryId: split.categoryId,
             amount: split.amount,
+            transactionDetails: split.transactionDetails,
             notes: split.notes,
             isReceivable: split.isReceivable,
             debtType: split.debtType,
@@ -1139,7 +1141,8 @@ export function hydrateTransactionDraftRows(params: {
             category: matchedSplitCat?.name || s.category || '',
             categoryId: matchedSplitCat?.id || s.categoryId,
             amount: s.amount ? s.amount.toString() : '',
-            notes: s.notes,
+            transactionDetails: s.transactionDetails ?? '',
+            notes: s.notes ?? '',
             isReceivable: Boolean(s.isReceivable),
             debtType: s.debtType,
             contactId: s.contactId,
@@ -1254,6 +1257,7 @@ export function createInitialSplitsForRow(
                 id: createId(),
                 category: 'Transfer',
                 amount: split1Amt,
+                transactionDetails: '',
                 notes: '',
                 isReceivable: false,
                 toAccountId: row.toAccountId || '',
@@ -1263,6 +1267,7 @@ export function createInitialSplitsForRow(
                 id: createId(),
                 category: 'Transfer',
                 amount: '',
+                transactionDetails: '',
                 notes: '',
                 isReceivable: false,
                 toAccountId: '',
@@ -1278,6 +1283,7 @@ export function createInitialSplitsForRow(
                 id: createId(),
                 category: 'Account Receivable',
                 amount: split1Amt,
+                transactionDetails: '',
                 notes: '',
                 isReceivable: true,
                 debtType: effectiveDebtType,
@@ -1288,6 +1294,7 @@ export function createInitialSplitsForRow(
                 id: createId(),
                 category: 'Account Receivable',
                 amount: '',
+                transactionDetails: '',
                 notes: '',
                 isReceivable: true,
                 debtType: effectiveDebtType,
@@ -1307,6 +1314,7 @@ export function createInitialSplitsForRow(
                 category: parentCat,
                 categoryId: parentCatId,
                 amount: split1Amt,
+                transactionDetails: '',
                 notes: '',
                 isReceivable: false
             },
@@ -1315,6 +1323,7 @@ export function createInitialSplitsForRow(
                 category: '',
                 categoryId: '',
                 amount: '',
+                transactionDetails: '',
                 notes: '',
                 isReceivable: false
             }
@@ -1327,6 +1336,8 @@ export function createInitialSplitsForRow(
             category: parentCat,
             categoryId: parentCatId,
             amount: split1Amt,
+            transactionDetails: '',
+            notes: '',
             isReceivable: false,
             contactId: '',
             contactName: ''
@@ -1336,6 +1347,8 @@ export function createInitialSplitsForRow(
             category: '',
             categoryId: '',
             amount: '',
+            transactionDetails: '',
+            notes: '',
             isReceivable: false,
             contactId: '',
             contactName: ''
@@ -1915,6 +1928,7 @@ export function validateDraftRow(
                     id: split.id,
                     category: 'Account Receivable',
                     amount: splitAmtCheck.parsedAmount!,
+                    transactionDetails: sanitizeText(split.transactionDetails, 255) || undefined,
                     notes: sanitizeText(split.notes, 255) || undefined,
                     isReceivable: true,
                     debtType: splitDebtType,
@@ -2042,6 +2056,7 @@ export function validateDraftRow(
                     id: split.id,
                     category: 'Transfer',
                     amount: splitAmtCheck.parsedAmount!,
+                    transactionDetails: sanitizeText(split.transactionDetails, 255) || undefined,
                     notes: sanitizeText(split.notes, 255) || undefined,
                     toAccountId: destAcc?.id || split.toAccountId,
                     toAccount: destAcc?.name || sanitizeText(split.toAccount)
@@ -2212,6 +2227,7 @@ export function validateDraftRow(
                     : (matchedSplitCat?.name || sanitizeText(split.category) || (txDirection === 'income' ? 'Income' : 'General Expense')),
                 categoryId: isReceivableSplit ? undefined : (matchedSplitCat?.id || split.categoryId || undefined),
                 amount: splitAmtCheck.isValid ? splitAmtCheck.parsedAmount! : 0,
+                transactionDetails: sanitizeText(split.transactionDetails, 255) || undefined,
                 notes: sanitizeText(split.notes, 255) || undefined,
                 isReceivable: isReceivableSplit,
                 debtType: isReceivableSplit ? 'receivable' : undefined,

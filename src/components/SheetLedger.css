@@ -421,6 +421,83 @@
     white-space: nowrap;
 }
 
+/* Split Row Expansion Toggle & Aligned 10-Column Sub-Rows (AGE-58 / #68) */
+.split-expand-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(99, 102, 241, 0.3);
+    color: #a5b4fc;
+    font-size: 0.65rem;
+    font-family: var(--font-mono, monospace);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.split-expand-toggle:hover {
+    background: rgba(99, 102, 241, 0.22);
+    border-color: rgba(99, 102, 241, 0.5);
+}
+
+.split-expand-chevron {
+    transition: transform 0.15s ease;
+    flex-shrink: 0;
+}
+
+.split-expand-toggle.is-expanded .split-expand-chevron {
+    transform: rotate(90deg);
+}
+
+.sheet-split-subrow {
+    height: 32px;
+    background: rgba(255, 255, 255, 0.015);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+}
+
+.sheet-split-subrow td {
+    padding: 0.25rem 0.6rem;
+    vertical-align: middle;
+    font-size: 0.76rem;
+}
+
+.sheet-split-subrow.status-expense > td:first-child {
+    box-shadow: inset 3px 0 0 rgba(255, 123, 114, 0.45);
+}
+
+.sheet-split-subrow.status-income > td:first-child {
+    box-shadow: inset 3px 0 0 rgba(63, 185, 80, 0.45);
+}
+
+.sheet-split-subrow.status-transfer > td:first-child {
+    box-shadow: inset 3px 0 0 rgba(88, 166, 255, 0.45);
+}
+
+.split-subrow-arrow {
+    color: var(--fg-subtle, #6e7681);
+    font-size: 0.75rem;
+}
+
+.split-subrow-index {
+    color: var(--fg-muted, #8b949e);
+    font-size: 0.72rem;
+}
+
+.split-subrow-name {
+    display: block;
+    color: var(--fg-muted, #8b949e);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.split-subrow-name.details-empty {
+    color: var(--fg-subtle, #6e7681);
+}
+
 /* Badges */
 .account-badge {
     display: inline-block;
@@ -872,6 +949,18 @@
 
     .sheet-row.status-transfer > td.col-date {
         box-shadow: inset 3px 0 0 #58a6ff;
+    }
+
+    .sheet-split-subrow.status-expense > td.col-date {
+        box-shadow: inset 3px 0 0 rgba(255, 123, 114, 0.45);
+    }
+
+    .sheet-split-subrow.status-income > td.col-date {
+        box-shadow: inset 3px 0 0 rgba(63, 185, 80, 0.45);
+    }
+
+    .sheet-split-subrow.status-transfer > td.col-date {
+        box-shadow: inset 3px 0 0 rgba(88, 166, 255, 0.45);
     }
 
     .col-desc {

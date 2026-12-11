@@ -23,7 +23,14 @@
 
 import type { CategorySplit, DebtRecord, DebtType } from '../types/accounting';
 
+/**
+ * @purpose Minimum settled amount threshold (in PHP) above which a split debt leg is treated as settled and locked.
+ */
 export const SETTLED_AMOUNT_EPSILON = 0.001;
+
+/**
+ * @purpose Centavo tolerance epsilon for comparing principal amounts on settled split debt legs.
+ */
 export const PRINCIPAL_DIFF_EPSILON = 0.005;
 
 /**
@@ -100,7 +107,7 @@ export interface SplitDebtPreserveOp {
     debtRecordId: string;
     splitIndex: number;
     isSettled: boolean;
-    /** Only populated when a debt-mode split note was explicitly changed from the prior split note. */
+    /** Only populated when split transactionDetails or notes was explicitly changed from the prior split description. */
     notesUpdate?: string;
 }
 
@@ -119,7 +126,7 @@ export interface SplitDebtUpdateInPlaceOp {
         status: 'pending';
         accountId?: string;
         accountName?: string;
-        /** Included ONLY when split.notes was explicitly changed from oldTx split notes; otherwise omitted to protect /debts edits. */
+        /** Included ONLY when split transactionDetails or notes was explicitly changed from oldTx; otherwise omitted to protect /debts edits. */
         notes?: string;
     };
 }
@@ -210,6 +217,43 @@ export function isDebtRecordSettled(
  */
 export function signedDebtImpact(debtType: DebtType, amount: number): number {
     return debtType === 'payable' ? -amount : amount;
+}
+
+/**
+ * @purpose Formats a split line's transactionDetails and notes into a unified DebtRecord description string.
+ *
+ * @primitive SplitDebtDescription (Domain: EXP)
+ * @invariant Precedence: "Details — Notes" (U+2014) > "Details" > "Notes" > undefined.
+ * @sideEffects Pure computation; zero mutations.
+ */
+export function formatSplitDebtDescription(
+    split: Pick<CategorySplit, 'transactionDetails' | 'notes'>
+): string | undefined {
+    const details = split.transactionDetails?.trim();
+    const notes = split.notes?.trim();
+    if (details && notes) {
+        return `${details} \u2014 ${notes}`;
+    }
+    return details || notes || undefined;
+}
+
+/**
+ * @purpose Resolves the initial DebtRecord.notes string when creating a linked debt from a split line item.
+ *
+ * @primitive SplitDebtDescription (Domain: EXP)
+ * @invariant Falls back to contextual "Split debt/expense: <merchant|category|Receipt>" only when both Details & Notes are blank.
+ * @sideEffects Pure computation; zero mutations.
+ */
+export function resolveSplitDebtNotesForCreate(
+    split: Pick<CategorySplit, 'transactionDetails' | 'notes'>,
+    context: { debtType: DebtType; merchant?: string; category?: string }
+): string {
+    const formatted = formatSplitDebtDescription(split);
+    if (formatted) {
+        return formatted;
+    }
+    const label = context.merchant?.trim() || context.category?.trim() || 'Receipt';
+    return `Split ${context.debtType === 'payable' ? 'debt' : 'expense'}: ${label}`;
 }
 
 /**
@@ -392,10 +436,10 @@ export function planSplitDebtReconciliation(
     }
     const unmatchedOldIds = new Set<string>(oldSplitDebtItems.map((item) => item.id));
 
-    const oldSplitNotesByDebtId = new Map<string, string | undefined>();
+    const oldSplitDescriptionByDebtId = new Map<string, string | undefined>();
     for (const oldSplit of oldTx.categorySplits || []) {
         if (oldSplit.debtRecordId) {
-            oldSplitNotesByDebtId.set(oldSplit.debtRecordId, oldSplit.notes);
+            oldSplitDescriptionByDebtId.set(oldSplit.debtRecordId, formatSplitDebtDescription(oldSplit));
         }
     }
 
@@ -505,14 +549,9 @@ export function planSplitDebtReconciliation(
         if (matchedOldId !== undefined) {
             const oldItem = oldById.get(matchedOldId)!;
             const old = oldItem.debtData;
-            const oldSplitNotes = oldSplitNotesByDebtId.get(oldItem.id);
-
-            const incomingTrimmedNote = split.notes?.trim();
-            const oldSplitTrimmedNote = oldSplitNotes?.trim();
-            const explicitNoteChange =
-                incomingTrimmedNote !== undefined &&
-                incomingTrimmedNote.length > 0 &&
-                incomingTrimmedNote !== (oldSplitTrimmedNote || '');
+            const incomingDesc = formatSplitDebtDescription(split);
+            const oldDesc = oldSplitDescriptionByDebtId.get(oldItem.id) || '';
+            const notesChanged = Boolean(incomingDesc && incomingDesc !== oldDesc && incomingDesc !== old.notes);
 
             if (isDebtRecordSettled(old)) {
                 // Sub-case 8A-1: Matched SETTLED leg
@@ -541,9 +580,7 @@ export function planSplitDebtReconciliation(
                     debtRecordId: oldItem.id,
                     splitIndex: i,
                     isSettled: true,
-                    ...(explicitNoteChange && incomingTrimmedNote !== old.notes
-                        ? { notesUpdate: incomingTrimmedNote }
-                        : {})
+                    ...(notesChanged ? { notesUpdate: incomingDesc } : {})
                 });
             } else {
                 // Sub-case 8A-2: Matched UNSETTLED leg
@@ -566,7 +603,6 @@ export function planSplitDebtReconciliation(
                 const debtAccountChanged =
                     (newAccountId || '') !== (old.accountId || '') ||
                     (newAccountName !== undefined && newAccountName !== old.accountName);
-                const notesChanged = explicitNoteChange && incomingTrimmedNote !== old.notes;
 
                 if (
                     !amountChanged &&
@@ -594,7 +630,7 @@ export function planSplitDebtReconciliation(
                             status: 'pending',
                             accountId: newAccountId,
                             accountName: newAccountName,
-                            ...(notesChanged ? { notes: incomingTrimmedNote } : {})
+                            ...(notesChanged ? { notes: incomingDesc } : {})
                         }
                     });
 
@@ -615,9 +651,11 @@ export function planSplitDebtReconciliation(
                 resolvedContactNames?.[targetContactId] || split.contactName || 'Contact';
             const targetAmount = round2(split.amount);
             const targetType = sType;
-            const defaultNotes =
-                split.notes?.trim() ||
-                `Split ${targetType === 'payable' ? 'debt' : 'expense'}: ${updates.merchant ?? oldTx.merchant ?? updates.category ?? oldTx.category ?? 'Receipt'}`;
+            const defaultNotes = resolveSplitDebtNotesForCreate(split, {
+                debtType: targetType,
+                merchant: updates.merchant ?? oldTx.merchant,
+                category: updates.category ?? oldTx.category
+            });
 
             split.debtType = targetType;
             split.contactName = targetContactName;

@@ -1669,9 +1669,11 @@ test('55. Firestore deleteField() Preservation & UI/Persistence Source Contracts
     assert.ok(detailsCellMatch[1].includes('transactionDetailsTouched: true'));
     assert.ok(modalSrc.includes('syncUntouchedTransactionDetails'));
 
-    // 6. Dashboard.tsx live search & FormulaBar.tsx placeholder include transactionDetails / details
+    // 6. Dashboard.tsx live search delegates to matchesTransactionSearchQuery() (which includes tx.transactionDetails) & FormulaBar.tsx placeholder includes details
     const dashboardSrc = fs.readFileSync(path.resolve('src/pages/Dashboard.tsx'), 'utf-8');
-    assert.ok(dashboardSrc.includes('tx.transactionDetails'));
+    assert.ok(dashboardSrc.includes('matchesTransactionSearchQuery('));
+    const categoryTreeSrc = fs.readFileSync(path.resolve('src/utils/categoryTree.ts'), 'utf-8');
+    assert.ok(categoryTreeSrc.includes('tx.transactionDetails'));
 
     const formulaBarSrc = fs.readFileSync(path.resolve('src/components/FormulaBar.tsx'), 'utf-8');
     assert.match(formulaBarSrc, /placeholder="Filter sheet by.*details/i);

@@ -148,6 +148,7 @@ export interface CategorySplit {
     category: string;
     categoryId?: string;
     amount: number;
+    transactionDetails?: string;   // Optional item/leg summary (trimmed <= 255 chars; omitted when blank)
     notes?: string;
     isReceivable?: boolean;        // True if this line item creates a linked debt_record
     debtType?: DebtType;           // 'receivable' (default for expense splits) | 'payable' (for borrowed debt splits)

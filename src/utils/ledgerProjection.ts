@@ -18,7 +18,7 @@
 
 import { format } from 'date-fns';
 import type { Transaction } from '../firebase/transactions';
-import type { LedgerSortBy, LedgerSortOrder } from '../types/accounting';
+import type { DebtType, LedgerSortBy, LedgerSortOrder } from '../types/accounting';
 import {
     resolveCategoryHierarchyPath,
     type CategoryHierarchyRef
@@ -29,6 +29,30 @@ import { isTransferFeeLeg } from './transferFeeLedger.ts';
  * @purpose Minimal category lookup shape compatible with Firestore Category, CategoryEntity, and hierarchy resolution.
  */
 export type ProjectionCategoryRef = CategoryHierarchyRef;
+
+/**
+ * @purpose Projected split sub-row rendered beneath an expanded SOA ledger row for per-leg details,
+ *          categories, counterparty/destination attribution, and Debit/Credit amounts without affecting totals.
+ */
+export interface SoaSplitSubRowProjection {
+    id: string;
+    indexLabel: string;             // e.g. "1/2"
+    name: string;                   // contactName (A/R & Debt) | toAccount (Transfer) | "—"
+    transactionDetails: string;     // split.transactionDetails?.trim() || "—"
+    category: string;
+    categoryLeaf: string;
+    categoryAncestors: string[];
+    categoryAncestorPath: string;
+    categoryFullPath: string;
+    categoryColor?: string;
+    accountsLabel: string;          // Transfer: "${tx.account} → ${split.toAccount || 'Account'}"; else tx.account || 'Account'
+    debitAmount: number | null;     // Income/Transfer -> split.amount; Expense -> null
+    creditAmount: number | null;    // Expense/Transfer -> split.amount; Income -> null
+    notes: string;                  // split.notes?.trim() || "—"
+    isReceivable: boolean;
+    debtType?: DebtType;
+    contactName?: string;
+}
 
 /**
  * @purpose Projected Statement of Accounts (SOA) row conforming to the original 9-column ledger layout (#15):
@@ -53,11 +77,13 @@ export interface SoaLedgerRowProjection {
     debitAmount: number | null;    // Populated for income (+account) and transfer (+destination)
     creditAmount: number | null;   // Populated for expense (-account) and transfer (-source)
     notes: string;                 // User memo / note or "—"
+    splitSubRows: SoaSplitSubRowProjection[];
     badges: {
         hasReceipt: boolean;
         itemizedCount: number;
         debtBadgeLabel?: 'Receivable' | 'Debt' | 'Repayment';
         splitReceivableCount: number;
+        splitCount: number;
         escrowBadgeLabel?: 'Escrow Deposit' | 'Pool Bill' | 'Escrow Refund';
         investmentBadgeLabel?: 'Contribution' | 'Dividend' | 'Withdrawal' | 'Inv. Fee' | 'Investment';
         transferFeeBadgeLabel?: 'Transfer Fee';
@@ -209,6 +235,96 @@ export function sortLedgerTransactions(
 }
 
 /**
+ * @purpose Projects a transaction's categorySplits array into expandable, 10-column-aligned SOA sub-rows
+ *          across Expense, Income, Transfer, and Debt split modes without duplicating parent cash-flow totals.
+ *
+ * @primitive LedgerProjection (Domain: EXP)
+ * @invariant Returns [] when categorySplits is absent or empty; never falls back to parent transactionDetails/note.
+ * @sideEffects Pure projection; zero mutations.
+ */
+export function projectSoaSplitSubRows(
+    tx: Transaction,
+    categories?: ProjectionCategoryRef[]
+): SoaSplitSubRowProjection[] {
+    const splits = tx.categorySplits;
+    if (!splits || splits.length === 0) {
+        return [];
+    }
+
+    const totalSplits = splits.length;
+    const isTransfer = tx.type === 'transfer';
+    const isIncome = tx.type === 'income';
+    const preferredType: 'expense' | 'income' = isIncome ? 'income' : 'expense';
+    const sourceAccount = tx.account || 'Account';
+
+    return splits.map((split, idx) => {
+        const isReceivable = Boolean(split.isReceivable);
+        const rawCategory = isTransfer
+            ? 'Transfer'
+            : isReceivable
+                ? 'Account Receivable'
+                : (split.category?.trim() || (isIncome ? 'Income' : 'Expense'));
+
+        let category = rawCategory;
+        let categoryLeaf = rawCategory;
+        let categoryAncestors: string[] = [];
+        let categoryAncestorPath = '';
+        let categoryFullPath = rawCategory;
+        let categoryColor: string | undefined;
+
+        if (categories && categories.length > 0 && !isTransfer && !isReceivable) {
+            const resolvedHierarchy = resolveCategoryHierarchyPath({
+                categoryId: split.categoryId,
+                categoryName: rawCategory,
+                preferredType,
+                categories
+            });
+            if (resolvedHierarchy.matchedCategory) {
+                categoryLeaf = resolvedHierarchy.leaf;
+                category = resolvedHierarchy.leaf;
+                categoryAncestors = resolvedHierarchy.ancestors;
+                categoryAncestorPath = resolvedHierarchy.ancestorPath;
+                categoryFullPath = resolvedHierarchy.fullPath;
+                categoryColor = resolvedHierarchy.matchedCategory.color;
+            }
+        }
+
+        const name = isTransfer
+            ? (split.toAccount?.trim() || tx.toAccount?.trim() || '—')
+            : (isReceivable || split.contactName?.trim())
+                ? (split.contactName?.trim() || 'Contact')
+                : '—';
+
+        const accountsLabel = isTransfer
+            ? `${sourceAccount} → ${split.toAccount?.trim() || 'Account'}`
+            : sourceAccount;
+
+        const debitAmount = isIncome || isTransfer ? split.amount : null;
+        const creditAmount = !isIncome || isTransfer ? split.amount : null;
+
+        return {
+            id: split.id || `${tx.id || 'tx'}-split-${idx}`,
+            indexLabel: `${idx + 1}/${totalSplits}`,
+            name,
+            transactionDetails: split.transactionDetails?.trim() || '—',
+            category,
+            categoryLeaf,
+            categoryAncestors,
+            categoryAncestorPath,
+            categoryFullPath,
+            categoryColor,
+            accountsLabel,
+            debitAmount,
+            creditAmount,
+            notes: split.notes?.trim() || '—',
+            isReceivable,
+            debtType: isReceivable ? (split.debtType || tx.debtType || 'receivable') : undefined,
+            contactName: split.contactName?.trim() || undefined
+        };
+    });
+}
+
+/**
  * @purpose Projects a Transaction entity into the 9-column Statement of Accounts (SOA) row structure (#15):
  *          No. | Date | Name | Transaction Details | Category | Accounts | Debit | Credit | Notes
  *
@@ -311,6 +427,9 @@ export function projectSoaLedgerRow(
     const transferFeeBadgeLabel: SoaLedgerRowProjection['badges']['transferFeeBadgeLabel'] =
         isTransferFeeLeg(tx) ? 'Transfer Fee' : undefined;
 
+    const splitSubRows = projectSoaSplitSubRows(tx, categories);
+    const splitCount = splitSubRows.length;
+
     return {
         id: tx.id || String(rowIndex),
         rowNumber,
@@ -330,11 +449,13 @@ export function projectSoaLedgerRow(
         debitAmount,
         creditAmount,
         notes: tx.note?.trim() || '—',
+        splitSubRows,
         badges: {
             hasReceipt: Boolean(tx.receiptUrl || tx.storagePath),
             itemizedCount: tx.itemizedBreakdown?.length || 0,
             debtBadgeLabel,
             splitReceivableCount,
+            splitCount,
             escrowBadgeLabel,
             investmentBadgeLabel,
             transferFeeBadgeLabel
