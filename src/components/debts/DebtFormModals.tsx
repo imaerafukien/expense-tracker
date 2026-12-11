@@ -297,8 +297,8 @@ export function SettleDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModal
                 debtRecordId: settlingDebt.id!,
                 contactId: settlingDebt.contactId,
                 amount: amountCheck.parsedAmount,
-                paymentAccountId: paymentAccountId || undefined,
-                paymentAccountName: chosenAccount?.name,
+                accountId: paymentAccountId || undefined,
+                accountName: chosenAccount?.name,
                 note: paymentNote.trim() || undefined
             });
 

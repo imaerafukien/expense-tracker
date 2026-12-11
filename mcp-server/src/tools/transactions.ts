@@ -285,10 +285,10 @@ export async function handleGetTransactions(
         const txType = (d.type || 'expense') as 'income' | 'expense' | 'transfer';
         const amount = roundCentavos(Number(d.amount || 0));
         const category = (d.category as string) || '';
-        const account = (d.account as string) || (d.accountName as string) || '';
+        const account = (d.account as string) || '';
         const toAccount = (d.toAccount as string) || '';
         const merchant = (d.merchant as string) || '';
-        const note = (d.notes as string) || (d.note as string) || '';
+        const note = (d.note as string) || '';
 
         // Filter by type
         if (qType && txType !== qType) {
@@ -629,7 +629,7 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
                     toAccountId: newDestAccId,
                     toAccount: newDestAccName,
                     date: newDateValue,
-                    ...(args.notes !== undefined ? { note: args.notes, notes: args.notes } : {})
+                    ...(args.notes !== undefined ? { note: args.notes } : {})
                 },
                 existingFeeTx
             })
@@ -696,7 +696,6 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             updates.date = Timestamp.fromDate(parsedInputDate);
         }
         if (args.notes !== undefined) {
-            updates.notes = args.notes;
             updates.note = args.notes;
         }
 
@@ -738,9 +737,7 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
                 if (args.notes !== undefined) payPatch.note = args.notes.trim();
                 if (args.accountId !== undefined && newSourceAcc) {
                     payPatch.accountId = newSourceAcc.id;
-                    payPatch.paymentAccountId = newSourceAcc.id;
                     payPatch.accountName = newSourceAccName;
-                    payPatch.paymentAccountName = newSourceAccName;
                 }
                 txn.update(paymentRef, payPatch);
             }
@@ -921,7 +918,7 @@ export async function handleDeleteTransaction(userId: string, args: DeleteTransa
             const logSnap = await txn.get(invLogRef);
             if (logSnap.exists && logSnap.data()) {
                 const oldLog = logSnap.data() as unknown as InvestmentLogLike;
-                const holdingId = oldLog.holdingId || oldLog.investmentId || tx.investmentHoldingId;
+                const holdingId = oldLog.holdingId || tx.investmentHoldingId;
                 let holdingData: { totalInvested?: number; currentValue?: number; quantity?: number } | null = null;
                 if (holdingId) {
                     invHoldingRef = invCol.doc(holdingId);
@@ -990,7 +987,7 @@ export async function handleDeleteTransaction(userId: string, args: DeleteTransa
                 repayEffectiveAmount = roundCentavos(Number(paymentData?.amount ?? txRaw.amount ?? 0));
                 repayContactId = (paymentData?.contactId as string) || tx.contactId || repayDebtData.contactId;
                 await readContact(repayContactId);
-                repayAccId = tx.accountId || (paymentData?.accountId as string) || (paymentData?.paymentAccountId as string);
+                repayAccId = tx.accountId || (paymentData?.accountId as string);
                 if (repayAccId && repayAccId !== 'unlinked') {
                     await readAccount(repayAccId);
                 }
@@ -1379,7 +1376,6 @@ export async function handleRecordDebtPayment(userId: string, args: RecordDebtPa
             accountId,
             date: Timestamp.fromDate(parsedDate),
             note: noteText,
-            notes: noteText,
             createdAt: Timestamp.now()
         });
 

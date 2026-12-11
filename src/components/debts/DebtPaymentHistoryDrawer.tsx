@@ -130,7 +130,7 @@ export default function DebtPaymentHistoryDrawer({
                     <tbody>
                         {payments.map((p) => {
                             const dateStr = p.date ? new Date(p.date).toLocaleDateString() : 'N/A';
-                            const accountLabel = p.accountName || p.paymentAccountName || 'Unlinked IOU';
+                            const accountLabel = p.accountName || 'Unlinked IOU';
                             return (
                                 <tr key={p.id}>
                                     <td style={{ whiteSpace: 'nowrap' }}>{dateStr}</td>

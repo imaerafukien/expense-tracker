@@ -276,7 +276,8 @@ export function generateDevDebts(userId: string): { debts: DebtRecord[]; payment
             debtRecordId: 'dev-debt-baguio-trip',
             contactId: 'dev-contact-alex',
             amount: 2500,
-            paymentAccountId: 'dev-acc-bpi',
+            accountId: 'dev-acc-bpi',
+            accountName: 'BPI Personal Savings',
             date: new Date('2026-08-15T14:30:00Z'),
             note: 'Alex GCash to BPI partial settlement',
             createdAt: new Date('2026-08-15T14:30:00Z')
@@ -287,7 +288,8 @@ export function generateDevDebts(userId: string): { debts: DebtRecord[]; payment
             debtRecordId: 'dev-debt-jessica-brunch',
             contactId: 'dev-contact-jessica',
             amount: 950,
-            paymentAccountId: 'dev-acc-gcash',
+            accountId: 'dev-acc-gcash',
+            accountName: 'GCash Wallet',
             date: new Date('2025-04-01T10:00:00Z'),
             note: 'Jessica full GCash payment',
             createdAt: new Date('2025-04-01T10:00:00Z')

@@ -131,21 +131,14 @@ test('2. Leaf-Account Default Invariant: rejects deleted, parent-group, and chil
         'acc_cash'
     );
 
-    // Case C: Account flagged isGroupHeader: true or children.length > 0 even without child rows
+    // Case C: Account flagged isGroupHeader: true even without child rows
     const headerFlaggedAccounts = [
         { id: 'acc_hdr', name: 'Header Flagged', type: 'wallet', isGroupHeader: true, isDefault: true },
-        { id: 'acc_with_children', name: 'Children Array', type: 'wallet', children: [{ id: 'sub' }], isDefault: true },
         { id: 'acc_leaf', name: 'Real Leaf', type: 'cash' }
     ];
     assert.strictEqual(
         resolvePreferredLeafAccount(headerFlaggedAccounts, {
             cachedAccountId: 'acc_hdr'
-        })?.id,
-        'acc_leaf'
-    );
-    assert.strictEqual(
-        resolvePreferredLeafAccount(headerFlaggedAccounts, {
-            cachedAccountId: 'acc_with_children'
         })?.id,
         'acc_leaf'
     );
@@ -161,8 +154,7 @@ test('2. Leaf-Account Default Invariant: rejects deleted, parent-group, and chil
 
     // Case E: All accounts are group headers -> returns undefined
     const onlyHeaders = [
-        { id: 'h1', name: 'Group 1', type: 'bank', isGroupHeader: true },
-        { id: 'h2', name: 'Group 2', type: 'wallet', children: [{}] }
+        { id: 'h1', name: 'Group 1', type: 'bank', isGroupHeader: true }
     ];
     assert.strictEqual(resolvePreferredLeafAccount(onlyHeaders), undefined);
     assert.strictEqual(resolvePreferredLeafAccount([]), undefined);

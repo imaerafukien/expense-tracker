@@ -213,7 +213,7 @@ export function resolveDefaultPoolLeafAccountId(
  * @whyNot Silent fallback: Transaction writers must fail fast if passed a non-transactable parent.
  */
 export function assertLeafAccount(
-    account: (Account & { isGroupHeader?: boolean; children?: unknown[] }) | undefined | null,
+    account: (Account & { isGroupHeader?: boolean }) | undefined | null,
     allAccounts?: Account[]
 ): asserts account is Account {
     if (!account) {
@@ -222,10 +222,6 @@ export function assertLeafAccount(
 
     if (account.isGroupHeader) {
         throw new Error('Group headers cannot be selected for transactions; select a leaf account.');
-    }
-
-    if (Array.isArray(account.children) && account.children.length > 0) {
-        throw new Error('Parent accounts with children cannot be selected for transactions; select a leaf account.');
     }
 
     if (allAccounts && account.id) {

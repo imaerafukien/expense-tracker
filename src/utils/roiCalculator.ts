@@ -30,7 +30,6 @@ export {
     RESERVED_NON_OPERATING_CATEGORIES,
     resolveInvestmentFeeCategory,
     validateInvestmentLogInput,
-    computeInvestmentLogPlan,
     formatInvestmentLogNetPreview
 } from './investmentLedger.ts';
 export type {
@@ -38,7 +37,6 @@ export type {
     InvestmentLogValidationContext,
     SanitizedInvestmentLogInput,
     PlannedLedgerTransaction,
-    InvestmentLogAccountingPlan,
     InvestmentLogNetPreview
 } from './investmentLedger.ts';
 

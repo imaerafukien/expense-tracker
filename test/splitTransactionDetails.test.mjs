@@ -491,9 +491,9 @@ test('5. Legacy Matrix (L1-L3, M1) — Read, Edit, Duplicate, and Delete across 
     assert.strictEqual(m1Dup.categorySplits[1].notes, 'Paid upfront');
     assert.strictEqual(m1Dup.categorySplits[1].debtRecordId, undefined);
 
-    // P2-1: Legacy Pass-2a (debtRecordId === undefined on oldTx.categorySplits) protects manual /debts notes
-    const l3Pass2a = {
-        id: 'tx_l3_p2a',
+    // Corrupted persisted debt split lacking debtRecordId throws before writes
+    const l3Corrupted = {
+        id: 'tx_l3_corrupted',
         userId: 'u_1',
         type: 'expense',
         amount: 700,
@@ -507,8 +507,8 @@ test('5. Legacy Matrix (L1-L3, M1) — Read, Edit, Duplicate, and Delete across 
         ],
         linkedDebtRecordIds: ['d_legacy_p2a']
     };
-    assert.strictEqual(l3Pass2a.categorySplits[1].debtRecordId, undefined);
-    const l3Pass2aItems = [
+    assert.strictEqual(l3Corrupted.categorySplits[1].debtRecordId, undefined);
+    const l3CorruptedItems = [
         {
             id: 'd_legacy_p2a',
             debtData: {
@@ -526,63 +526,13 @@ test('5. Legacy Matrix (L1-L3, M1) — Read, Edit, Duplicate, and Delete across 
             }
         }
     ];
-    const l3P2aHydrated = hydrateTransactionDraftRows({ transactionToEdit: l3Pass2a, accounts: ACCOUNTS, categories: CATEGORIES });
-    l3P2aHydrated[0].splits[0].transactionDetails = 'Personal Ramen';
-    const l3P2aValidated = validateDraftRow(l3P2aHydrated[0], { ...BASE_CTX, isEditMode: true, originalTransaction: l3Pass2a });
-    assert.strictEqual(l3P2aValidated.isValid, true);
-    const l3P2aUnchangedPlan = planSplitDebtReconciliation({
-        oldTx: l3Pass2a,
-        updates: l3P2aValidated.sanitizedData,
-        oldSplitDebtItems: l3Pass2aItems
-    });
-    assert.strictEqual(l3P2aUnchangedPlan.preserve[0].debtRecordId, 'd_legacy_p2a');
-    assert.strictEqual(l3P2aUnchangedPlan.preserve[0].notesUpdate, undefined);
-
-    // Explicit Details edit on Pass-2a settled split DOES emit notesUpdate
-    l3P2aHydrated[0].splits[1].transactionDetails = 'Shared Cab';
-    const l3P2aEditedVal = validateDraftRow(l3P2aHydrated[0], { ...BASE_CTX, isEditMode: true, originalTransaction: l3Pass2a });
-    const l3P2aEditedPlan = planSplitDebtReconciliation({
-        oldTx: l3Pass2a,
-        updates: l3P2aEditedVal.sanitizedData,
-        oldSplitDebtItems: l3Pass2aItems
-    });
-    assert.strictEqual(l3P2aEditedPlan.preserve[0].notesUpdate, 'Shared Cab \u2014 Lunch');
-
-    // Unsettled L2 Pass-2a (debtRecordId === undefined): editing Split 1 or Split 2 amount protects manual /debts note
-    const l2Pass2a = {
-        ...l3Pass2a,
-        id: 'tx_l2_p2a',
-        linkedDebtRecordIds: ['d_legacy_l2_p2a']
-    };
-    assert.strictEqual(l2Pass2a.categorySplits[1].debtRecordId, undefined);
-    const l2Pass2aItems = [
-        {
-            id: 'd_legacy_l2_p2a',
-            debtData: {
-                contactId: 'c_alex',
-                contactName: 'Alex',
-                type: 'receivable',
-                amount: 400,
-                amountSettled: 0,
-                remainingAmount: 400,
-                status: 'pending',
-                notes: 'Manual /debts note: Alex will pay Friday',
-                accountId: 'acc_wallet',
-                accountName: 'Wallet',
-                isSplitItem: true
-            }
-        }
-    ];
-    const l2P2aHydrated = hydrateTransactionDraftRows({ transactionToEdit: l2Pass2a, accounts: ACCOUNTS, categories: CATEGORIES });
-    l2P2aHydrated[0].splits[0].transactionDetails = 'Personal Ramen';
-    const l2P2aValidated = validateDraftRow(l2P2aHydrated[0], { ...BASE_CTX, isEditMode: true, originalTransaction: l2Pass2a });
-    const l2P2aPlan = planSplitDebtReconciliation({
-        oldTx: l2Pass2a,
-        updates: l2P2aValidated.sanitizedData,
-        oldSplitDebtItems: l2Pass2aItems,
-        resolvedAccountName: 'Wallet'
-    });
-    assert.strictEqual(l2P2aPlan.updateInPlace.length, 0);
-    assert.strictEqual(l2P2aPlan.preserve[0].debtRecordId, 'd_legacy_l2_p2a');
-    assert.strictEqual(l2P2aPlan.preserve[0].isSettled, false);
+    const l3CorruptedHydrated = hydrateTransactionDraftRows({ transactionToEdit: l3Corrupted, accounts: ACCOUNTS, categories: CATEGORIES });
+    l3CorruptedHydrated[0].splits[0].transactionDetails = 'Personal Ramen';
+    const l3CorruptedValidated = validateDraftRow(l3CorruptedHydrated[0], { ...BASE_CTX, isEditMode: true, originalTransaction: l3Corrupted });
+    assert.strictEqual(l3CorruptedValidated.isValid, true);
+    assert.throws(() => planSplitDebtReconciliation({
+        oldTx: l3Corrupted,
+        updates: l3CorruptedValidated.sanitizedData,
+        oldSplitDebtItems: l3CorruptedItems
+    }), /Corrupted split transaction: existing debt split.*missing debtRecordId/);
 });

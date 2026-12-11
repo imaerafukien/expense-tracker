@@ -1,8 +1,8 @@
 /**
  * @purpose Pure, deterministic granular split-debt reconciliation planner bridging AddTransactionModal / validators
- *          and atomic Firestore writes in updateTransaction(). Diffs individual split debt_records by ID (with
- *          deterministic legacy fallback), guards settled splits and non-split linkedDebtRecordIds, and computes
- *          exact centavo-rounded signed Contact balance deltas.
+ *          and atomic Firestore writes in updateTransaction(). Diffs individual split debt_records strictly by
+ *          debtRecordId, guards settled splits and non-split linkedDebtRecordIds, and computes exact
+ *          centavo-rounded signed Contact balance deltas.
  *
  * @primitive SplitDebtReconciliationPlan (Domain: EXP)
  *
@@ -440,55 +440,13 @@ export function planSplitDebtReconciliation(
         split.debtType || updates.debtType || oldTx.debtType || 'receivable';
 
     const oldSplitDescriptionByDebtId = new Map<string, string | undefined>();
-    const claimedOldIdsForDesc = new Set<string>();
-    const legacyOldSplits: CategorySplit[] = [];
     for (const oldSplit of oldTx.categorySplits || []) {
         if (oldSplit.debtRecordId) {
             oldSplitDescriptionByDebtId.set(oldSplit.debtRecordId, formatSplitDebtDescription(oldSplit));
-            claimedOldIdsForDesc.add(oldSplit.debtRecordId);
         } else if (isDebtSplitLine(oldSplit)) {
-            legacyOldSplits.push(oldSplit);
-        }
-    }
-
-    if (legacyOldSplits.length > 0) {
-        const orderedOldItems = [
-            ...oldSplitDebtItems.filter((item) => !claimedOldIdsForDesc.has(item.id) && isDebtRecordSettled(item.debtData)),
-            ...oldSplitDebtItems.filter((item) => !claimedOldIdsForDesc.has(item.id) && !isDebtRecordSettled(item.debtData))
-        ];
-        const remainingLegacySplits: CategorySplit[] = [];
-
-        // Pass 2a description mapping for legacy splits lacking debtRecordId
-        for (const oldSplit of legacyOldSplits) {
-            const oldSplitType = oldSplit.debtType || oldTx.debtType || 'receivable';
-            const candidate = orderedOldItems.find(
-                (item) =>
-                    !claimedOldIdsForDesc.has(item.id) &&
-                    item.debtData.contactId === oldSplit.contactId &&
-                    item.debtData.type === oldSplitType &&
-                    Math.abs(oldSplit.amount - item.debtData.amount) <= PRINCIPAL_DIFF_EPSILON
+            throw new Error(
+                `Corrupted split transaction: existing debt split for ${oldSplit.contactName || 'contact'} is missing debtRecordId.`
             );
-            if (candidate) {
-                claimedOldIdsForDesc.add(candidate.id);
-                oldSplitDescriptionByDebtId.set(candidate.id, formatSplitDebtDescription(oldSplit));
-            } else {
-                remainingLegacySplits.push(oldSplit);
-            }
-        }
-
-        // Pass 2b relaxed fallback for remaining legacy splits without debtRecordId
-        for (const oldSplit of remainingLegacySplits) {
-            const oldSplitType = oldSplit.debtType || oldTx.debtType || 'receivable';
-            const candidate = oldSplitDebtItems.find(
-                (item) =>
-                    !claimedOldIdsForDesc.has(item.id) &&
-                    item.debtData.contactId === oldSplit.contactId &&
-                    item.debtData.type === oldSplitType
-            );
-            if (candidate) {
-                claimedOldIdsForDesc.add(candidate.id);
-                oldSplitDescriptionByDebtId.set(candidate.id, formatSplitDebtDescription(oldSplit));
-            }
         }
     }
 
@@ -500,7 +458,6 @@ export function planSplitDebtReconciliation(
     }
 
     const matchedOldIdBySplitIndex = new Map<number, string>();
-    const hadForeignDebtId = new Set<number>();
 
     // Pass 1 — Strict debtRecordId Matching
     for (const i of debtSplitIndices) {
@@ -516,47 +473,7 @@ export function planSplitDebtReconciliation(
                 matchedOldIdBySplitIndex.set(i, split.debtRecordId);
             } else {
                 split.debtRecordId = undefined;
-                hadForeignDebtId.add(i);
             }
-        }
-    }
-
-    // Pass 2a — Legacy Fallback Exact Match (contactId + debtType + amount within tolerance; settled prioritized first)
-    for (const i of debtSplitIndices) {
-        if (matchedOldIdBySplitIndex.has(i) || hadForeignDebtId.has(i)) continue;
-        const split = reconciledSplits[i];
-        const sType = resolveSplitDebtType(split);
-        const orderedCandidates = [
-            ...oldSplitDebtItems.filter((item) => unmatchedOldIds.has(item.id) && isDebtRecordSettled(item.debtData)),
-            ...oldSplitDebtItems.filter((item) => unmatchedOldIds.has(item.id) && !isDebtRecordSettled(item.debtData))
-        ];
-        const candidate = orderedCandidates.find(
-            (item) =>
-                item.debtData.contactId === split.contactId &&
-                item.debtData.type === sType &&
-                Math.abs(split.amount - item.debtData.amount) <= PRINCIPAL_DIFF_EPSILON
-        );
-        if (candidate) {
-            unmatchedOldIds.delete(candidate.id);
-            matchedOldIdBySplitIndex.set(i, candidate.id);
-        }
-    }
-
-    // Pass 2b — Legacy Fallback Relaxed Match (unsettled-only: contactId + debtType when amount changed)
-    for (const i of debtSplitIndices) {
-        if (matchedOldIdBySplitIndex.has(i) || hadForeignDebtId.has(i)) continue;
-        const split = reconciledSplits[i];
-        const sType = resolveSplitDebtType(split);
-        const candidate = oldSplitDebtItems.find(
-            (item) =>
-                unmatchedOldIds.has(item.id) &&
-                !isDebtRecordSettled(item.debtData) &&
-                item.debtData.contactId === split.contactId &&
-                item.debtData.type === sType
-        );
-        if (candidate) {
-            unmatchedOldIds.delete(candidate.id);
-            matchedOldIdBySplitIndex.set(i, candidate.id);
         }
     }
 

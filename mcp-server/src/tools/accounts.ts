@@ -25,7 +25,6 @@ export interface AccountDoc {
     fullName?: string;
     isParent?: boolean;
     isGroupHeader?: boolean;
-    children?: unknown[];
     isDefault?: boolean;
 }
 
@@ -51,13 +50,12 @@ export function resetAccountsDbForTesting(): void {
 /**
  * @purpose Determines whether an account document represents a non-transactable parent group header.
  * @primitive AccountHierarchy (Domain: EXP)
- * @invariant Returns true if isGroupHeader, isParent, non-empty children array, or parentIdSet membership holds.
+ * @invariant Returns true if isGroupHeader, isParent, or parentIdSet membership holds.
  */
 export function isGroupHeaderAccount(acc: AccountDoc, parentIdSet?: Set<string>): boolean {
     return Boolean(
         acc.isGroupHeader ||
         acc.isParent ||
-        (Array.isArray(acc.children) && acc.children.length > 0) ||
         parentIdSet?.has(acc.id)
     );
 }
@@ -84,7 +82,7 @@ export const GetAccountsSchema = z.object({});
 /**
  * @purpose Enriches a flat list of account documents with parent bank group names,
  *          composite display names (e.g. "BPI - Personal"), and parent flags.
- * @invariant Parent group headers (including empty isGroupHeader shells and children arrays) have isParent: true and isDefault: undefined.
+ * @invariant Parent group headers (including empty isGroupHeader shells) have isParent: true and isDefault: undefined.
  */
 export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountDoc[] {
     const accountMap = new Map<string, AccountDoc>();
@@ -100,8 +98,7 @@ export function enrichAccountsWithHierarchy(rawAccounts: AccountDoc[]): AccountD
     return rawAccounts.map(acc => {
         const isParent = Boolean(
             acc.isGroupHeader ||
-            parentIdSet.has(acc.id) ||
-            (Array.isArray(acc.children) && acc.children.length > 0)
+            parentIdSet.has(acc.id)
         );
         let parentAccountName: string | undefined;
         let fullName = acc.fullName || acc.name || 'Unnamed Account';

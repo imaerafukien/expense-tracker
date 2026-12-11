@@ -142,7 +142,7 @@ export const addContactWithOpeningDebt = async (
     return await runTransaction(db, async (txn) => {
         let isLinked = false;
         let accRef: DocumentReference | undefined;
-        let accData: (Account & { isGroupHeader?: boolean; children?: unknown[] }) | undefined;
+        let accData: (Account & { isGroupHeader?: boolean }) | undefined;
 
         if (openingDebt && openingDebt.amount > 0 && openingDebt.accountId && openingDebt.accountId !== 'unlinked') {
             accRef = doc(db, 'users', userId, 'accounts', openingDebt.accountId);
@@ -150,8 +150,8 @@ export const addContactWithOpeningDebt = async (
             if (!accSnap.exists()) {
                 throw new Error(`Account ${openingDebt.accountId} not found.`);
             }
-            accData = accSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
-            if (accData.isGroupHeader || (accData.children && accData.children.length > 0)) {
+            accData = accSnap.data() as Account & { isGroupHeader?: boolean };
+            if (accData.isGroupHeader) {
                 throw new Error('Cannot link opening debt to a parent group header account. Please choose a leaf account.');
             }
             isLinked = true;

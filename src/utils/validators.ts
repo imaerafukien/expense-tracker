@@ -605,7 +605,6 @@ export interface AccountRefLike {
     parentAccountId?: string | null;
     isDefault?: boolean;
     isGroupHeader?: boolean;
-    children?: unknown[];
 }
 
 /**
@@ -935,7 +934,7 @@ export function isDraftRowUntouched(row: TransactionRow): boolean {
  * @purpose Checks whether an account is a transactable leaf account (not a group header and has no child accounts).
  *
  * @primitive AccountHierarchy (Domain: EXP)
- * @invariant Returns false if account is missing, has isGroupHeader === true, has children array > 0,
+ * @invariant Returns false if account is missing, has isGroupHeader === true,
  *            or is referenced as parentAccountId by any account in allAccounts.
  * @sideEffects Pure evaluation; zero mutations.
  */
@@ -947,9 +946,6 @@ export function isTransactableLeafAccount(
         return false;
     }
     if (account.isGroupHeader === true) {
-        return false;
-    }
-    if (Array.isArray(account.children) && account.children.length > 0) {
         return false;
     }
     if (allAccounts && account.id) {

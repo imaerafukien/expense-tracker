@@ -86,8 +86,8 @@ export interface RecordDebtPaymentParams {
     debtRecordId: string;
     contactId: string;
     amount: number;
-    paymentAccountId?: string;
-    paymentAccountName?: string;
+    accountId?: string;
+    accountName?: string;
     note?: string;
     merchant?: string;
     transactionDetails?: string;
@@ -170,19 +170,19 @@ export async function prepareDebtPaymentRecordInTx(
 
     let accRef: DocumentReference | undefined;
     let accountType: Account['type'] | undefined;
-    let accountName = params.paymentAccountName;
+    let accountName = params.accountName;
     let accDelta: number | undefined;
     let accountId: string | undefined;
 
-    if (params.paymentAccountId && params.paymentAccountId !== 'unlinked') {
-        accountId = params.paymentAccountId;
-        accRef = doc(db, 'users', userId, 'accounts', params.paymentAccountId);
+    if (params.accountId && params.accountId !== 'unlinked') {
+        accountId = params.accountId;
+        accRef = doc(db, 'users', userId, 'accounts', params.accountId);
         const accSnap = await txn.get(accRef);
         if (!accSnap.exists()) {
             throw new Error('Selected payment account not found.');
         }
-        const accData = accSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
-        if (accData.isGroupHeader || (Array.isArray(accData.children) && accData.children.length > 0)) {
+        const accData = accSnap.data() as Account & { isGroupHeader?: boolean };
+        if (accData.isGroupHeader) {
             throw new Error('Cannot link debt settlement to a parent group header account. Please select a leaf account.');
         }
         accountType = accData.type;
@@ -290,9 +290,7 @@ export function applyDebtPaymentRecordInTx(
         contactId: prepared.contactRef?.id || prepared.debtData.contactId,
         amount: prepared.amount,
         accountId: prepared.accountId || undefined,
-        paymentAccountId: prepared.accountId || undefined,
         accountName: prepared.accountName || undefined,
-        paymentAccountName: prepared.accountName || undefined,
         transactionId: prepared.txDocRef ? prepared.txDocRef.id : undefined,
         date: paymentDateTs,
         note: prepared.note?.trim() || prepared.transactionDetails?.trim() || undefined,
@@ -548,7 +546,7 @@ export async function prepareDebtPaymentReversalInTx(
         }
     }
 
-    const linkedAccId = txData?.accountId || paymentData?.accountId || paymentData?.paymentAccountId;
+    const linkedAccId = txData?.accountId || paymentData?.accountId;
     let accRef: DocumentReference | undefined;
     let accType: Account['type'] | undefined;
     if (linkedAccId && linkedAccId !== 'unlinked') {
@@ -684,8 +682,8 @@ export async function prepareDebtPaymentUpdateInTx(
         if (!targetAccSnap.exists()) {
             throw new Error('Destination account not found.');
         }
-        const accData = targetAccSnap.data() as Account & { isGroupHeader?: boolean; children?: unknown[] };
-        if (accData.isGroupHeader || (accData.children && accData.children.length > 0)) {
+        const accData = targetAccSnap.data() as Account & { isGroupHeader?: boolean };
+        if (accData.isGroupHeader) {
             throw new Error('Cannot link transactions to group header accounts. Please select a specific leaf account.');
         }
     }
@@ -718,9 +716,7 @@ export async function prepareDebtPaymentUpdateInTx(
             date: updates.date ? Timestamp.fromDate(updates.date) : undefined,
             note: updates.note !== undefined ? updates.note.trim() : undefined,
             accountId: updates.accountId !== undefined ? updates.accountId : undefined,
-            paymentAccountId: updates.accountId !== undefined ? updates.accountId : undefined,
             accountName: updates.account !== undefined ? updates.account : undefined,
-            paymentAccountName: updates.account !== undefined ? updates.account : undefined,
             updatedAt: Timestamp.now()
         });
     }

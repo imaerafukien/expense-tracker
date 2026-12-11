@@ -65,7 +65,6 @@ export interface TransactionLike {
     merchant?: string;
     date?: unknown;
     note?: string;
-    notes?: string;
     transactionDetails?: string;
     categorySplits?: CategorySplitLike[];
     itemizedBreakdown?: Array<{ debtRecordId?: string; isReceivable?: boolean }>;
@@ -161,7 +160,6 @@ export interface EscrowEntryLike {
  */
 export interface InvestmentLogLike {
     holdingId?: string;
-    investmentId?: string;
     type: 'contribution' | 'withdrawal' | 'dividend' | 'valuation_update';
     amount: number;
     fee?: number;
@@ -774,15 +772,15 @@ export function planTransferFeeUpdateForParent(params: {
     }
 
     const preservedDetails = typeof existingFeeTx.transactionDetails === 'string' && existingFeeTx.transactionDetails.trim().length > 0;
-    const existingFeeNote = (existingFeeTx.notes || existingFeeTx.note || '').trim();
-    const parentNote = (mergedParentTx.notes || mergedParentTx.note || '').trim();
+    const existingFeeNote = (existingFeeTx.note || '').trim();
+    const parentNote = (mergedParentTx.note || '').trim();
 
     const feeDocPatch: Record<string, unknown> = {
         account: mergedParentTx.account,
         ...(mergedParentTx.accountId ? { accountId: mergedParentTx.accountId } : {}),
         ...(mergedParentTx.date !== undefined ? { date: mergedParentTx.date } : {}),
         ...(!preservedDetails ? { transactionDetails: buildTransferFeeDetails(mergedParentTx) } : {}),
-        ...(!existingFeeNote && parentNote ? { note: parentNote, notes: parentNote } : {})
+        ...(!existingFeeNote && parentNote ? { note: parentNote } : {})
     };
 
     const feeToApply: TransactionLike = {
