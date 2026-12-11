@@ -9,7 +9,7 @@
  * @invariant 2. Prod write hard lock: --prod --apply without --confirm-prod exits with code 2 before any HTTP write.
  * @invariant 3. Concurrency & raw type safety: patch uses currentDocument.updateTime, create uses currentDocument.exists=false,
  *               and untouched itemizedBreakdown fields retain their original Firestore REST value types.
- * @sideEffects In --dry-run / --verify mode: HTTP GET only. In --apply mode: HTTP PATCH writes to Firestore REST API.
+ * @sideEffects In --dry-run / --verify mode: HTTP GET only. In --apply mode: HTTP POST :commit writes to Firestore REST API.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -805,34 +805,47 @@ async function fetchAllCollectionsRest(baseUrl, authHeader) {
 }
 
 /**
- * @purpose Applies a single PlannedMutation to Firestore REST API using currentDocument.updateTime or currentDocument.exists=false.
+ * @purpose Resolves the full Firestore document resource name (`projects/<id>/databases/(default)/documents/users/<uid>/<col>/<docId>`) from baseUrl.
+ */
+function buildDocResourceName(baseUrl, mutation) {
+    const match = baseUrl.match(/\/v1\/(projects\/[^/]+\/databases\/[^/]+\/documents)/);
+    const docsPath = match ? match[1] : `projects/${PROD_PROJECT_ID}/databases/(default)/documents`;
+    return `${docsPath}/users/${mutation.uid}/${mutation.collection}/${mutation.docId}`;
+}
+
+/**
+ * @purpose Applies a single PlannedMutation via Firestore REST POST :commit using currentDocument.updateTime or currentDocument.exists=false.
  */
 async function applyMutationRest(baseUrl, authHeader, mutation) {
-    const params = new URLSearchParams();
-    if (mutation.op === 'create') {
-        params.set('currentDocument.exists', 'false');
-    } else {
-        for (const fp of mutation.fieldPaths) {
-            params.append('updateMask.fieldPaths', fp);
-        }
-        if (mutation.updateTime) {
-            params.set('currentDocument.updateTime', mutation.updateTime);
-        }
-    }
+    const fullDocResourceName = buildDocResourceName(baseUrl, mutation);
+    const write = {
+        update: {
+            name: fullDocResourceName,
+            fields: mutation.restFields
+        },
+        ...(mutation.op === 'patch'
+            ? {
+                updateMask: { fieldPaths: mutation.fieldPaths },
+                ...(mutation.updateTime ? { currentDocument: { updateTime: mutation.updateTime } } : {})
+            }
+            : {
+                currentDocument: { exists: false }
+            })
+    };
 
-    const url = `${baseUrl}/users/${mutation.uid}/${mutation.collection}/${mutation.docId}?${params.toString()}`;
+    const url = `${baseUrl}:commit`;
     const res = await fetch(url, {
-        method: 'PATCH',
+        method: 'POST',
         headers: {
             Authorization: authHeader,
             'Content-Type': 'application/json',
             Accept: 'application/json'
         },
-        body: JSON.stringify({ fields: mutation.restFields })
+        body: JSON.stringify({ writes: [write] })
     });
     if (!res.ok) {
         const errText = await res.text();
-        throw new Error(`PATCH ${url} failed (${res.status}): ${errText}`);
+        throw new Error(`POST ${url} failed (${res.status}): ${errText}`);
     }
     return res.json();
 }
@@ -842,7 +855,7 @@ async function applyMutationRest(baseUrl, authHeader, mutation) {
  *
  * @primitive Age61ExecutionResult (Domain: EXP)
  * @invariant Enforces --confirm-prod lock (exitCode=2) BEFORE any HTTP request when targeting prod with apply=true.
- * @sideEffects Issues read-only GETs in dry-run/verify mode; issues guarded PATCH writes only when apply=true.
+ * @sideEffects Issues read-only GETs in dry-run/verify mode; issues guarded POST :commit writes only when apply=true.
  */
 export async function executeAge61Backfill({
     baseUrl,
@@ -894,29 +907,81 @@ export async function executeAge61Backfill({
     };
 }
 
+const ALLOWED_FLAGS = new Set([
+    '--dry-run',
+    '--apply',
+    '--confirm-prod',
+    '--prod',
+    '--emulator',
+    '--verify',
+    '--json',
+    '--help'
+]);
+
+const CLI_USAGE = [
+    'Usage: node scripts/backfill-age-61.mjs [options]',
+    '',
+    'Options:',
+    '  --dry-run       Read-only plan and diff preview (default)',
+    '  --apply         Apply planned mutations (requires --confirm-prod for prod)',
+    '  --confirm-prod  Explicit confirmation lock required with --prod --apply',
+    '  --prod          Target production Firestore (default)',
+    '  --emulator      Target local Firestore Emulator (FIRESTORE_EMULATOR_HOST or 127.0.0.1:8088)',
+    '  --verify        Read-only 6-invariant check across both users',
+    '  --json          Emit JSON output',
+    '  --help          Show this help text and exit 0'
+].join('\n');
+
 /**
- * @purpose Resolves CLI arguments, acquires auth token (owner for emulator, gcloud for prod), and runs executeAge61Backfill.
+ * @purpose Emits a CLI usage/guard error with exit code 2 (JSON-formatted when --json is active).
+ */
+function failCli(message, asJson) {
+    if (asJson) {
+        console.error(JSON.stringify({ error: message, exitCode: 2 }, null, 2));
+    } else {
+        console.error(message);
+    }
+    process.exit(2);
+}
+
+/**
+ * @purpose Resolves and validates CLI arguments, acquires auth token (owner for emulator, gcloud for prod), and runs executeAge61Backfill.
  */
 async function runCli() {
-    const args = new Set(process.argv.slice(2));
+    const rawArgs = process.argv.slice(2);
+    const args = new Set(rawArgs);
+    const asJson = args.has('--json');
+
+    const unknownFlags = rawArgs.filter(a => !ALLOWED_FLAGS.has(a));
+    if (unknownFlags.length > 0) {
+        failCli(`Unknown flag(s): ${unknownFlags.join(', ')}. Run with --help for usage.`, asJson);
+    }
+
+    if (args.has('--help')) {
+        console.log(CLI_USAGE);
+        process.exit(0);
+    }
+
+    const dryRun = args.has('--dry-run');
     const apply = args.has('--apply');
     const confirmProd = args.has('--confirm-prod');
+    const isProdFlag = args.has('--prod');
     const isEmulator = args.has('--emulator');
     const verifyOnly = args.has('--verify');
-    const asJson = args.has('--json');
+
+    if (dryRun && apply) {
+        failCli('Contradictory flags: --dry-run cannot be combined with --apply.', asJson);
+    }
+    if (isProdFlag && isEmulator) {
+        failCli('Contradictory flags: --prod cannot be combined with --emulator.', asJson);
+    }
 
     // Enforce prod write hard lock immediately before spawning gcloud or making any HTTP call
     if (apply && !isEmulator && !confirmProd) {
-        const payload = {
-            error: 'Refusing --prod --apply without --confirm-prod. Run --prod --dry-run first and obtain L4 approval.',
-            exitCode: 2
-        };
-        if (asJson) {
-            console.error(JSON.stringify(payload, null, 2));
-        } else {
-            console.error(payload.error);
-        }
-        process.exit(2);
+        failCli(
+            'Refusing --prod --apply without --confirm-prod. Run --prod --dry-run first and obtain L4 approval.',
+            asJson
+        );
     }
 
     const emulatorHost = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8088';

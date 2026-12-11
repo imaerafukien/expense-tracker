@@ -352,7 +352,7 @@ test('T3. Safety Guards: --prod --apply without --confirm-prod exits 2 with 0 HT
         );
         assert.strictEqual(requests.length, 0);
 
-        // CLI process exit code 2 check
+        // CLI process exit code 2 check (--prod --apply without --confirm-prod)
         let cliExitCode = 0;
         try {
             execFileSync(process.execPath, ['scripts/backfill-age-61.mjs', '--prod', '--apply'], {
@@ -363,12 +363,41 @@ test('T3. Safety Guards: --prod --apply without --confirm-prod exits 2 with 0 HT
             cliExitCode = err.status;
         }
         assert.strictEqual(cliExitCode, 2);
+
+        // CLI --help exits 0 with usage
+        const helpOut = execFileSync(process.execPath, ['scripts/backfill-age-61.mjs', '--help'], {
+            encoding: 'utf8',
+            stdio: 'pipe'
+        });
+        assert.match(helpOut, /Usage:.*backfill-age-61\.mjs/i);
+        assert.match(helpOut, /--confirm-prod/);
+
+        // CLI unknown/contradictory flags exit 2 with clear error message
+        for (const badArgs of [
+            ['--unknown-flag'],
+            ['--dry-run', '--apply', '--emulator'],
+            ['--prod', '--emulator']
+        ]) {
+            let badCode = 0;
+            let badStderr = '';
+            try {
+                execFileSync(process.execPath, ['scripts/backfill-age-61.mjs', ...badArgs], {
+                    encoding: 'utf8',
+                    stdio: 'pipe'
+                });
+            } catch (err) {
+                badCode = err.status;
+                badStderr = err.stderr || '';
+            }
+            assert.strictEqual(badCode, 2, `Expected exit code 2 for ${badArgs.join(' ')}`);
+            assert.ok(badStderr.trim().length > 0, `Expected error output for ${badArgs.join(' ')}`);
+        }
     } finally {
         server.close();
     }
 });
 
-test('T4. REST Round-Trip: dry-run (GET only) -> apply (PATCH/create guards) -> verify (0 violations) -> dry-run (14 noop)', async () => {
+test('T4. REST Round-Trip: dry-run (GET only) -> apply (POST :commit guards) -> verify (0 violations) -> dry-run (14 noop)', async () => {
     const pre = buildPreBackfillSnapshot();
     const store = new Map();
     for (const uid of [UID_NWS7, UID_LALR]) {
@@ -380,11 +409,72 @@ test('T4. REST Round-Trip: dry-run (GET only) -> apply (PATCH/create guards) -> 
     }
 
     const methodLog = [];
+    const commitWrites = [];
+    const docResourcePrefix = `projects/${PROD_PROJECT_ID}/databases/(default)/documents/`;
     const server = http.createServer((req, res) => {
         methodLog.push(req.method);
         const parsed = new URL(req.url, 'http://127.0.0.1');
-        const prefix = `/v1/projects/${PROD_PROJECT_ID}/databases/(default)/documents/`;
-        const relPath = decodeURIComponent(parsed.pathname.slice(prefix.length));
+        const prefix = `/v1/projects/${PROD_PROJECT_ID}/databases/(default)/documents`;
+
+        if (req.method === 'POST' && parsed.pathname === `${prefix}:commit`) {
+            let body = '';
+            req.on('data', chunk => { body += chunk; });
+            req.on('end', () => {
+                const json = JSON.parse(body || '{}');
+                assert.ok(Array.isArray(json.writes) && json.writes.length === 1, 'Expected single-write :commit payload');
+                const write = json.writes[0];
+                commitWrites.push(structuredClone(write));
+
+                const fullName = write.update?.name || '';
+                assert.ok(fullName.startsWith(docResourcePrefix), `Invalid resource name: ${fullName}`);
+                const relPath = fullName.slice(docResourcePrefix.length);
+                const segments = relPath.split('/').filter(Boolean);
+                assert.strictEqual(segments.length, 4);
+
+                const existing = store.get(relPath);
+                if (write.currentDocument?.exists === false) {
+                    if (existing) {
+                        res.writeHead(409, { 'Content-Type': 'application/json' });
+                        res.end(JSON.stringify({ error: { message: 'ALREADY_EXISTS' } }));
+                        return;
+                    }
+                    const created = makeRawDoc(segments[1], segments[2], segments[3], write.update.fields || {}, '2026-12-03T00:00:00.000Z');
+                    store.set(relPath, created);
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ writeResults: [{ updateTime: created.updateTime }] }));
+                    return;
+                }
+
+                if (!existing) {
+                    res.writeHead(404, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { message: 'NOT_FOUND' } }));
+                    return;
+                }
+                const expectedUpdateTime = write.currentDocument?.updateTime;
+                assert.ok(expectedUpdateTime, 'Expected currentDocument.updateTime on :commit patch');
+                if (existing.updateTime !== expectedUpdateTime) {
+                    res.writeHead(409, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { message: 'ABORTED updateTime mismatch' } }));
+                    return;
+                }
+                const fieldPaths = write.updateMask?.fieldPaths || [];
+                assert.ok(Array.isArray(fieldPaths) && fieldPaths.length > 0, 'Expected updateMask.fieldPaths on :commit patch');
+                const incomingFields = write.update?.fields || {};
+                for (const fp of fieldPaths) {
+                    if (Object.prototype.hasOwnProperty.call(incomingFields, fp)) {
+                        existing.fields[fp] = incomingFields[fp];
+                    } else {
+                        delete existing.fields[fp];
+                    }
+                }
+                existing.updateTime = '2026-12-03T00:00:00.000Z';
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ writeResults: [{ updateTime: existing.updateTime }] }));
+            });
+            return;
+        }
+
+        const relPath = decodeURIComponent(parsed.pathname.slice(`${prefix}/`.length));
         const segments = relPath.split('/').filter(Boolean);
 
         if (req.method === 'GET' && segments.length === 3) {
@@ -403,55 +493,8 @@ test('T4. REST Round-Trip: dry-run (GET only) -> apply (PATCH/create guards) -> 
             return;
         }
 
-        if (req.method === 'PATCH' && segments.length === 4) {
-            let body = '';
-            req.on('data', chunk => { body += chunk; });
-            req.on('end', () => {
-                const json = JSON.parse(body || '{}');
-                const existsParam = parsed.searchParams.get('currentDocument.exists');
-                const updateTimeParam = parsed.searchParams.get('currentDocument.updateTime');
-                const fieldPaths = parsed.searchParams.getAll('updateMask.fieldPaths');
-                const existing = store.get(relPath);
-
-                if (existsParam === 'false') {
-                    if (existing) {
-                        res.writeHead(409, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ error: { message: 'ALREADY_EXISTS' } }));
-                        return;
-                    }
-                    const created = makeRawDoc(segments[1], segments[2], segments[3], json.fields || {}, '2026-12-03T00:00:00.000Z');
-                    store.set(relPath, created);
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify(created));
-                    return;
-                }
-
-                if (!existing) {
-                    res.writeHead(404, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ error: { message: 'NOT_FOUND' } }));
-                    return;
-                }
-                if (updateTimeParam && existing.updateTime !== updateTimeParam) {
-                    res.writeHead(409, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ error: { message: 'ABORTED updateTime mismatch' } }));
-                    return;
-                }
-                for (const fp of fieldPaths) {
-                    if (json.fields && Object.prototype.hasOwnProperty.call(json.fields, fp)) {
-                        existing.fields[fp] = json.fields[fp];
-                    } else {
-                        delete existing.fields[fp];
-                    }
-                }
-                existing.updateTime = '2026-12-03T00:00:00.000Z';
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(existing));
-            });
-            return;
-        }
-
         res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: `Unhandled ${req.method} ${relPath}` } }));
+        res.end(JSON.stringify({ error: { message: `Unhandled ${req.method} ${parsed.pathname}` } }));
     });
 
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -473,7 +516,7 @@ test('T4. REST Round-Trip: dry-run (GET only) -> apply (PATCH/create guards) -> 
         assert.strictEqual(dry1.counts.create, 5);
         assert.strictEqual(dry1.counts.noop, 0);
 
-        // 2. Apply on emulator -> 14 writes
+        // 2. Apply on emulator -> 14 POST :commit writes with exact masks & preconditions
         methodLog.length = 0;
         const applied = await executeAge61Backfill({
             baseUrl,
@@ -483,9 +526,13 @@ test('T4. REST Round-Trip: dry-run (GET only) -> apply (PATCH/create guards) -> 
             isEmulator: true,
             verifyOnly: false
         });
-        assert.ok(methodLog.includes('PATCH'));
+        assert.ok(methodLog.includes('POST'));
+        assert.strictEqual(methodLog.includes('PATCH'), false);
         assert.strictEqual(applied.counts.patch, 9);
         assert.strictEqual(applied.counts.create, 5);
+        assert.strictEqual(commitWrites.length, 14);
+        assert.strictEqual(commitWrites.filter(w => w.currentDocument?.updateTime && w.updateMask?.fieldPaths?.length > 0).length, 9);
+        assert.strictEqual(commitWrites.filter(w => w.currentDocument?.exists === false).length, 5);
 
         // 3. Verify -> 0 violations, GET only
         methodLog.length = 0;
