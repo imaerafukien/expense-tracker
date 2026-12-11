@@ -1,11 +1,11 @@
 /**
- * @purpose Accessible Migration Tier M1 delete confirmation dialog for InvestmentLog entries,
- *          rendering deterministic L1/L2/L3/L5/modern-valuation reversal previews via buildInvestmentDeleteConfirmation()
+ * @purpose Accessible delete confirmation dialog for InvestmentLog entries,
+ *          rendering deterministic L1/L3/L5/modern-valuation reversal previews via buildInvestmentDeleteConfirmation()
  *          and executing atomic reversals through deleteInvestmentLog().
  *
  * @primitive InvestmentDeleteConfirmModal (Domain: EXP)
  * @invariant 1. Never computes reversal deltas inline; binds 1-to-1 to buildInvestmentDeleteConfirmation() and deleteInvestmentLog().
- * @invariant 2. Surfaces explicit warning/info banners for L2 legacy_linked and L5 audit-only valuations.
+ * @invariant 2. Surfaces explicit info banners for L5 audit-only valuations.
  * @sideEffects Calls deleteInvestmentLog() and surfaces inline Firestore/guard errors without swallowing them.
  */
 
@@ -102,9 +102,7 @@ export function InvestmentDeleteConfirmModal({
             ? 'is-valuation'
             : item.linkageState === 'bidirectionally_linked'
                 ? 'is-linked'
-                : item.linkageState === 'legacy_linked'
-                    ? 'is-legacy'
-                    : 'is-holding-only';
+                : 'is-holding-only';
 
     const formattedDate = item.date.toLocaleDateString('en-US', {
         month: 'short',

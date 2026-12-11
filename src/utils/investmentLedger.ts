@@ -1,14 +1,14 @@
 /**
- * @purpose Deep In-Process Investment Event Lifecycle, 8-Decimal Units, Legacy Classification,
- *          History Projection, and Home Ledger Guardrail Engine (AGE-47).
+ * @purpose Deep In-Process Investment Event Lifecycle, 8-Decimal Units, Linkage Classification,
+ *          History Projection, and Home Ledger Guardrail Engine (AGE-47, pruned in AGE-61).
  *          Centralizes pure validation, atomic create/edit/delete planning across holdings,
- *          leaf accounts, and reciprocal Home transactions, plus Migration Tier M1 legacy guards.
+ *          leaf accounts, and reciprocal Home transactions.
  *
  * @primitive InvestmentLedgerEngine (Domain: EXP)
  *
  * @invariant 1. Strict No Runtime Guess-Linking: missing FKs are never heuristically matched across collections.
  * @invariant 2. Holding quantity updates use deterministic 8-decimal rounding (roundQuantity8), never float increments.
- * @invariant 3. Legacy-linked logs (sourceAccountId without transactionId) mutate Holding + Log ONLY, never Account or Home.
+ * @invariant 3. Bidirectionally linked logs require both sourceAccountId and transactionId FKs.
  * @invariant 4. Transaction fees > 0 require a non-credit leaf account and emit a paired operating expense transaction.
  *
  * @sideEffects Pure calculations, classifications, and mutation plans; zero Firestore or DOM side effects.
@@ -263,7 +263,7 @@ function parsePreviewNumericValue(
 }
 
 /**
- * @purpose Classifies an InvestmentLog into its canonical Migration Tier M1 linkage state using persisted FKs only.
+ * @purpose Classifies an InvestmentLog into its canonical linkage state using persisted FKs only.
  *
  * @primitive InvestmentLogLinkageState (Domain: EXP)
  * @invariant Strictly deterministic from sourceAccountId and transactionId; never performs guess-linking.
@@ -272,13 +272,7 @@ function parsePreviewNumericValue(
 export function classifyInvestmentLogLinkage(
     log: Pick<InvestmentLog, 'sourceAccountId' | 'transactionId'>
 ): InvestmentLogLinkageState {
-    if (log.sourceAccountId && log.transactionId) {
-        return 'bidirectionally_linked';
-    }
-    if (log.sourceAccountId && !log.transactionId) {
-        return 'legacy_linked';
-    }
-    return 'holding_only';
+    return log.sourceAccountId && log.transactionId ? 'bidirectionally_linked' : 'holding_only';
 }
 
 /**
@@ -294,27 +288,15 @@ export function isInvestmentLinkedTransaction(
 }
 
 /**
- * @purpose Determines whether a Home Transaction is a pre-AGE-47 legacy 'Investments' row lacking an investmentLogId FK.
- *
- * @primitive Transaction (Domain: EXP)
- * @sideEffects Pure predicate; zero mutations.
- */
-export function isLegacyHomeInvestmentTransaction(
-    tx: Pick<Transaction, 'category' | 'investmentLogId'> | null | undefined
-): boolean {
-    return Boolean(tx && tx.category === 'Investments' && !tx.investmentLogId);
-}
-
-/**
- * @purpose Determines whether a Home Transaction represents a modern or legacy investment entry whose structural fields are protected.
+ * @purpose Determines whether a Home Transaction represents a bidirectionally linked investment entry whose structural fields are protected.
  *
  * @primitive Transaction (Domain: EXP)
  * @sideEffects Pure predicate; zero mutations.
  */
 export function isInvestmentProtectedTransaction(
-    tx: Pick<Transaction, 'category' | 'investmentLogId'> | null | undefined
+    tx: Pick<Transaction, 'investmentLogId'> | null | undefined
 ): boolean {
-    return isInvestmentLinkedTransaction(tx) || isLegacyHomeInvestmentTransaction(tx);
+    return isInvestmentLinkedTransaction(tx);
 }
 
 /**
@@ -1111,7 +1093,6 @@ export interface InvestmentLogEditPlan {
     holdingUpdate: PlannedHoldingUpdate;
     accountDeltas: PlannedAccountDelta[];
     txMutations: PlannedTransactionMutation[];
-    legacyNotice?: InvestmentLegacyNotice;
 }
 
 /**
@@ -1146,12 +1127,11 @@ function computeNetHoldingUpdateForEdit(
 
 /**
  * @purpose Plans an atomic edit reconciliation for an existing InvestmentLog across Holding, Accounts, and Home Transactions,
- *          strictly enforcing Migration Tier M1 legacy-linked guardrails and zero float/balance drift.
+ *          conserving zero float/balance drift.
  *
  * @primitive InvestmentLog (Domain: EXP)
  * @invariant 1. Valuation updates cannot be edited in-place.
- * @invariant 2. Legacy-linked logs (L2) block changing sourceAccountId, type, or fee and emit zero account/tx mutations.
- * @invariant 3. Reconciles fee 0 <-> >0, account swaps A -> B, event type flips, and link <-> unlink conservation.
+ * @invariant 2. Reconciles fee 0 <-> >0, account swaps A -> B, event type flips, and link <-> unlink conservation.
  * @sideEffects Pure planning calculation; zero mutations.
  */
 export function planInvestmentLogEdit(
@@ -1168,68 +1148,7 @@ export function planInvestmentLogEdit(
     const holdingName = currentHolding.name?.trim() || newSanitized.holdingName || oldLog.holdingName;
     const oldEff = computeHoldingEffect(oldLog);
 
-    if (previousLinkageState === 'legacy_linked') {
-        if ((newSanitized.sourceAccountId || '') !== (oldLog.sourceAccountId || '')) {
-            throw new Error(
-                'Cannot change or unlink the linked account on a pre-upgrade legacy investment event. Keep the current account to update holding figures, or delete and re-record cleanly.'
-            );
-        }
-        if (newSanitized.type !== oldLog.type) {
-            throw new Error(
-                'Cannot change the event type on a pre-upgrade legacy investment event. Delete and re-record cleanly instead.'
-            );
-        }
-        if (Math.abs(roundCurrency2(newSanitized.fee) - roundCurrency2(oldLog.fee || 0)) >= 0.01) {
-            throw new Error(
-                'Cannot modify the transaction fee on a pre-upgrade legacy investment event because its Home fee transaction is not linked.'
-            );
-        }
-
-        const holdingUpdate = computeNetHoldingUpdateForEdit(
-            oldEff,
-            {
-                type: newSanitized.type,
-                amount: newSanitized.amount,
-                quantityDelta: newSanitized.quantityDelta,
-                reinvestIntoValue: false
-            },
-            currentHolding
-        );
-
-        const logUpdates: Partial<Omit<InvestmentLog, 'id' | 'createdAt'>> = {
-            holdingName,
-            amount: roundCurrency2(newSanitized.amount),
-            quantityDelta: newSanitized.quantityDelta,
-            unitPrice: newSanitized.unitPrice,
-            date: newSanitized.date,
-            note: newSanitized.note
-        };
-
-        const logClearFields: string[] = [];
-        for (const field of ['quantityDelta', 'unitPrice', 'note'] as const) {
-            if (oldLog[field] !== undefined && logUpdates[field] === undefined) {
-                logClearFields.push(field);
-            }
-        }
-
-        return {
-            previousLinkageState,
-            nextLinkageState: 'legacy_linked',
-            logUpdates,
-            logClearFields,
-            holdingUpdate,
-            accountDeltas: [],
-            txMutations: [],
-            legacyNotice: {
-                code: 'LEGACY_LINKED_EDIT',
-                severity: 'warning',
-                title: 'Legacy Linked Event Updated',
-                message: 'Holding figures were updated, but your bank account balance and pre-upgrade Home transaction were left untouched. Adjust the old Home row separately if the cash amount changed.'
-            }
-        };
-    }
-
-    // Branch 2: holding_only or bidirectionally_linked
+    // holding_only or bidirectionally_linked
     const holdingUpdate = computeNetHoldingUpdateForEdit(
         oldEff,
         {
@@ -1577,21 +1496,6 @@ export function planInvestmentLogDelete(
         };
     }
 
-    if (linkageState === 'legacy_linked') {
-        return {
-            linkageState,
-            holdingUpdate,
-            deleteTransactionIds: [],
-            affectsHoldingValue,
-            legacyNotice: {
-                code: 'LEGACY_LINKED_DELETE',
-                severity: 'warning',
-                title: 'Legacy Linked Event Deleted',
-                message: 'Holding figures were reversed, while your bank account balance and pre-upgrade Home transaction were preserved to prevent double-refund.'
-            }
-        };
-    }
-
     // bidirectionally_linked
     const oldPrincipalType: 'income' | 'expense' = oldLog.type === 'contribution' ? 'expense' : 'income';
     const revPrincipal = options.principalTxExists !== false
@@ -1777,7 +1681,7 @@ export interface ProjectedInvestmentHistoryItem {
     sourceAccountId?: string;
     sourceAccountName?: string;
     linkageState: InvestmentLogLinkageState;
-    syncBadgeLabel: 'Synced to Home' | 'Legacy Sync' | 'Holding Only' | 'Valuation';
+    syncBadgeLabel: 'Synced to Home' | 'Holding Only' | 'Valuation';
     isLatestValueAffectingLog: boolean;
     capabilities: {
         canEdit: boolean;
@@ -1789,7 +1693,6 @@ export interface ProjectedInvestmentHistoryItem {
         deleteReversesHoldingValue: boolean;
         editDisabledReason?: string;
     };
-    legacyNotice?: InvestmentLegacyNotice;
 }
 
 /**
@@ -1912,9 +1815,7 @@ export function projectInvestmentHistory(
             ? 'Valuation'
             : linkageState === 'bidirectionally_linked'
                 ? 'Synced to Home'
-                : linkageState === 'legacy_linked'
-                    ? 'Legacy Sync'
-                    : 'Holding Only';
+                : 'Holding Only';
 
         const amount = roundCurrency2(log.amount || 0);
         const fee = isValuation ? 0 : roundCurrency2(log.fee || 0);
@@ -1946,16 +1847,6 @@ export function projectInvestmentHistory(
                 : undefined;
 
         const impliedUnitPrice = log.unitPrice ?? computeImpliedUnitPrice(amount, log.quantityDelta);
-
-        const legacyNotice: InvestmentLegacyNotice | undefined =
-            !isValuation && linkageState === 'legacy_linked'
-                ? {
-                    code: 'LEGACY_LINKED_LOG',
-                    severity: 'info',
-                    title: 'Pre-Upgrade Legacy Sync',
-                    message: 'This event was recorded before bidirectional Home sync. Editing or deleting it updates the holding only and leaves your bank balance and old Home transaction untouched.'
-                }
-                : undefined;
 
         const editDisabledReason = isValuation
             ? 'Valuation updates are point-in-time snapshots and cannot be edited. Record a new valuation update instead.'
@@ -1990,15 +1881,14 @@ export function projectInvestmentHistory(
             isLatestValueAffectingLog,
             capabilities: {
                 canEdit: !isValuation && holdingExists,
-                canEditAccountLink: !isValuation && linkageState !== 'legacy_linked',
-                canEditType: !isValuation && linkageState !== 'legacy_linked',
-                canEditFee: !isValuation && linkageState !== 'legacy_linked',
+                canEditAccountLink: !isValuation,
+                canEditType: !isValuation,
+                canEditFee: !isValuation,
                 canDelete: true,
                 deleteReversesAccount: !isValuation && linkageState === 'bidirectionally_linked',
                 deleteReversesHoldingValue,
                 ...(editDisabledReason ? { editDisabledReason } : {})
-            },
-            ...(legacyNotice ? { legacyNotice } : {})
+            }
         });
     }
 
@@ -2239,12 +2129,11 @@ function buildHoldingReversalImpactBullet(
 }
 
 /**
- * @purpose Builds an unambiguous, M1-compliant delete confirmation model matching planInvestmentLogDelete() semantics 1-to-1.
+ * @purpose Builds an unambiguous delete confirmation model matching planInvestmentLogDelete() semantics 1-to-1.
  *
  * @primitive InvestmentLog (Domain: EXP)
- * @invariant 1. L2 (legacy_linked) always emits a severity:'warning' legacyBanner stating Account.balance & old Home tx remain untouched.
- * @invariant 2. L5 or superseded/drifted valuation_update always emits a severity:'info' legacyBanner stating holding.currentValue remains untouched.
- * @invariant 3. L3 (bidirectionally_linked) explicitly lists paired Home principal (+ fee if > 0) deletion and leaf account reversal.
+ * @invariant 1. Superseded/drifted/audit-only valuation_update always emits a severity:'info' legacyBanner stating holding.currentValue remains untouched.
+ * @invariant 2. L3 (bidirectionally_linked) explicitly lists paired Home principal (+ fee if > 0) deletion and leaf account reversal.
  * @sideEffects Pure formatting; zero mutations.
  */
 export function buildInvestmentDeleteConfirmation(
@@ -2287,23 +2176,6 @@ export function buildInvestmentDeleteConfirmation(
 
     const holdingBullet = buildHoldingReversalImpactBullet(item, currentHolding);
     const accountLabel = item.sourceAccountName || 'linked account';
-
-    if (item.linkageState === 'legacy_linked') {
-        return {
-            title: 'Delete Pre-Upgrade Legacy Event?',
-            confirmLabel: 'Delete Holding Log Only',
-            tone: 'warning',
-            legacyBanner: {
-                severity: 'warning',
-                title: 'Pre-Upgrade Legacy Sync — Account Not Reversed',
-                message: `Deleting this log reverses ${item.holdingName} holding figures only. Your bank account (${accountLabel}) balance and pre-upgrade Home transaction will NOT be modified to prevent double-refund.`
-            },
-            impactBullets: [
-                holdingBullet,
-                `Bank account (${accountLabel}) and pre-upgrade Home row remain untouched.`
-            ]
-        };
-    }
 
     if (item.linkageState === 'bidirectionally_linked') {
         const accountBullet = item.type === 'contribution'

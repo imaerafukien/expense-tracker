@@ -9,7 +9,6 @@
  * @invariant 1. Investment logs linked to accounts must target non-credit leaf accounts; group headers and credit cards are rejected.
  * @invariant 2. Renaming a category cascades atomically across all associated holding documents.
  * @invariant 3. Bidirectional logs pre-allocate reciprocal FKs inside runTransaction and perform all reads strictly before all writes.
- * @invariant 4. Legacy-linked logs (L2: sourceAccountId without transactionId) never mutate Account.balance or Home transactions.
  *
  * @sideEffects Commits writeBatch and runTransaction operations across `investments`, `investment_categories`, `investment_logs`, `accounts`, and `transactions`.
  *
@@ -661,12 +660,11 @@ export const recordInvestmentLog = async (
 
 /**
  * @purpose Atomically updates an existing InvestmentLog and reconciles Holding balances/units,
- *          leaf Account(s), and paired Home transaction(s) while enforcing Migration Tier M1 legacy-linked guards.
+ *          leaf Account(s), and paired Home transaction(s).
  *
  * @primitive InvestmentLog (Domain: EXP)
  * @invariant 1. All reads precede all writes inside runTransaction.
- * @invariant 2. Legacy-linked logs (L2) mutate Holding + Log ONLY and reject account/type/fee changes.
- * @invariant 3. Bidirectional logs reconcile fee 0 <-> >0, account swaps A -> B, and link <-> unlink atomically.
+ * @invariant 2. Bidirectional logs reconcile fee 0 <-> >0, account swaps A -> B, event type flips, and link <-> unlink atomically.
  * @sideEffects Queries `accounts` for child-account check and commits atomic runTransaction across `investment_logs`, `investments`, `accounts`, and `transactions`.
  */
 export const updateInvestmentLog = async (
@@ -677,24 +675,15 @@ export const updateInvestmentLog = async (
     try {
         const candidateAccountId = updates.sourceAccountId?.trim();
         if (candidateAccountId) {
-            const preSnap = await getDoc(doc(db, 'users', userId, 'investment_logs', logId));
-            const preLog = preSnap.exists() ? hydrateInvestmentLog(preSnap) : null;
-            const isUnchangedLegacyLinked = Boolean(
-                preLog &&
-                classifyInvestmentLogLinkage(preLog) === 'legacy_linked' &&
-                candidateAccountId === (preLog.sourceAccountId || '')
+            const childCheckQuery = query(
+                collection(db, 'users', userId, 'accounts'),
+                where('parentAccountId', '==', candidateAccountId)
             );
-            if (!isUnchangedLegacyLinked) {
-                const childCheckQuery = query(
-                    collection(db, 'users', userId, 'accounts'),
-                    where('parentAccountId', '==', candidateAccountId)
+            const childCheckSnap = await getDocs(childCheckQuery);
+            if (!childCheckSnap.empty) {
+                throw new Error(
+                    'Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.'
                 );
-                const childCheckSnap = await getDocs(childCheckQuery);
-                if (!childCheckSnap.empty) {
-                    throw new Error(
-                        'Double-Entry Invariant Violation: Cannot link investment log to an account group header. Select a leaf account.'
-                    );
-                }
             }
         }
 
@@ -719,12 +708,6 @@ export const updateInvestmentLog = async (
                 ? (updates.sourceAccountId?.trim() || undefined)
                 : oldLog.sourceAccountId;
 
-            if (oldLinkageState === 'legacy_linked' && (nextSourceAccountId || '') !== (oldLog.sourceAccountId || '')) {
-                throw new Error(
-                    'Cannot change or unlink the linked account on a pre-upgrade legacy investment event. Keep the current account to update holding figures, or delete and re-record cleanly.'
-                );
-            }
-
             const accountSnapMap = new Map<string, DocumentSnapshot>();
             const readAccountSnap = async (accId?: string) => {
                 if (!accId || accountSnapMap.has(accId)) return;
@@ -735,7 +718,7 @@ export const updateInvestmentLog = async (
             if (oldLinkageState === 'bidirectionally_linked' && oldLog.sourceAccountId) {
                 await readAccountSnap(oldLog.sourceAccountId);
             }
-            if (oldLinkageState !== 'legacy_linked' && nextSourceAccountId) {
+            if (nextSourceAccountId) {
                 await readAccountSnap(nextSourceAccountId);
             }
 
@@ -752,7 +735,7 @@ export const updateInvestmentLog = async (
             }
 
             // Validate merged raw input against fresh account & holding snapshots
-            const newAccSnap = oldLinkageState !== 'legacy_linked' && nextSourceAccountId
+            const newAccSnap = nextSourceAccountId
                 ? accountSnapMap.get(nextSourceAccountId)
                 : undefined;
             const newAccData = newAccSnap ? assertNonCreditLeafAccountSnap(newAccSnap) : undefined;
@@ -856,8 +839,7 @@ export const updateInvestmentLog = async (
 
             return {
                 logId,
-                linkageState: editPlan.nextLinkageState,
-                ...(editPlan.legacyNotice ? { legacyNotice: editPlan.legacyNotice } : {})
+                linkageState: editPlan.nextLinkageState
             };
         });
     } catch (err) {
@@ -868,12 +850,11 @@ export const updateInvestmentLog = async (
 
 /**
  * @purpose Atomically deletes an InvestmentLog and reverses its holding, leaf account, and paired Home transaction effects
- *          according to Migration Tier M1 legacy rules and stale-tab existence checks.
+ *          with stale-tab existence checks.
  *
  * @primitive InvestmentLog (Domain: EXP)
- * @invariant 1. Legacy-linked logs (L2) reverse Holding + Log ONLY and never touch Account.balance or Home transactions.
- * @invariant 2. Valuation logs reverse holding.currentValue ONLY when strictly latest and currentValue matches log.amount.
- * @invariant 3. Bidirectional account refunds are gated per leg on transaction existence inside runTransaction.
+ * @invariant 1. Valuation logs reverse holding.currentValue ONLY when strictly latest and currentValue matches log.amount.
+ * @invariant 2. Bidirectional account refunds are gated per leg on transaction existence inside runTransaction.
  * @sideEffects Reads log/holding/account/transaction docs and commits atomic runTransaction deletes/updates.
  */
 export const deleteInvestmentLog = async (

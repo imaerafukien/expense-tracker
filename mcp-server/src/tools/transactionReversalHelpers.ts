@@ -375,13 +375,13 @@ export function isTransferFeeLeg(
 }
 
 /**
- * @purpose Returns true if a transaction is linked to an investment log or is a legacy 'Investments' entry.
+ * @purpose Returns true if a transaction is linked to an investment log via investmentLogId.
  */
 export function isInvestmentProtectedTransaction(
     tx?: { category?: string; investmentLogId?: string } | null
 ): boolean {
     if (!tx) return false;
-    return Boolean(tx.investmentLogId) || tx.category === 'Investments';
+    return Boolean(tx.investmentLogId);
 }
 
 /**
@@ -395,7 +395,7 @@ export function isEscrowLinkedTransaction(
 }
 
 /**
- * @purpose Enforces structural immutability on Home updates targeting modern investment-linked or legacy 'Investments' transactions.
+ * @purpose Enforces structural immutability on Home updates targeting investment-linked transactions.
  * @invariant Permits notes/note edits; blocks type, amount (>0.005), accountId, toAccountId, category, categoryId, merchant, calendar date, and categorySplits.
  */
 export function assertSafeInvestmentTransactionUpdate(
@@ -898,7 +898,7 @@ export function planInvestmentLogDelete(
         isLatestValueAffectingLog?: boolean;
     } = {}
 ): {
-    linkageState: 'bidirectionally_linked' | 'legacy_linked' | 'holding_only';
+    linkageState: 'bidirectionally_linked' | 'holding_only';
     holdingUpdate: {
         hasChanges: boolean;
         totalInvested?: number;
@@ -911,9 +911,7 @@ export function planInvestmentLogDelete(
     const linkageState =
         oldLog.sourceAccountId && oldLog.transactionId
             ? 'bidirectionally_linked'
-            : oldLog.sourceAccountId && !oldLog.transactionId
-                ? 'legacy_linked'
-                : 'holding_only';
+            : 'holding_only';
 
     if (oldLog.type === 'valuation_update') {
         const canReverseValuation = Boolean(

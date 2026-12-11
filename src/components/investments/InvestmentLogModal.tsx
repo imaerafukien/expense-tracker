@@ -1,17 +1,15 @@
 /**
  * @purpose Cohesive Create & Edit modal for investment capital events (contribution, dividend, withdrawal),
- *          supporting 8-decimal unit inputs (#56), DRIP dividend reinvestment, live net-impact & unit price previews,
- *          and Migration Tier M1 legacy_linked field locking.
+ *          supporting 8-decimal unit inputs (#56), DRIP dividend reinvestment, and live net-impact & unit price previews.
  *
  * @primitive InvestmentLogModal (Domain: EXP)
  * @invariant 1. Passes unsigned magnitude Math.abs(sanitized.quantityDelta) to recordInvestmentLog and updateInvestmentLog.
- * @invariant 2. Omits context.accounts on L2 legacy_linked edits so deleted historical accounts do not block edits.
- * @invariant 3. Never duplicates accounting math; delegates validation and net previews to investmentLedger.ts.
+ * @invariant 2. Never duplicates accounting math; delegates validation and net previews to investmentLedger.ts.
  * @sideEffects Calls recordInvestmentLog, updateInvestmentLog, addCategory, and writeCachedDefaultAccountId.
  */
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { X, Lock, AlertTriangle } from 'lucide-react';
+import { X } from 'lucide-react';
 
 import {
     recordInvestmentLog,
@@ -25,7 +23,6 @@ import type { InvestmentHolding, InvestmentLog } from '../../types/accounting';
 import {
     DEFAULT_INVESTMENT_FEE_CATEGORY,
     RESERVED_NON_OPERATING_CATEGORIES,
-    classifyInvestmentLogLinkage,
     formatInvestmentLogNetPreview,
     formatQuantity8,
     resolveInvestmentFeeCategory,
@@ -85,10 +82,6 @@ export function InvestmentLogModal({
 
     const hydratedKeyRef = useRef<string | null>(null);
 
-    const isLegacyLinkedEdit = Boolean(
-        editingLog && classifyInvestmentLogLinkage(editingLog) === 'legacy_linked'
-    );
-
     const nonCreditLeafAccounts = useMemo(
         () => accounts.filter(a => a.type !== 'credit' && isTransactableLeafAccount(a, accounts)),
         [accounts]
@@ -114,13 +107,13 @@ export function InvestmentLogModal({
         ) {
             baseOptions.push({
                 id: editingLog.sourceAccountId,
-                label: editingLog.sourceAccountName || 'Deleted Account (Legacy)',
-                sublabel: isLegacyLinkedEdit ? 'Pre-upgrade linked account' : 'Deleted linked account'
+                label: editingLog.sourceAccountName || 'Deleted Account',
+                sublabel: 'Deleted linked account'
             });
         }
 
         return baseOptions;
-    }, [accounts, editingLog, isLegacyLinkedEdit]);
+    }, [accounts, editingLog]);
 
     const feeCategoryOptions = useMemo<ComboboxOption[]>(() => {
         const flattened = flattenCategoryTree(
@@ -227,12 +220,7 @@ export function InvestmentLogModal({
         [nonCreditLeafAccounts, logAccountId]
     );
 
-    const effectiveAccountName = useMemo(() => {
-        if (isLegacyLinkedEdit && editingLog) {
-            return editingLog.sourceAccountName || selectedLogAccount?.name || undefined;
-        }
-        return selectedLogAccount?.name;
-    }, [isLegacyLinkedEdit, editingLog, selectedLogAccount]);
+    const effectiveAccountName = selectedLogAccount?.name;
 
     const hasLinkedLogAccount = Boolean(logAccountId.trim());
     const parsedLogFee = useMemo(() => {
@@ -240,7 +228,7 @@ export function InvestmentLogModal({
         return resolved !== null && resolved > 0 ? resolved : 0;
     }, [logFee]);
 
-    const showFeeCategoryPicker = !isLegacyLinkedEdit && hasLinkedLogAccount && parsedLogFee > 0;
+    const showFeeCategoryPicker = hasLinkedLogAccount && parsedLogFee > 0;
 
     const availableUnitsForWithdrawal = useMemo(() => {
         if (!holding) return 0;
@@ -253,15 +241,14 @@ export function InvestmentLogModal({
         () => formatInvestmentLogNetPreview({
             type: logType,
             amount: logAmount,
-            fee: isLegacyLinkedEdit ? 0 : (hasLinkedLogAccount ? logFee : 0),
-            accountName: isLegacyLinkedEdit ? undefined : effectiveAccountName,
+            fee: hasLinkedLogAccount ? logFee : 0,
+            accountName: effectiveAccountName,
             feeCategory: logFeeCategory,
             quantityDelta: logQuantity,
             holdingSymbol: holding?.symbol,
-            reinvestIntoValue: isLegacyLinkedEdit ? false : logReinvestIntoValue
+            reinvestIntoValue: logReinvestIntoValue
         }),
         [
-            isLegacyLinkedEdit,
             logType,
             logAmount,
             hasLinkedLogAccount,
@@ -305,46 +292,33 @@ export function InvestmentLogModal({
         e.preventDefault();
         if (!userId || !holding.id || isSaving) return;
 
-        const effectiveType = isLegacyLinkedEdit && editingLog && editingLog.type !== 'valuation_update'
-            ? editingLog.type
-            : logType;
-        const effectiveFee = isLegacyLinkedEdit && editingLog
-            ? (editingLog.fee ?? 0)
-            : (hasLinkedLogAccount ? logFee : '0');
-        const effectiveSourceAccountId = isLegacyLinkedEdit && editingLog
-            ? (editingLog.sourceAccountId || undefined)
-            : (logAccountId.trim() || undefined);
-        const effectiveSourceAccountName = isLegacyLinkedEdit && editingLog
-            ? editingLog.sourceAccountName
-            : selectedLogAccount?.name;
-        const effectiveFeeCat = isLegacyLinkedEdit && editingLog
-            ? editingLog.feeCategory
-            : (showFeeCategoryPicker ? logFeeCategory : undefined);
-        const effectiveFeeCatId = isLegacyLinkedEdit && editingLog
-            ? editingLog.feeCategoryId
-            : (showFeeCategoryPicker ? (logFeeCategoryId || undefined) : undefined);
-        const effectiveReinvest = !isLegacyLinkedEdit && effectiveType === 'dividend' && logReinvestIntoValue;
+        const effectiveFee = hasLinkedLogAccount ? logFee : '0';
+        const effectiveSourceAccountId = logAccountId.trim() || undefined;
+        const effectiveSourceAccountName = selectedLogAccount?.name;
+        const effectiveFeeCat = showFeeCategoryPicker ? logFeeCategory : undefined;
+        const effectiveFeeCatId = showFeeCategoryPicker ? (logFeeCategoryId || undefined) : undefined;
+        const effectiveReinvest = logType === 'dividend' && logReinvestIntoValue;
 
         const validation = validateInvestmentLogInput(
             {
                 userId,
                 holdingId: holding.id,
                 holdingName: holding.name,
-                type: effectiveType,
+                type: logType,
                 amount: logAmount,
                 fee: effectiveFee,
                 feeCategory: effectiveFeeCat,
                 feeCategoryId: effectiveFeeCatId,
                 sourceAccountId: effectiveSourceAccountId,
                 sourceAccountName: effectiveSourceAccountName,
-                accountType: isLegacyLinkedEdit ? undefined : selectedLogAccount?.type,
+                accountType: selectedLogAccount?.type,
                 quantityDelta: logQuantity,
                 reinvestIntoValue: effectiveReinvest,
                 date: logDate,
                 note: logNote
             },
             {
-                accounts: isLegacyLinkedEdit ? undefined : accounts,
+                accounts,
                 categories: ledgerCategories,
                 currentHolding: holding,
                 previousLog: editingLog ?? undefined
@@ -370,35 +344,20 @@ export function InvestmentLogModal({
                 const result = await updateInvestmentLog(
                     userId,
                     editingLog.id,
-                    isLegacyLinkedEdit
-                        ? {
-                            holdingName: sanitized.holdingName,
-                            type: editingLog.type,
-                            amount: sanitized.amount,
-                            fee: editingLog.fee ?? 0,
-                            feeCategory: editingLog.feeCategory,
-                            feeCategoryId: editingLog.feeCategoryId,
-                            sourceAccountId: editingLog.sourceAccountId,
-                            sourceAccountName: editingLog.sourceAccountName,
-                            quantityDelta: unsignedQuantity,
-                            reinvestIntoValue: false,
-                            date: sanitized.date,
-                            note: sanitized.note
-                        }
-                        : {
-                            holdingName: sanitized.holdingName,
-                            type: sanitized.type,
-                            amount: sanitized.amount,
-                            fee: sanitized.fee,
-                            feeCategory: sanitized.feeCategory,
-                            feeCategoryId: sanitized.feeCategoryId,
-                            sourceAccountId: sanitized.sourceAccountId,
-                            sourceAccountName: sanitized.sourceAccountName,
-                            quantityDelta: unsignedQuantity,
-                            reinvestIntoValue: sanitized.reinvestIntoValue,
-                            date: sanitized.date,
-                            note: sanitized.note
-                        }
+                    {
+                        holdingName: sanitized.holdingName,
+                        type: sanitized.type,
+                        amount: sanitized.amount,
+                        fee: sanitized.fee,
+                        feeCategory: sanitized.feeCategory,
+                        feeCategoryId: sanitized.feeCategoryId,
+                        sourceAccountId: sanitized.sourceAccountId,
+                        sourceAccountName: sanitized.sourceAccountName,
+                        quantityDelta: unsignedQuantity,
+                        reinvestIntoValue: sanitized.reinvestIntoValue,
+                        date: sanitized.date,
+                        note: sanitized.note
+                    }
                 );
                 onSaved(result);
             } else {
@@ -434,8 +393,7 @@ export function InvestmentLogModal({
         }
     };
 
-    const isAccountDisabled = isLegacyLinkedEdit;
-    const isFeeDisabled = isLegacyLinkedEdit || !hasLinkedLogAccount || (logType === 'dividend' && logReinvestIntoValue);
+    const isFeeDisabled = !hasLinkedLogAccount || (logType === 'dividend' && logReinvestIntoValue);
 
     return (
         <div
@@ -468,18 +426,6 @@ export function InvestmentLogModal({
                 </div>
 
                 <form onSubmit={handleSubmit} className="inv-form" noValidate>
-                    {isLegacyLinkedEdit && editingLog && (
-                        <div className="inv-legacy-notice-banner is-warning" role="status">
-                            <AlertTriangle size={16} className="inv-notice-icon" aria-hidden="true" />
-                            <div className="inv-notice-body">
-                                <strong>Pre-Upgrade Legacy Sync — Holding-Only Edit</strong>
-                                <p>
-                                    Event type, linked account ({editingLog.sourceAccountName || 'Account'}), and transaction fee are locked because this event predates bidirectional Home sync. Saving updates holding figures only and leaves your bank balance and old Home transaction untouched.
-                                </p>
-                            </div>
-                        </div>
-                    )}
-
                     {logError && (
                         <div className="inv-form-error" role="alert">
                             {logError}
@@ -487,13 +433,10 @@ export function InvestmentLogModal({
                     )}
 
                     <div className="form-group-inv">
-                        <label htmlFor="inv-log-type">
-                            Event Type {isLegacyLinkedEdit && <Lock size={12} className="inv-lock-inline" aria-hidden="true" />}
-                        </label>
+                        <label htmlFor="inv-log-type">Event Type</label>
                         <select
                             id="inv-log-type"
                             value={logType}
-                            disabled={isLegacyLinkedEdit}
                             onChange={e => {
                                 const nextType = e.target.value as 'contribution' | 'withdrawal' | 'dividend';
                                 setLogType(nextType);
@@ -525,12 +468,10 @@ export function InvestmentLogModal({
                             />
                         </div>
                         <div className="form-group-inv">
-                            <label htmlFor="inv-log-fee">
-                                Fee (PHP) {isLegacyLinkedEdit && <Lock size={12} className="inv-lock-inline" aria-hidden="true" />}
-                            </label>
+                            <label htmlFor="inv-log-fee">Fee (PHP)</label>
                             <MathNumericInput
                                 id="inv-log-fee"
-                                value={isLegacyLinkedEdit ? logFee : (hasLinkedLogAccount ? logFee : '0')}
+                                value={hasLinkedLogAccount ? logFee : '0'}
                                 onChange={(val) => {
                                     setLogFee(val);
                                     setLogError(null);
@@ -587,7 +528,7 @@ export function InvestmentLogModal({
                         </p>
                     )}
 
-                    {logType === 'dividend' && !isLegacyLinkedEdit && (
+                    {logType === 'dividend' && (
                         <label className="inv-reinvest-toggle" htmlFor="inv-log-reinvest">
                             <input
                                 id="inv-log-reinvest"
@@ -614,12 +555,10 @@ export function InvestmentLogModal({
                                 : logType === 'dividend'
                                 ? 'Deposit into Account'
                                 : 'Linked Account (Optional)'}
-                            {isLegacyLinkedEdit && <Lock size={12} className="inv-lock-inline" aria-hidden="true" />}
                         </label>
                         <Combobox
                             id="inv-log-account"
                             value={logAccountId}
-                            isDisabled={isAccountDisabled}
                             onChange={(val) => {
                                 setLogAccountId(val);
                                 if (val) {
@@ -632,10 +571,10 @@ export function InvestmentLogModal({
                             options={logAccountOptions}
                             placeholder="-- No Account Sync --"
                             hasCreateAction={false}
-                            isClearable={!isLegacyLinkedEdit}
+                            isClearable={true}
                             ariaLabel="Linked Leaf Account"
                         />
-                        {!hasLinkedLogAccount && !isLegacyLinkedEdit && !(logType === 'dividend' && logReinvestIntoValue) && (
+                        {!hasLinkedLogAccount && !(logType === 'dividend' && logReinvestIntoValue) && (
                             <p className="inv-fee-helper-text">
                                 Link a leaf account above to sync cash &amp; fees with Home.
                             </p>
@@ -689,16 +628,12 @@ export function InvestmentLogModal({
                         </div>
                     )}
 
-                    <div className={`inv-net-impact-banner is-${isLegacyLinkedEdit ? 'none' : logNetPreview.direction}`} aria-live="polite">
+                    <div className={`inv-net-impact-banner is-${logNetPreview.direction}`} aria-live="polite">
                         <div className="inv-net-impact-summary">
-                            {isLegacyLinkedEdit
-                                ? `Legacy holding-only edit — ${effectiveAccountName || 'linked account'} balance & old Home row will not change`
-                                : logNetPreview.summaryText}
+                            {logNetPreview.summaryText}
                         </div>
                         <div className="inv-net-impact-detail">
-                            {isLegacyLinkedEdit
-                                ? 'Saving updates holding figures only (adjust your pre-upgrade Home transaction separately if cash changed).'
-                                : logNetPreview.detailText}
+                            {logNetPreview.detailText}
                         </div>
                         {logNetPreview.unitPreviewText && (
                             <div className="inv-net-impact-units">{logNetPreview.unitPreviewText}</div>

@@ -17,7 +17,6 @@ import {
     computeImpliedUnitPrice,
     classifyInvestmentLogLinkage,
     isInvestmentLinkedTransaction,
-    isLegacyHomeInvestmentTransaction,
     isInvestmentProtectedTransaction,
     formatInvestmentTransactionDetails,
     validateInvestmentLogInput,
@@ -146,244 +145,38 @@ test('T1. Named Legacy State L1 (holding_only): Read, Edit (unlinked & upgrade t
     assert.deepStrictEqual(delPlan.deleteTransactionIds, []);
 });
 
-test('T2. Named Legacy State L2 (legacy_linked): Read capabilities & guarded Edit (never touches Account or Home tx)', () => {
-    const holding = {
-        id: 'h_mp2',
-        userId: 'u1',
-        name: 'Pag-IBIG MP2',
-        categoryId: 'cat_inv_1',
-        categoryName: 'Savings',
-        institution: 'Pag-IBIG Fund',
-        totalInvested: 20000,
-        currentValue: 22000
-    };
-
-    const legacyLog = {
-        id: 'l_leg',
-        userId: 'u1',
-        holdingId: 'h_mp2',
-        holdingName: 'Pag-IBIG MP2',
-        type: 'contribution',
-        amount: 10000,
-        fee: 50,
-        feeCategory: 'Transaction Fees',
-        sourceAccountId: 'acc_bpi',
-        sourceAccountName: 'BPI Personal',
-        transactionId: undefined,
-        date: new Date('2026-09-15T10:00:00Z'),
-        createdAt: new Date('2026-09-15T10:00:00Z')
-    };
-
-    assert.strictEqual(classifyInvestmentLogLinkage(legacyLog), 'legacy_linked');
-
-    // Read
-    const history = projectInvestmentHistory([legacyLog], [holding]);
-    assert.strictEqual(history[0].linkageState, 'legacy_linked');
-    assert.strictEqual(history[0].syncBadgeLabel, 'Legacy Sync');
-    assert.strictEqual(history[0].capabilities.canEdit, true);
-    assert.strictEqual(history[0].capabilities.canEditAccountLink, false);
-    assert.strictEqual(history[0].capabilities.canEditType, false);
-    assert.strictEqual(history[0].capabilities.canEditFee, false);
-    assert.strictEqual(history[0].capabilities.deleteReversesAccount, false);
-    assert.strictEqual(history[0].legacyNotice?.code, 'LEGACY_LINKED_LOG');
-
-    // Allowed edit: amount 10000 -> 12000 keeping account/type/fee identical
-    const validEdit = validateInvestmentLogInput({
-        userId: 'u1',
-        holdingId: 'h_mp2',
-        holdingName: 'Pag-IBIG MP2',
-        type: 'contribution',
-        amount: 12000,
-        fee: 50,
-        sourceAccountId: 'acc_bpi',
-        date: '2026-09-15',
-        note: 'Corrected amount'
-    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES, currentHolding: holding, previousLog: legacyLog });
-    assert.strictEqual(validEdit.isValid, true);
-
-    const editPlan = planInvestmentLogEdit(legacyLog, validEdit.sanitizedData, holding);
-    assert.strictEqual(editPlan.previousLinkageState, 'legacy_linked');
-    assert.strictEqual(editPlan.nextLinkageState, 'legacy_linked');
-    assert.strictEqual(editPlan.holdingUpdate.totalInvested, 22000);
-    assert.strictEqual(editPlan.holdingUpdate.currentValue, 24000);
-    assert.deepStrictEqual(editPlan.accountDeltas, []);
-    assert.deepStrictEqual(editPlan.txMutations, []);
-    assert.strictEqual(editPlan.legacyNotice?.code, 'LEGACY_LINKED_EDIT');
-
-    // Blocked edits: account change, type change, fee change
-    const swapAccVal = validateInvestmentLogInput({
-        userId: 'u1',
-        holdingId: 'h_mp2',
-        holdingName: 'Pag-IBIG MP2',
-        type: 'contribution',
-        amount: 10000,
-        fee: 50,
-        sourceAccountId: 'acc_gcash',
-        date: '2026-09-15'
-    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
-    assert.throws(
-        () => planInvestmentLogEdit(legacyLog, swapAccVal.sanitizedData, holding),
-        /pre-upgrade legacy investment event/i
-    );
-
-    const changeTypeVal = validateInvestmentLogInput({
-        userId: 'u1',
-        holdingId: 'h_mp2',
-        holdingName: 'Pag-IBIG MP2',
-        type: 'withdrawal',
-        amount: 10000,
-        fee: 50,
-        sourceAccountId: 'acc_bpi',
-        date: '2026-09-15'
-    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
-    assert.throws(
-        () => planInvestmentLogEdit(legacyLog, changeTypeVal.sanitizedData, holding),
-        /event type on a pre-upgrade legacy/i
-    );
-
-    const changeFeeVal = validateInvestmentLogInput({
-        userId: 'u1',
-        holdingId: 'h_mp2',
-        holdingName: 'Pag-IBIG MP2',
-        type: 'contribution',
-        amount: 10000,
-        fee: 100,
-        sourceAccountId: 'acc_bpi',
-        date: '2026-09-15'
-    }, { accounts: BASE_ACCOUNTS, categories: BASE_CATEGORIES });
-    assert.throws(
-        () => planInvestmentLogEdit(legacyLog, changeFeeVal.sanitizedData, holding),
-        /transaction fee on a pre-upgrade legacy/i
-    );
-});
-
-test('T3. Named Legacy State L2 (legacy_linked): Delete reverses Holding + Log ONLY (zero Account or Home tx writes)', () => {
-    const holding = {
-        totalInvested: 20000,
-        currentValue: 22000
-    };
-    const legacyLog = {
-        id: 'l_leg',
-        userId: 'u1',
-        holdingId: 'h_mp2',
-        holdingName: 'Pag-IBIG MP2',
-        type: 'contribution',
-        amount: 10000,
-        fee: 50,
-        sourceAccountId: 'acc_bpi',
-        sourceAccountName: 'BPI Personal',
-        transactionId: undefined,
-        date: new Date('2026-09-15T10:00:00Z')
-    };
-
-    const delPlan = planInvestmentLogDelete(legacyLog, holding, { accountType: 'bank' });
-    assert.strictEqual(delPlan.linkageState, 'legacy_linked');
-    assert.strictEqual(delPlan.holdingUpdate.hasChanges, true);
-    assert.strictEqual(delPlan.holdingUpdate.totalInvested, 10000);
-    assert.strictEqual(delPlan.holdingUpdate.currentValue, 12000);
-    assert.strictEqual(delPlan.accountDelta, undefined);
-    assert.deepStrictEqual(delPlan.deleteTransactionIds, []);
-    assert.strictEqual(delPlan.legacyNotice?.code, 'LEGACY_LINKED_DELETE');
-});
-
-test('T4. Named Legacy State L4 (legacy_home_investment_tx): Read projection, Edit structural lock, and Duplicate sanitization', () => {
-    const legacyTx = {
-        id: 'tx_leg',
+test('T4. Non-FK Home Investments transaction is unprotected after AGE-61 while duplicate sanitization stays intact', () => {
+    const unlinkedTx = {
+        id: 'tx_unlinked_inv',
         userId: 'u1',
         type: 'expense',
         amount: 9050,
         category: 'Investments',
         account: 'BPI Personal',
         accountId: 'acc_bpi',
-        note: 'Investment contribution to Bitcoin',
+        note: 'Unlinked investments row',
         date: new Date('2026-10-10T10:00:00Z')
     };
 
-    assert.strictEqual(isInvestmentLinkedTransaction(legacyTx), false);
-    assert.strictEqual(isLegacyHomeInvestmentTransaction(legacyTx), true);
-    assert.strictEqual(isInvestmentProtectedTransaction(legacyTx), true);
+    assert.strictEqual(isInvestmentLinkedTransaction(unlinkedTx), false);
+    assert.strictEqual(isInvestmentProtectedTransaction(unlinkedTx), false);
 
-    const row = projectSoaLedgerRow(legacyTx, 0, BASE_CATEGORIES);
+    const row = projectSoaLedgerRow(unlinkedTx, 0, BASE_CATEGORIES);
     assert.strictEqual(row.name, 'Investments');
     assert.strictEqual(row.transactionDetails, '—');
-    assert.strictEqual(row.badges.investmentBadgeLabel, 'Investment');
+    assert.strictEqual(row.badges.investmentBadgeLabel, undefined);
 
-    // Structural mutations rejected
-    assert.throws(
-        () => assertSafeInvestmentTransactionUpdate(legacyTx, { amount: 9100 }),
-        /amount/i
-    );
-    assert.throws(
-        () => assertSafeInvestmentTransactionUpdate(legacyTx, { accountId: 'acc_gcash' }),
-        /account/i
-    );
-    assert.throws(
-        () => assertSafeInvestmentTransactionUpdate(legacyTx, { category: 'Food & Dining' }),
-        /category/i
-    );
-    assert.throws(
-        () => assertSafeInvestmentTransactionUpdate(legacyTx, { categoryId: 'cat_food' }),
-        /category/i
-    );
-    assert.throws(
-        () => assertSafeInvestmentTransactionUpdate(legacyTx, { merchant: 'Tampered Merchant' }),
-        /merchant/i
-    );
-    assert.throws(
-        () => assertSafeInvestmentTransactionUpdate(legacyTx, { type: 'income' }),
-        /type/i
-    );
-    assert.throws(
-        () => assertSafeInvestmentTransactionUpdate(legacyTx, { date: new Date('2026-10-11T10:00:00Z') }),
-        /date/i
-    );
-
-    // Safe metadata updates permitted
+    // Non-FK row is not structurally locked by assertSafeInvestmentTransactionUpdate
     assert.doesNotThrow(() =>
-        assertSafeInvestmentTransactionUpdate(legacyTx, {
-            note: 'Edited note',
-            transactionDetails: 'BTC DCA'
+        assertSafeInvestmentTransactionUpdate(unlinkedTx, {
+            amount: 9100,
+            category: 'Food & Dining',
+            categoryId: 'cat_food'
         })
     );
 
-    // Edit-mode validateDraftRow lock on L4 legacy_home_investment_tx
-    const legacyEditRes = validateDraftRow({
-        rowId: 'r_leg',
-        type: 'income',
-        amount: '12345',
-        category: 'Food & Dining',
-        categoryId: 'cat_food',
-        account: 'GCash',
-        accountId: 'acc_gcash',
-        toAccount: '',
-        toAccountId: '',
-        merchant: 'Hacked',
-        transactionDetails: 'Legacy MP2 Contribution',
-        transactionDetailsTouched: true,
-        note: 'Safe legacy note',
-        date: '2026-12-01',
-        errors: {}
-    }, {
-        userId: 'u1',
-        accounts: BASE_ACCOUNTS,
-        categories: BASE_CATEGORIES,
-        contacts: [],
-        debtRecords: [],
-        isEditMode: true,
-        isRepaymentEdit: false,
-        originalTransaction: legacyTx
-    });
-    assert.strictEqual(legacyEditRes.isValid, true);
-    assert.strictEqual(legacyEditRes.sanitizedData?.type, 'expense');
-    assert.strictEqual(legacyEditRes.sanitizedData?.amount, 9050);
-    assert.strictEqual(legacyEditRes.sanitizedData?.category, 'Investments');
-    assert.strictEqual(legacyEditRes.sanitizedData?.accountId, 'acc_bpi');
-    assert.strictEqual(legacyEditRes.sanitizedData?.date.toISOString(), legacyTx.date.toISOString());
-    assert.strictEqual(legacyEditRes.sanitizedData?.note, 'Safe legacy note');
-    assert.strictEqual(legacyEditRes.sanitizedData?.transactionDetails, 'Legacy MP2 Contribution');
-
-    // Duplicate resets category & strips investment fields
-    const dup = sanitizeDuplicateTransactionDraft(legacyTx);
+    // Duplicate guard still resets 'Investments' category & strips investment fields
+    const dup = sanitizeDuplicateTransactionDraft(unlinkedTx);
     assert.strictEqual(dup.id, undefined);
     assert.strictEqual(dup.category, '');
     assert.strictEqual(dup.categoryId, undefined);
@@ -1153,7 +946,10 @@ test('T17. Rich Home SOA Projection (projectSoaLedgerRow) & Home Edit Lock (vali
     const lRow = projectSoaLedgerRow(legacyTx, 2, BASE_CATEGORIES);
     assert.strictEqual(lRow.name, 'Investments');
     assert.strictEqual(lRow.transactionDetails, '—');
-    assert.strictEqual(lRow.badges.investmentBadgeLabel, 'Investment');
+    assert.strictEqual(lRow.badges.investmentBadgeLabel, undefined);
+
+    const linkedNoEventRow = projectSoaLedgerRow({ ...legacyTx, investmentLogId: 'log_2' }, 3, BASE_CATEGORIES);
+    assert.strictEqual(linkedNoEventRow.badges.investmentBadgeLabel, 'Investment');
 
     // validateDraftRow in Edit Mode preserves structural fields and FKs while updating note/details
     const draftRes = validateDraftRow({
@@ -1578,14 +1374,6 @@ test('T21. buildInvestmentDeleteConfirmation — Legacy Fixture Matrix across L1
     assert.strictEqual(cL1.legacyBanner, undefined);
     assert.ok(cL1.impactBullets.some(b => /no bank account or Home transaction/i.test(b)));
 
-    // L2 legacy_linked
-    const cL2 = buildInvestmentDeleteConfirmation(byId.get('l_l2'), holdingBtc);
-    assert.strictEqual(cL2.tone, 'warning');
-    assert.strictEqual(cL2.confirmLabel, 'Delete Holding Log Only');
-    assert.strictEqual(cL2.legacyBanner?.severity, 'warning');
-    assert.match(cL2.legacyBanner?.message || '', /BPI Personal/);
-    assert.match(cL2.legacyBanner?.message || '', /NOT be modified/i);
-
     // L3 bidirectionally_linked with fee > 0
     const cL3 = buildInvestmentDeleteConfirmation(byId.get('l_l3'), holdingBtc);
     assert.strictEqual(cL3.tone, 'danger');
@@ -1671,60 +1459,6 @@ test('T22. #56 Unsigned Magnitude Round-Trip Contract for Withdrawal Create & Ed
     assert.match(rawNegativeValidation.errors.quantityDelta || '', /cannot be negative/i);
 });
 
-test('T23. #56 L2 Legacy-Linked Edit Validation with Omitted Deleted accounts Context & Satoshi Units', () => {
-    const holding = {
-        id: 'h_btc',
-        name: 'Bitcoin',
-        symbol: 'BTC',
-        totalInvested: 100000,
-        currentValue: 120000,
-        quantity: 0.01
-    };
-
-    const legacyLog = {
-        id: 'l_leg_del_acc',
-        userId: 'u1',
-        holdingId: 'h_btc',
-        holdingName: 'Bitcoin',
-        type: 'contribution',
-        amount: 5000,
-        fee: 25,
-        sourceAccountId: 'acc_deleted_2025',
-        sourceAccountName: 'Closed Old Bank',
-        transactionId: undefined,
-        date: new Date('2025-05-01T10:00:00Z')
-    };
-
-    // Passing accounts: undefined when isLegacyLinkedEdit === true allows editing despite deleted account
-    const res = validateInvestmentLogInput({
-        userId: 'u1',
-        holdingId: 'h_btc',
-        holdingName: 'Bitcoin',
-        type: legacyLog.type,
-        amount: 6000,
-        fee: legacyLog.fee,
-        sourceAccountId: legacyLog.sourceAccountId,
-        sourceAccountName: legacyLog.sourceAccountName,
-        quantityDelta: '0.00000001',
-        date: '2025-05-01',
-        note: 'Added satoshi unit'
-    }, {
-        accounts: undefined,
-        categories: BASE_CATEGORIES,
-        currentHolding: holding,
-        previousLog: legacyLog
-    });
-
-    assert.strictEqual(res.isValid, true);
-    assert.strictEqual(res.sanitizedData?.quantityDelta, 0.00000001);
-
-    const editPlan = planInvestmentLogEdit(legacyLog, res.sanitizedData, holding);
-    assert.deepStrictEqual(editPlan.accountDeltas, []);
-    assert.deepStrictEqual(editPlan.txMutations, []);
-    assert.strictEqual(editPlan.holdingUpdate.quantity, 0.01000001);
-    assert.strictEqual(editPlan.legacyNotice?.code, 'LEGACY_LINKED_EDIT');
-});
-
 test('T24. #56 DRIP Reinvest Toggle Preview & Unit Implied Price Edge Cases', () => {
     const satoshiDripPreview = formatInvestmentLogNetPreview({
         type: 'dividend',
@@ -1788,10 +1522,10 @@ test('T25. #55 Multi-Filter Portfolio History Projection + Clearing Units on Edi
         fee: 0,
         quantityDelta: 0.0025,
         unitPrice: 4000000,
-        sourceAccountId: 'acc_bpi',
-        sourceAccountName: 'BPI Personal',
+        sourceAccountId: undefined,
+        sourceAccountName: undefined,
         transactionId: undefined,
-        note: 'Legacy BTC DCA',
+        note: 'Holding Only BTC DCA',
         date: new Date('2026-09-01T10:00:00Z')
     };
 
@@ -1804,10 +1538,10 @@ test('T25. #55 Multi-Filter Portfolio History Projection + Clearing Units on Edi
             holdingName: 'Bitcoin',
             type: 'contribution',
             amount: 5000,
-            sourceAccountId: 'acc_gcash',
-            sourceAccountName: 'GCash',
+            sourceAccountId: undefined,
+            sourceAccountName: undefined,
             transactionId: undefined,
-            note: 'Legacy BTC second lot',
+            note: 'Holding Only BTC second lot',
             date: new Date('2026-09-10T10:00:00Z')
         },
         {
@@ -1819,8 +1553,8 @@ test('T25. #55 Multi-Filter Portfolio History Projection + Clearing Units on Edi
             amount: 5000,
             sourceAccountId: 'acc_bpi',
             sourceAccountName: 'BPI Personal',
-            transactionId: undefined,
-            note: 'MP2 Legacy',
+            transactionId: 'tx_mp2_c',
+            note: 'MP2 Synced',
             date: new Date('2026-09-05T10:00:00Z')
         }
     ];
@@ -1828,8 +1562,8 @@ test('T25. #55 Multi-Filter Portfolio History Projection + Clearing Units on Edi
     const filtered = projectInvestmentHistory(logs, holdings, {
         holdingId: 'h_btc',
         eventTypes: ['contribution'],
-        linkageStates: ['legacy_linked'],
-        searchQuery: 'legacy btc',
+        linkageStates: ['holding_only'],
+        searchQuery: 'holding only btc',
         sortOrder: 'asc'
     });
 
@@ -1837,7 +1571,7 @@ test('T25. #55 Multi-Filter Portfolio History Projection + Clearing Units on Edi
     assert.strictEqual(filtered[0].id, 'l_btc_c');
     assert.strictEqual(filtered[1].id, 'l_btc_c2');
     assert.strictEqual(filtered[0].capabilities.canEdit, true);
-    assert.strictEqual(filtered[0].capabilities.canEditAccountLink, false);
+    assert.strictEqual(filtered[0].capabilities.canEditAccountLink, true);
 
     // Clearing quantityDelta on Edit puts 'quantityDelta' & 'unitPrice' in logClearFields & reverses holding.quantity
     const clearUnitsVal = validateInvestmentLogInput({
@@ -1847,13 +1581,12 @@ test('T25. #55 Multi-Filter Portfolio History Projection + Clearing Units on Edi
         type: 'contribution',
         amount: 10000,
         fee: 0,
-        sourceAccountId: 'acc_bpi',
-        sourceAccountName: 'BPI Personal',
+        sourceAccountId: undefined,
         quantityDelta: undefined,
         date: '2026-09-01',
         note: 'Cleared units'
     }, {
-        accounts: undefined,
+        accounts: BASE_ACCOUNTS,
         categories: BASE_CATEGORIES,
         currentHolding: holdings[0],
         previousLog: contribLog
@@ -1880,14 +1613,14 @@ test('T26. PR 2 Source & Seam Binding Contracts', () => {
     assert.match(mathInputSrc, /type="text"/);
     assert.match(mathInputSrc, /inputMode="decimal"/);
     assert.match(logModalSrc, /Math\.abs\(/);
-    assert.match(logModalSrc, /legacy_linked/);
+    assert.doesNotMatch(logModalSrc, /legacy_linked/);
+    assert.doesNotMatch(logModalSrc, /isLegacyLinkedEdit/);
+    assert.doesNotMatch(logModalSrc, /Legacy holding-only edit/);
+    assert.doesNotMatch(logModalSrc, /Pre-upgrade linked account/);
+    assert.match(logModalSrc, /Deleted linked account/);
     assert.match(logModalSrc, /reinvestIntoValue/);
     assert.match(logModalSrc, /unitPreviewText/);
     assert.match(logModalSrc, /@purpose[\s\S]*\binterface InvestmentLogModalProps/);
-    assert.match(logModalSrc, /accountName:\s*isLegacyLinkedEdit\s*\?\s*undefined\s*:\s*effectiveAccountName/);
-    assert.match(logModalSrc, /Legacy holding-only edit/);
-    assert.match(logModalSrc, /const isAccountDisabled = isLegacyLinkedEdit;/);
-    assert.match(logModalSrc, /isLegacyLinkedEdit \? 'Pre-upgrade linked account' : 'Deleted linked account'/);
 
     // History modules contracts + P1-2 docstrings
     assert.match(historyListSrc, /projectInvestmentHistory/);
@@ -1922,12 +1655,12 @@ test('T27. PR 2 Responsive CSS Cascade Order & Test 19 Containment Regression', 
         '.inv-modal-wide',
         '.inv-history-table-wrapper',
         '.inv-history-card-list',
-        '.inv-sync-pill.is-legacy',
         '.inv-legacy-notice-banner',
         '.inv-form-row.inv-form-row-pair'
     ]) {
         assert.ok(cssContent.includes(cls), `InvestmentsPage.css must define ${cls}`);
     }
+    assert.strictEqual(cssContent.includes('.inv-sync-pill.is-legacy'), false);
 
     const modalBlocks = [...cssContent.matchAll(/\.inv-modal-(?:content|wide)(?:\.inv-modal-wide)?\s*\{([^}]+)\}/g)];
     assert.ok(modalBlocks.length > 0);

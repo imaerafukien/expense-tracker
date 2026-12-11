@@ -1979,20 +1979,21 @@ async function runTransactionsLifecycleTests() {
             investmentLogId: 'log_missing_id'
         });
 
-        // 8a. Update locked on modern & T3 (notes allowed)
+        // 8a. Update locked on modern investment tx (notes allowed); non-FK tx_inv_t3 is editable
         let modLocked = false;
         try {
             await handleUpdateTransaction(userId, { transactionId: 'tx_inv_prin', amount: 1000, confirmed: true });
         } catch (e) {
             modLocked = String(e).includes('/investments');
         }
-        let t3Locked = false;
+        let modCatLocked = false;
         try {
-            await handleUpdateTransaction(userId, { transactionId: 'tx_inv_t3', category: 'Food & Dining' });
+            await handleUpdateTransaction(userId, { transactionId: 'tx_inv_prin', category: 'Food & Dining', confirmed: true });
         } catch (e) {
-            t3Locked = String(e).includes('/investments');
+            modCatLocked = String(e).includes('/investments');
         }
-        await handleUpdateTransaction(userId, { transactionId: 'tx_inv_t3', notes: 'Legacy inv note' });
+        await handleUpdateTransaction(userId, { transactionId: 'tx_inv_prin', notes: 'Modern inv note', confirmed: true });
+        await handleUpdateTransaction(userId, { transactionId: 'tx_inv_t3', category: 'Food & Dining', notes: 'Unlinked note' });
 
         // 8b. Negative projected qty throws
         let negQtyBlocked = false;
@@ -2015,7 +2016,7 @@ async function runTransactionsLifecycleTests() {
 
         const passed =
             modLocked &&
-            t3Locked &&
+            modCatLocked &&
             negQtyBlocked &&
             holdAfterDel?.totalInvested === 0 &&
             holdAfterDel?.quantity === 0 &&
@@ -2028,8 +2029,8 @@ async function runTransactionsLifecycleTests() {
             name: 'AGE-54.8: Investments update locks, qty guard, bidirectional & T2/T3 delete',
             passed,
             details: passed
-                ? 'Verified modern & T3 locks, negative qty guard, paired fee+holding+log reversal, and T2 fallback'
-                : `mod=${modLocked}, t3=${t3Locked}, neg=${negQtyBlocked}, bpi=${bpiAfterInvDel}, bpiT2=${bpiAfterT2}`
+                ? 'Verified modern investment locks (amount/category blocked, notes allowed), negative qty guard, paired fee+holding+log reversal, and T2 fallback'
+                : `mod=${modLocked}, modCat=${modCatLocked}, neg=${negQtyBlocked}, bpi=${bpiAfterInvDel}, bpiT2=${bpiAfterT2}`
         });
     } catch (err) {
         results.push({

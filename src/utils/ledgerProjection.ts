@@ -420,7 +420,7 @@ export function projectSoaLedgerRow(
                     ? 'Dividend'
                     : tx.investmentEventType === 'withdrawal'
                         ? 'Withdrawal'
-                        : (tx.investmentLogId || tx.category === 'Investments')
+                        : tx.investmentLogId
                             ? 'Investment'
                             : undefined;
 
