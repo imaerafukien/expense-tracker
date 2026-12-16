@@ -1,24 +1,38 @@
-# =============================================================================
+﻿# =============================================================================
 # Automated Multi-Environment Deployment Script: Expense Tracker + Cloud Run MCP
-# Target Project: meowie-accounts-b85ee
+# Config loaded from gitignored deploy.local.json (copy from deploy.example.json)
 # Supports: -Environment staging (default) | -Environment prod
 # =============================================================================
 
 param (
     [Parameter(Mandatory=$false)]
     [ValidateSet("staging", "prod")]
-    [string]$Environment = "staging"
+    [string]$Environment = "staging",
+    [Parameter(Mandatory=$false)]
+    [string]$ConfigPath = (Join-Path $PSScriptRoot "deploy.local.json")
 )
 
-$ProjectID = "meowie-accounts-b85ee"
-$Region = "us-central1"
+if (-not (Test-Path $ConfigPath)) {
+    Write-Error "Missing deployment config at '$ConfigPath'. Copy deploy.example.json to deploy.local.json and fill in your Firebase project values."
+    exit 1
+}
+
+$DeployConfig = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+$ProjectID = $DeployConfig.projectId
+$Region = if ($DeployConfig.region) { $DeployConfig.region } else { "us-central1" }
+$WebCfg = $DeployConfig.firebaseWebConfig
+
+if (-not $ProjectID -or -not $WebCfg -or -not $WebCfg.apiKey) {
+    Write-Error "Invalid deployment config in '$ConfigPath': projectId and firebaseWebConfig.apiKey are required."
+    exit 1
+}
 
 if ($Environment -eq "staging") {
     $ServiceName = "expense-tracker-mcp-staging"
     $DbId = "staging-db"
     $HostingTarget = "staging"
     $AppEnv = "staging"
-    $AllowedEmail = "marvenp.manzano@gmail.com"
+    $AllowedEmail = if ($DeployConfig.stagingAllowedEmail) { $DeployConfig.stagingAllowedEmail } else { "" }
     Write-Host "`n===========================================================" -ForegroundColor Yellow
     Write-Host "   🚀 DEPLOYMENT TARGET: STAGING" -ForegroundColor Yellow
     Write-Host "   Backend Service:    $ServiceName" -ForegroundColor White
@@ -98,12 +112,12 @@ Write-Host "   $CloudRunUrl" -ForegroundColor White
 
 Write-Host "`n[3/4] Building Frontend with Target Environment [$Environment]..." -ForegroundColor Cyan
 $envContent = @"
-VITE_FIREBASE_API_KEY=AIzaSyDPPJ-2S0gUzslGpRxvjw7BkF0uey7yfj4
-VITE_FIREBASE_AUTH_DOMAIN=meowie-accounts-b85ee.firebaseapp.com
-VITE_FIREBASE_PROJECT_ID=meowie-accounts-b85ee
-VITE_FIREBASE_STORAGE_BUCKET=meowie-accounts-b85ee.firebasestorage.app
-VITE_FIREBASE_MESSAGING_SENDER_ID=763402240771
-VITE_FIREBASE_APP_ID=1:763402240771:web:240b287f1765478f8ddf36
+VITE_FIREBASE_API_KEY=$($WebCfg.apiKey)
+VITE_FIREBASE_AUTH_DOMAIN=$($WebCfg.authDomain)
+VITE_FIREBASE_PROJECT_ID=$($WebCfg.projectId)
+VITE_FIREBASE_STORAGE_BUCKET=$($WebCfg.storageBucket)
+VITE_FIREBASE_MESSAGING_SENDER_ID=$($WebCfg.messagingSenderId)
+VITE_FIREBASE_APP_ID=$($WebCfg.appId)
 VITE_USE_FIREBASE_EMULATOR=false
 VITE_MCP_SERVER_URL=$CloudRunUrl
 VITE_FIRESTORE_DATABASE_ID=$DbId

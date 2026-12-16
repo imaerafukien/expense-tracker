@@ -100,19 +100,19 @@ cd ..
 Create `.env.local` in the project root:
 ```env
 VITE_FIREBASE_API_KEY=your_api_key
-VITE_FIREBASE_AUTH_DOMAIN=meowie-accounts-b85ee.firebaseapp.com
-VITE_FIREBASE_PROJECT_ID=meowie-accounts-b85ee
-VITE_FIREBASE_STORAGE_BUCKET=meowie-accounts-b85ee.appspot.com
-VITE_FIREBASE_MESSAGING_SENDER_ID=804561817441
-VITE_FIREBASE_APP_ID=1:804561817441:web:ca4dae4b2d5f0e340cfd88
-VITE_USE_FIREBASE_EMULATOR=false
-VITE_MCP_SERVER_URL=https://expense-tracker-mcp-staging-hdfzn32zha-uc.a.run.app
+VITE_FIREBASE_AUTH_DOMAIN=your-project-id.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=your-project-id
+VITE_FIREBASE_STORAGE_BUCKET=your-project-id.firebasestorage.app
+VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id
+VITE_FIREBASE_APP_ID=1:your_sender_id:web:your_app_id
+VITE_USE_FIREBASE_EMULATOR=true
+VITE_MCP_SERVER_URL=http://localhost:8080
 ```
 
 Create `mcp-server/.env`:
 ```env
 PORT=8080
-GOOGLE_CLOUD_PROJECT=meowie-accounts-b85ee
+GOOGLE_CLOUD_PROJECT=your-project-id
 GOOGLE_CLOUD_LOCATION=global
 NODE_ENV=development
 ```
@@ -151,15 +151,15 @@ cd mcp-server && npm run evals
 
 ## 🚢 Deployment
 
-Deployments are automated through [`deploy.ps1`](./deploy.ps1), which securely isolates environments and protects local development configs:
+Deployments are automated through [`deploy.ps1`](./deploy.ps1), which loads target Firebase/GCP values from a gitignored `deploy.local.json` (copied from [`deploy.example.json`](./deploy.example.json)) and isolates staging vs. production configs:
 
 ```powershell
-# Deploy to Staging (staging-db + staging Cloud Run + staging hosting channel)
+# 1. One-time local setup
+Copy-Item deploy.example.json deploy.local.json
+
+# 2. Deploy to Staging (staging-db + staging Cloud Run + staging hosting channel)
 .\deploy.ps1 -Environment staging
 
-# Deploy to Production (live Cloud Run + production Firestore + live Firebase Hosting)
+# 3. Deploy to Production (live Cloud Run + production Firestore + live Firebase Hosting)
 .\deploy.ps1 -Environment prod
 ```
-
-* **Live Production App**: [https://meowie-accounts-b85ee.web.app](https://meowie-accounts-b85ee.web.app)
-* **Staging Channel**: [https://meowie-accounts-b85ee--staging-kic28ltb.web.app](https://meowie-accounts-b85ee--staging-kic28ltb.web.app)
