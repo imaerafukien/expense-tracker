@@ -29,7 +29,7 @@ import { useFinancialData } from '../../context/FinancialDataContext';
 import { formatCurrency } from '../../utils/formatters';
 import { resolveCategoryHierarchyPath } from '../../utils/categoryTree';
 import type { SubscriptionPool, EscrowMember, EscrowLedgerEntry } from '../../types/accounting';
-import { calculateMemberRunwayMonths, type BillPaidFeedback } from '../../utils/escrowAccounting';
+import { calculateMemberRunwayMonths, isReservedPoolBillCategory, type BillPaidFeedback } from '../../utils/escrowAccounting';
 import { getPoolEscrowEntries, revertEscrowEntry } from '../../firebase/subscriptionPools';
 
 /**
@@ -81,12 +81,15 @@ function PoolCard({
 }) {
     const { user } = useAuth();
     const { categories } = useFinancialData();
+    const operatingExpenseCategories = categories.filter(
+        c => c.type === 'expense' && !isReservedPoolBillCategory(c.name)
+    );
     const resolvedCategoryPath = (pool.defaultCategory || pool.defaultCategoryId)
         ? (resolveCategoryHierarchyPath({
             categoryId: pool.defaultCategoryId,
             categoryName: pool.defaultCategory,
             preferredType: 'expense',
-            categories
+            categories: operatingExpenseCategories
         }).fullPath || pool.defaultCategory)
         : '';
     const [isHistoryExpanded, setIsHistoryExpanded] = useState(false);

@@ -84,30 +84,32 @@ function EscrowModalDialog({
     onClose,
     title,
     children,
-    isLarge
+    isLarge,
+    disableClose = false
 }: {
     isOpen: boolean;
     onClose: () => void;
     title: string;
     children: ReactNode;
     isLarge?: boolean;
+    disableClose?: boolean;
 }) {
     const titleId = useId();
 
     useEffect(() => {
         if (!isOpen) return;
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
+            if (event.key === 'Escape' && !event.defaultPrevented && !disableClose) {
                 onClose();
             }
         };
         document.addEventListener('keydown', handleKeyDown);
         return () => document.removeEventListener('keydown', handleKeyDown);
-    }, [isOpen, onClose]);
+    }, [isOpen, onClose, disableClose]);
 
     if (!isOpen) return null;
     return (
-        <div className="modal-backdrop" onClick={onClose}>
+        <div className="modal-backdrop" onClick={() => { if (!disableClose) onClose(); }}>
             <div
                 className={`modal-card ${isLarge ? 'wide-modal' : ''}`}
                 role="dialog"
@@ -117,7 +119,15 @@ function EscrowModalDialog({
             >
                 <div className="modal-header">
                     <h3 id={titleId}>{title}</h3>
-                    <button type="button" className="modal-close-btn" onClick={onClose} aria-label="Close"><X size={18} /></button>
+                    <button
+                        type="button"
+                        className="modal-close-btn"
+                        onClick={() => { if (!disableClose) onClose(); }}
+                        disabled={disableClose}
+                        aria-label="Close"
+                    >
+                        <X size={18} />
+                    </button>
                 </div>
                 {children}
             </div>
@@ -181,13 +191,18 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
         }
     }), [accounts, categories]);
 
-    const handleCreateCategory = async (newLabel: string): Promise<string | void> => {
-        if (!user) return;
+    const handleCreateCategory = async (newLabel: string): Promise<string> => {
+        if (!user) {
+            throw new Error('You must be signed in to create a category.');
+        }
         const trimmed = newLabel.trim();
-        if (!trimmed) return;
+        if (!trimmed) {
+            throw new Error('Category name cannot be empty.');
+        }
         if (isReservedPoolBillCategory(trimmed)) {
-            setError(`"${trimmed}" is a reserved non-operating category and cannot be created for subscription pools.`);
-            return;
+            const msg = `"${trimmed}" is a reserved non-operating category and cannot be created for subscription pools.`;
+            setError(msg);
+            throw new Error(msg);
         }
         try {
             const createdId = await addCategory({
@@ -202,7 +217,9 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
             setError(null);
             return createdId;
         } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : 'Failed to create category.');
+            const msg = err instanceof Error ? err.message : 'Failed to create category.';
+            setError(msg);
+            throw err instanceof Error ? err : new Error(msg);
         }
     };
 
@@ -268,7 +285,7 @@ export function PoolFormModal({ ref, onSaved }: { ref: Ref<PoolFormModalHandle>;
     };
 
     return (
-        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={editingPool ? 'Edit Subscription Pool' : 'New Shared Subscription Pool'} isLarge>
+        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={editingPool ? 'Edit Subscription Pool' : 'New Shared Subscription Pool'} isLarge disableClose={isSubmitting}>
             <form onSubmit={handleSubmit}>
                 <div className="modal-body">
                     {error && <div className="modal-error-banner">{error}</div>}
@@ -444,7 +461,7 @@ export function EscrowDepositModal({ ref, onSaved }: { ref: Ref<EscrowDepositMod
 
         setIsSubmitting(true);
         try {
-            await recordEscrowDeposit(user.uid, { poolId: pool.id, contactId, amount: dep, accountId, date: date ? new Date(date) : undefined, note: note.trim() || undefined });
+            await recordEscrowDeposit(user.uid, { poolId: pool.id, contactId, amount: dep, accountId, date: date ? new Date(`${date}T12:00:00`) : undefined, note: note.trim() || undefined });
             if (onSaved) await onSaved();
             setIsOpen(false);
         } catch (err: unknown) {
@@ -455,7 +472,7 @@ export function EscrowDepositModal({ ref, onSaved }: { ref: Ref<EscrowDepositMod
     };
 
     return (
-        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Record Deposit${pool?.name ? ` — ${pool.name}` : ''}`}>
+        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Record Deposit${pool?.name ? ` — ${pool.name}` : ''}`} disableClose={isSubmitting}>
             <form onSubmit={handleSubmit}>
                 <div className="modal-body">
                     {error && <div className="modal-error-banner">{error}</div>}
@@ -602,7 +619,7 @@ export function PayPoolBillModal({
                 accountId,
                 category: catValidation.category,
                 categoryId: catValidation.categoryId,
-                date: date ? new Date(date) : undefined,
+                date: date ? new Date(`${date}T12:00:00`) : undefined,
                 note: note.trim() || undefined
             });
             if (onSaved) await onSaved();
@@ -616,7 +633,7 @@ export function PayPoolBillModal({
     };
 
     return (
-        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Pay Master Bill${pool?.name ? ` — ${pool.name}` : ''}`} isLarge>
+        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Pay Master Bill${pool?.name ? ` — ${pool.name}` : ''}`} isLarge disableClose={isSubmitting}>
             <form onSubmit={handleSubmit}>
                 <div className="modal-body">
                     {error && <div className="modal-error-banner">{error}</div>}
@@ -779,7 +796,7 @@ export function EscrowRefundModal({ ref, onSaved }: { ref: Ref<EscrowRefundModal
 
         setIsSubmitting(true);
         try {
-            await refundEscrowMember(user.uid, { poolId: pool.id, contactId, amount: refAmount, accountId, date: date ? new Date(date) : undefined, note: note.trim() || undefined });
+            await refundEscrowMember(user.uid, { poolId: pool.id, contactId, amount: refAmount, accountId, date: date ? new Date(`${date}T12:00:00`) : undefined, note: note.trim() || undefined });
             if (onSaved) await onSaved();
             setIsOpen(false);
         } catch (err: unknown) {
@@ -790,7 +807,7 @@ export function EscrowRefundModal({ ref, onSaved }: { ref: Ref<EscrowRefundModal
     };
 
     return (
-        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Refund Escrow${pool?.name ? ` — ${pool.name}` : ''}`}>
+        <EscrowModalDialog isOpen={isOpen} onClose={() => setIsOpen(false)} title={`Refund Escrow${pool?.name ? ` — ${pool.name}` : ''}`} disableClose={isSubmitting}>
             <form onSubmit={handleSubmit}>
                 <div className="modal-body">
                     {error && <div className="modal-error-banner">{error}</div>}

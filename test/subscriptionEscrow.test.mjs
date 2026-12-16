@@ -1178,6 +1178,15 @@ test('27. Architecture contracts: FinancialDataContext hoisting, EscrowModals Co
     assert.strictEqual(modalsSrc.includes("useState('Subscriptions')"), false, 'EscrowModals must not hardcode Subscriptions state default');
     assert.ok(modalsSrc.includes('role="dialog"'), 'EscrowModalDialog must set role="dialog"');
     assert.ok(modalsSrc.includes('aria-modal="true"'), 'EscrowModalDialog must set aria-modal="true"');
+    assert.ok(
+        modalsSrc.includes("event.key === 'Escape' && !event.defaultPrevented && !disableClose"),
+        'EscrowModalDialog Escape handler must check !event.defaultPrevented && !disableClose'
+    );
+    assert.match(
+        modalsSrc,
+        /if\s*\(isReservedPoolBillCategory\(trimmed\)\)[\s\S]*?throw new Error\(/,
+        'PoolFormModal.handleCreateCategory must throw on reserved category rejection so Combobox aborts selection'
+    );
 
     assert.ok(
         dashboardSrc.includes('{!isAddModalOpen && !isReceiptModalOpen && !isPageDragging && ('),

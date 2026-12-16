@@ -312,6 +312,10 @@ h6 {
   outline: none;
 }
 
+.dashboard-content--home .bill-paid-notice {
+  margin-bottom: 0.85rem;
+}
+
 .flex-center {
   display: flex;
   align-items: center;

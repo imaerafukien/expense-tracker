@@ -524,6 +524,21 @@ export function assertSafeEscrowTransactionUpdate(
         if (updates.categoryId !== undefined && (updates.categoryId || '') !== (oldTx.categoryId || '')) {
             throw new Error('Cannot change the category of an escrow deposit or refund transaction.');
         }
+    } else if (oldTx.escrowEntryType === 'bill_drawdown' && updates.category !== undefined) {
+        const normalized = updates.category.trim().toLowerCase();
+        const reserved = new Set([
+            'investments',
+            'transfer',
+            'debt repayment',
+            'debt / receivable',
+            'account receivable',
+            'subscription escrow'
+        ]);
+        if (reserved.has(normalized)) {
+            throw new Error(
+                `Cannot change a subscription pool master bill category to reserved non-operating category "${updates.category}".`
+            );
+        }
     }
 }
 
