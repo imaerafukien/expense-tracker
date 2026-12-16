@@ -246,6 +246,30 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         [unselectedAssignedItems, contacts]
     );
 
+    const displayTotal = useMemo(() => {
+        if (!breakdown) return 0;
+        const positivePersonalCount = proratedSelectedItems.filter(
+            (item) => (Number(item.price) || 0) > 0 || (Number(item.proratedTotal) || 0) > 0
+        ).length;
+        const positiveReceivableItems = validReceivableItems.filter(
+            ({ item, proratedAmount }) => (Number(item.totalPrice) || 0) > 0 || (Number(proratedAmount) || 0) > 0
+        );
+        const recordedPositiveCount = positivePersonalCount + positiveReceivableItems.length;
+        const isFullReceipt =
+            recordedPositiveCount > 0 &&
+            recordedPositiveCount === breakdown.items.length &&
+            Number.isFinite(breakdown.total) &&
+            breakdown.total > 0;
+        if (isFullReceipt) {
+            return Math.round(breakdown.total * 100) / 100;
+        }
+        const rawReceivableSum = positiveReceivableItems.reduce(
+            (sum, i) => sum + Math.max(0, Number(i.proratedAmount) || 0),
+            0
+        );
+        return Math.round(Math.max(0, (Number(calculations.payableTotal) || 0) + rawReceivableSum) * 100) / 100;
+    }, [breakdown, proratedSelectedItems, validReceivableItems, calculations.payableTotal]);
+
     const handleItemCategoryChange = (
         itemId: string,
         itemName: string,
@@ -599,6 +623,22 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setIsFilePickerOpen(false);
         onClose();
     };
+
+    // Two-stage Escape key dismissal (respects Combobox e.preventDefault() and in-flight operations)
+    useEffect(() => {
+        if (!isOpen) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && !e.defaultPrevented && !isSaving && !isAnalyzing && !isPurging) {
+                if (showUpgradeModal) {
+                    setShowUpgradeModal(false);
+                    return;
+                }
+                handleClose();
+            }
+        };
+        document.addEventListener('keydown', handleKeyDown);
+        return () => document.removeEventListener('keydown', handleKeyDown);
+    });
 
     if (!isOpen) return null;
 
@@ -1149,9 +1189,9 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                             <ShoppingBag size={16} />
                             {isSaving
                                 ? 'Saving...'
-                                : unselectedAssignedItems.length > 0
-                                    ? `Record ${formatCurrency(calculations.payableTotal + unselectedAssignedItems.reduce((s, i) => s + i.proratedAmount, 0))} Paid`
-                                    : `Record ${formatCurrency(calculations.payableTotal)} Expense`}
+                                : validReceivableItems.length > 0
+                                    ? `Record ${formatCurrency(displayTotal)} Paid`
+                                    : `Record ${formatCurrency(displayTotal)} Expense`}
                             <ArrowRight size={16} />
                         </button>
                     )}

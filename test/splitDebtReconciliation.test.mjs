@@ -715,6 +715,7 @@ test('10. Non-Split linkedDebtRecordIds Preservation & Legacy itemizedBreakdown 
         itemizedBreakdown: [{ name: 'Milk', debtRecordId: 'd_rcpt', isReceivable: true }],
         linkedDebtRecordIds: ['d_rcpt']
     };
+    assert.strictEqual(receiptTx.categorySplits, undefined);
     const receiptItemsSettled = [
         { id: 'd_rcpt', debtData: { contactId: 'c_a', contactName: 'Alice', type: 'receivable', amount: 500, amountSettled: 500, remainingAmount: 0, status: 'settled', accountId: 'acc_bpi_cc', accountName: 'BPI CC', isSplitItem: true } }
     ];
@@ -943,6 +944,7 @@ test('12. Frontend Validators Round-Trip: hydrateTransactionDraftRows + validate
         itemizedBreakdown: [{ name: 'Milk', price: 500, proratedTotal: 500, isReceivable: true, assignedContactId: 'c_m', assignedContactName: 'Marven', debtRecordId: 'd_r' }],
         linkedDebtRecordIds: ['d_r']
     };
+    assert.strictEqual(receiptTx.categorySplits, undefined);
     const hydratedRcpt = hydrateTransactionDraftRows({ transactionToEdit: receiptTx, accounts, categories });
     assert.strictEqual(hydratedRcpt[0].isSplitExpanded, true);
     assert.strictEqual(hydratedRcpt[0].splits[0].debtRecordId, 'd_r');

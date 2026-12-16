@@ -240,7 +240,7 @@ export function sortLedgerTransactions(
  *          across Expense, Income, Transfer, and Debt split modes without duplicating parent cash-flow totals.
  *
  * @primitive LedgerProjection (Domain: EXP)
- * @invariant Returns [] when categorySplits is absent or empty; never falls back to parent transactionDetails/note.
+ * @invariant Returns [] when both categorySplits and legacy itemizedBreakdown are absent or empty; never falls back to parent transactionDetails/note.
  * @sideEffects Pure projection; zero mutations.
  */
 export function projectSoaSplitSubRows(

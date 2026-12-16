@@ -21,6 +21,7 @@ import {
     hydrateTransactionDraftRows,
     sanitizeDuplicateTransactionDraft
 } from '../src/utils/transactionDraftHydration.ts';
+import { validateDraftRow } from '../src/utils/transactionRowValidation.ts';
 import { planSplitDebtReconciliation } from '../src/utils/splitDebtReconciliation.ts';
 import { resolveCopilotReceiptStaging } from '../src/utils/receiptSplitValidation.ts';
 import {
@@ -338,11 +339,59 @@ test('3. Legacy itemizedBreakdown (L1-L4) Read/Edit/Duplicate + Mandatory Fallba
     assert.strictEqual(planMeta.mode, 'preserve_non_split');
     assert.strictEqual(planMeta.shouldDeleteItemizedBreakdownField, false);
 
-    // Duplicate L2 & L3: promotes to categorySplits with debtRecordId === undefined & itemizedBreakdown === undefined
+    // Duplicate L1, L2, L3, L4: promotes to categorySplits with debtRecordId === undefined & itemizedBreakdown === undefined
+    const dupL1 = sanitizeDuplicateTransactionDraft(fixtureL1);
+    assert.strictEqual(dupL1.itemizedBreakdown, undefined);
+    assert.strictEqual(dupL1.categorySplits.length, 2);
+
+    const dupL2 = sanitizeDuplicateTransactionDraft(fixtureL2);
+    assert.strictEqual(dupL2.itemizedBreakdown, undefined);
+    assert.strictEqual(dupL2.categorySplits.length, 2);
+    assert.strictEqual(dupL2.categorySplits[1].debtRecordId, undefined);
+
     const dupL3 = sanitizeDuplicateTransactionDraft(fixtureL3);
     assert.strictEqual(dupL3.itemizedBreakdown, undefined);
     assert.strictEqual(dupL3.categorySplits.length, 2);
     assert.strictEqual(dupL3.categorySplits[1].debtRecordId, undefined);
+
+    // L1 Edit + Collapse-to-single-category deletes itemizedBreakdown cleanly
+    const hydratedL1 = hydrateTransactionDraftRows({
+        transactionToEdit: fixtureL1,
+        accounts: SAMPLE_ACCOUNTS,
+        categories: SAMPLE_CATEGORIES
+    });
+    assert.strictEqual(hydratedL1[0].isSplitExpanded, true);
+    const collapsedL1Val = validateDraftRow(
+        { ...hydratedL1[0], isSplitExpanded: false },
+        {
+            userId: 'u1',
+            accounts: SAMPLE_ACCOUNTS,
+            categories: SAMPLE_CATEGORIES,
+            contacts: [],
+            debtRecords: [],
+            isEditMode: true,
+            originalTransaction: fixtureL1
+        }
+    );
+    assert.strictEqual(collapsedL1Val.isValid, true);
+    assert.strictEqual('categorySplits' in collapsedL1Val.sanitizedData, true);
+    assert.strictEqual(collapsedL1Val.sanitizedData.categorySplits, undefined);
+    const planCollapseL1 = planSplitDebtReconciliation({
+        oldTx: fixtureL1,
+        updates: { categorySplits: undefined },
+        oldSplitDebtItems: []
+    });
+    assert.strictEqual(planCollapseL1.mode, 'reconcile_splits');
+    assert.strictEqual(planCollapseL1.shouldDeleteItemizedBreakdownField, true);
+
+    // L4 Safe Read & Duplicate
+    const subRowsL4 = projectSoaSplitSubRows(fixtureL4, SAMPLE_CATEGORIES);
+    assert.strictEqual(subRowsL4.length, 2);
+    assert.strictEqual(subRowsL4[1].isReceivable, true);
+    const dupL4 = sanitizeDuplicateTransactionDraft(fixtureL4);
+    assert.strictEqual(dupL4.itemizedBreakdown, undefined);
+    assert.strictEqual(dupL4.categorySplits.length, 2);
+    assert.strictEqual(dupL4.categorySplits[1].debtRecordId, undefined);
 });
 
 test('4. Copilot Receipt Staging & MCP Source Contracts', () => {
@@ -383,6 +432,13 @@ test('4. Copilot Receipt Staging & MCP Source Contracts', () => {
     const mcpIndexSrc = fs.readFileSync(path.join(ROOT, 'mcp-server/src/tools/index.ts'), 'utf8');
     assert.match(mcpIndexSrc, /transactionDetails:\s*z\.string\(\)\.optional\(\)/);
     assert.match(mcpIndexSrc, /categorySplits:\s*z\.array\(/);
+
+    const receiptModalSrc = fs.readFileSync(path.join(ROOT, 'src/components/ReceiptScannerModal.tsx'), 'utf8');
+    assert.match(
+        receiptModalSrc,
+        /e\.key\s*===\s*'Escape'\s*&&\s*!e\.defaultPrevented/,
+        'ReceiptScannerModal must guard Escape dismissal with !e.defaultPrevented for Combobox two-stage parity'
+    );
 
     assert.strictEqual(formatReceiptSplitItemDetails('  Milk  ', 3), 'Milk (×3)');
     assert.strictEqual(formatReceiptSplitItemDetails('', 1), 'Receipt item');

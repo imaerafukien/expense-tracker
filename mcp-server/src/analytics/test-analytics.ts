@@ -396,6 +396,58 @@ test('aggregateSpendingSummary resolves hierarchical category filter correctly',
     assert.strictEqual(summary.transactionCount, 2);
 });
 
+test('getCategoryAmounts excludes receivables for modern categorySplits and legacy L2/L3 itemizedBreakdown (AGE-64 P1-1)', () => {
+    const modernMixed: RawTransactionDoc = {
+        id: 'tx_m1',
+        userId: 'u1',
+        type: 'expense',
+        amount: 1200,
+        category: 'Groceries',
+        categoryId: 'cat_groc',
+        date: new Date(),
+        categorySplits: [
+            { category: 'Groceries', categoryId: 'cat_groc', amount: 550, isReceivable: false },
+            { category: 'Household', categoryId: 'cat_house', amount: 300, isReceivable: false },
+            { category: 'Account Receivable', amount: 350, isReceivable: true }
+        ]
+    };
+    const m1Res = getCategoryAmounts(modernMixed);
+    assert.strictEqual(m1Res.length, 2);
+    assert.strictEqual(m1Res.reduce((s, r) => s + r.amount, 0), 850);
+
+    const legacyMixedL3: RawTransactionDoc = {
+        id: 'tx_l3',
+        userId: 'u1',
+        type: 'expense',
+        amount: 1000,
+        category: 'Groceries',
+        categoryId: 'cat_groc',
+        date: new Date(),
+        itemizedBreakdown: [
+            { name: 'Rice', price: 600, proratedTotal: 600, category: 'Groceries', categoryId: 'cat_groc', isReceivable: false },
+            { name: 'Alice Meat', price: 400, proratedTotal: 400, category: 'Account Receivable', isReceivable: true }
+        ]
+    };
+    const l3Res = getCategoryAmounts(legacyMixedL3);
+    assert.strictEqual(l3Res.length, 1);
+    assert.strictEqual(l3Res[0].category, 'Groceries');
+    assert.strictEqual(l3Res[0].amount, 600);
+
+    const legacyAllReceivable: RawTransactionDoc = {
+        id: 'tx_all_ar',
+        userId: 'u1',
+        type: 'expense',
+        amount: 400,
+        category: 'Account Receivable',
+        date: new Date(),
+        itemizedBreakdown: [
+            { name: 'Alice Only', price: 400, proratedTotal: 400, category: 'Account Receivable', isReceivable: true }
+        ]
+    };
+    const arRes = getCategoryAmounts(legacyAllReceivable);
+    assert.deepStrictEqual(arRes, []);
+});
+
 test('GetBalanceSheetSummarySchema defaults gracefully', () => {
     const valid = GetBalanceSheetSummarySchema.parse({});
     assert.deepStrictEqual(valid, {});

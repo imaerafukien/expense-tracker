@@ -391,14 +391,24 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
         }
 
         // --- Category Resolution (Read) ---
-        // 1. Calculate dominant category if not explicitly provided but itemizedBreakdown exists
+        // 1. Calculate dominant category if not explicitly provided but categorySplits or itemizedBreakdown exists
         let rawCatName = args.category?.trim();
-        if ((!rawCatName || rawCatName === 'General Expense') && args.type !== 'transfer' && args.itemizedBreakdown && args.itemizedBreakdown.length > 0) {
+        if ((!rawCatName || rawCatName === 'General Expense') && args.type !== 'transfer') {
             const categoryTotals: Record<string, number> = {};
-            for (const item of args.itemizedBreakdown) {
-                const itemCat = item.category?.trim();
-                if (itemCat) {
-                    categoryTotals[itemCat] = (categoryTotals[itemCat] || 0) + (item.proratedTotal ?? item.price ?? 0);
+            if (args.categorySplits && args.categorySplits.length > 0) {
+                for (const split of args.categorySplits) {
+                    if (split.isReceivable) continue;
+                    const splitCat = split.category?.trim();
+                    if (splitCat) {
+                        categoryTotals[splitCat] = (categoryTotals[splitCat] || 0) + (split.amount ?? 0);
+                    }
+                }
+            } else if (args.itemizedBreakdown && args.itemizedBreakdown.length > 0) {
+                for (const item of args.itemizedBreakdown) {
+                    const itemCat = item.category?.trim();
+                    if (itemCat) {
+                        categoryTotals[itemCat] = (categoryTotals[itemCat] || 0) + (item.proratedTotal ?? item.price ?? 0);
+                    }
                 }
             }
             let highestCat: string | undefined;
@@ -539,6 +549,13 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
                 createdAt: Timestamp.now()
             });
             resolvedCategoryId = newCatRef.id;
+            if (processedCategorySplits) {
+                for (const split of processedCategorySplits) {
+                    if (!split.isReceivable && split.category === resolvedCategoryName && !split.categoryId) {
+                        split.categoryId = resolvedCategoryId;
+                    }
+                }
+            }
         }
 
         // --- Auto-create any new itemized breakdown categories ---
