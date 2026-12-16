@@ -29,11 +29,346 @@ import type { Transaction } from '../firebase/transactions';
 import { calculateAccountBalanceDelta } from '../firebase/helpers.ts';
 import { getLeafAccounts } from './accountHierarchy.ts';
 import { formatCurrency } from './formatters.ts';
+import { RESERVED_NON_OPERATING_CATEGORIES } from './investmentMath.ts';
+import {
+    buildCategoryTree,
+    flattenCategoryTree,
+    resolveCategoryHierarchyPath,
+    type CategoryHierarchyRef
+} from './categoryTree.ts';
 
 /**
  * @purpose Default transaction category name for advance subscription escrow financing deposits and refunds.
  */
 export const ESCROW_CATEGORY_NAME = 'Subscription Escrow';
+
+const RESERVED_POOL_BILL_CATEGORY_SET = new Set<string>(
+    RESERVED_NON_OPERATING_CATEGORIES.map(c => c.trim().toLowerCase())
+);
+
+/**
+ * @purpose Flattened hierarchical expense category option rendered inside Subscription Pool Combobox selectors.
+ */
+export interface PoolExpenseCategoryOption {
+    id: string;
+    label: string;
+    sublabel?: string;
+    ancestorPath?: string;
+    depth: number;
+    color?: string;
+}
+
+/**
+ * @purpose Hydration classification for a subscription pool's persisted default category (M1 backward compatibility).
+ */
+export type PoolCategoryHydrationStatus =
+    | 'matched_by_id'
+    | 'matched_legacy_name'
+    | 'unresolved_legacy'
+    | 'stale_deleted_id'
+    | 'blank';
+
+/**
+ * @purpose Deterministic result of hydrating a subscription pool's default category into an operating expense selection.
+ */
+export interface PoolCategoryHydrationResult {
+    categoryId: string;
+    categoryName: string;
+    status: PoolCategoryHydrationStatus;
+    isLegacyUnlinked: boolean;
+    legacyLabel?: string;
+}
+
+/**
+ * @purpose Validation result for a selected or submitted Subscription Pool operating expense category.
+ */
+export interface PoolCategoryValidationResult {
+    isValid: boolean;
+    category?: string;
+    categoryId?: string;
+    error?: string;
+}
+
+/**
+ * @purpose Checks whether a category label matches a reserved non-operating system category (case-insensitive).
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ * @invariant Operating subscription pool bills may never post to reserved non-operating categories such as 'Subscription Escrow' or 'Investments'.
+ * @sideEffects Pure string predicate; zero side effects.
+ */
+export function isReservedPoolBillCategory(name?: string | null): boolean {
+    const normalized = (name || '').trim().toLowerCase();
+    if (!normalized) return false;
+    return RESERVED_POOL_BILL_CATEGORY_SET.has(normalized);
+}
+
+/**
+ * @purpose Builds flattened hierarchical operating expense category options for Subscription Pool Combobox pickers.
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ * @invariant Excludes income categories and all RESERVED_NON_OPERATING_CATEGORIES entries.
+ * @sideEffects Pure tree transformation; zero side effects.
+ */
+export function buildPoolExpenseCategoryOptions(
+    categories: readonly CategoryHierarchyRef[] = []
+): PoolExpenseCategoryOption[] {
+    const operatingExpense = categories.filter(
+        c => Boolean(c.id) && c.type === 'expense' && !isReservedPoolBillCategory(c.name)
+    );
+    if (operatingExpense.length === 0) return [];
+
+    // Cast to satisfy buildCategoryTree's Category[] parameter while preserving structural CategoryHierarchyRef fields.
+    const tree = buildCategoryTree(operatingExpense as unknown as Parameters<typeof buildCategoryTree>[0]);
+    const flattened = flattenCategoryTree(tree);
+    const byId = new Map<string, CategoryHierarchyRef>();
+    for (const c of operatingExpense) {
+        if (c.id) byId.set(c.id, c);
+    }
+
+    return flattened
+        .filter(node => Boolean(node.id))
+        .map(node => {
+            const id = node.id as string;
+            const resolved = resolveCategoryHierarchyPath({
+                categoryId: id,
+                categoryName: node.name,
+                preferredType: 'expense',
+                categories: operatingExpense
+            });
+            const ancestorPath = resolved.ancestorPath || undefined;
+            const sublabel = ancestorPath ? `${ancestorPath} > ${node.name}` : undefined;
+            const raw = byId.get(id);
+            return {
+                id,
+                label: node.name,
+                sublabel,
+                ancestorPath,
+                depth: node.depth,
+                color: raw?.color
+            };
+        });
+}
+
+/**
+ * @purpose Deterministically hydrates a subscription pool's persisted defaultCategory / defaultCategoryId into an operating expense selection.
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ * @invariant Zero guess-linking: ambiguous or unmatched legacy names and stale/deleted IDs return blank categoryId with isLegacyUnlinked: true.
+ * @sideEffects Pure lookup; zero database writes.
+ */
+export function resolvePoolCategorySelection(
+    pool: Pick<SubscriptionPool, 'defaultCategory' | 'defaultCategoryId'> | null | undefined,
+    categories: readonly CategoryHierarchyRef[] = []
+): PoolCategoryHydrationResult {
+    if (!pool) {
+        return {
+            categoryId: '',
+            categoryName: '',
+            status: 'blank',
+            isLegacyUnlinked: false
+        };
+    }
+
+    const rawId = (pool.defaultCategoryId || '').trim();
+    const rawName = (pool.defaultCategory || '').trim();
+
+    if (!rawId && !rawName) {
+        return {
+            categoryId: '',
+            categoryName: '',
+            status: 'blank',
+            isLegacyUnlinked: false
+        };
+    }
+
+    const operatingExpense = categories.filter(
+        c => Boolean(c.id) && c.type === 'expense' && !isReservedPoolBillCategory(c.name)
+    );
+
+    // Pass 1: Explicit defaultCategoryId takes precedence
+    if (rawId) {
+        const matched = operatingExpense.find(c => c.id === rawId);
+        if (matched && matched.id) {
+            return {
+                categoryId: matched.id,
+                categoryName: matched.name,
+                status: 'matched_by_id',
+                isLegacyUnlinked: false
+            };
+        }
+        return {
+            categoryId: '',
+            categoryName: '',
+            status: 'stale_deleted_id',
+            isLegacyUnlinked: true,
+            legacyLabel: rawName || rawId
+        };
+    }
+
+    // Pass 2 [ARCH-SUNSET]: Legacy name-only pool (defaultCategoryId === undefined)
+    if (isReservedPoolBillCategory(rawName)) {
+        return {
+            categoryId: '',
+            categoryName: '',
+            status: 'unresolved_legacy',
+            isLegacyUnlinked: true,
+            legacyLabel: rawName
+        };
+    }
+
+    const resolved = resolveCategoryHierarchyPath({
+        categoryName: rawName,
+        preferredType: 'expense',
+        categories: operatingExpense
+    });
+
+    if (resolved.matchedCategory?.id) {
+        return {
+            categoryId: resolved.matchedCategory.id,
+            categoryName: resolved.matchedCategory.name,
+            status: 'matched_legacy_name',
+            isLegacyUnlinked: false
+        };
+    }
+
+    return {
+        categoryId: '',
+        categoryName: '',
+        status: 'unresolved_legacy',
+        isLegacyUnlinked: true,
+        legacyLabel: rawName
+    };
+}
+
+/**
+ * @purpose Validates that a Subscription Pool or Pay Master Bill category selection resolves to a valid operating expense category.
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ * @invariant Rejects blank, reserved non-operating, income, and unmatched/ambiguous category selections.
+ * @sideEffects Pure validation; zero side effects.
+ */
+export function validatePoolBillCategorySelection(params: {
+    categoryId?: string | null;
+    categoryName?: string | null;
+    categories?: readonly CategoryHierarchyRef[];
+}): PoolCategoryValidationResult {
+    const { categoryId, categoryName, categories = [] } = params;
+    const trimmedId = (categoryId || '').trim();
+    const trimmedName = (categoryName || '').trim();
+
+    if (!trimmedId && !trimmedName) {
+        return { isValid: false, error: 'Please select an operating expense category.' };
+    }
+
+    if (trimmedName && isReservedPoolBillCategory(trimmedName)) {
+        return {
+            isValid: false,
+            error: `"${trimmedName}" is a reserved non-operating category and cannot be used for subscription pool bills.`
+        };
+    }
+
+    const operatingExpense = categories.filter(
+        c => Boolean(c.id) && c.type === 'expense' && !isReservedPoolBillCategory(c.name)
+    );
+
+    if (trimmedId) {
+        const anyMatch = categories.find(c => c.id === trimmedId);
+        if (anyMatch && anyMatch.type === 'income') {
+            return {
+                isValid: false,
+                error: `"${anyMatch.name}" is an income category. Select an operating expense category instead.`
+            };
+        }
+        if (anyMatch && isReservedPoolBillCategory(anyMatch.name)) {
+            return {
+                isValid: false,
+                error: `"${anyMatch.name}" is a reserved non-operating category and cannot be used for subscription pool bills.`
+            };
+        }
+        const matched = operatingExpense.find(c => c.id === trimmedId);
+        if (!matched || !matched.id) {
+            return {
+                isValid: false,
+                error: 'Selected category could not be found. Please choose an active expense category.'
+            };
+        }
+        return {
+            isValid: true,
+            category: matched.name,
+            categoryId: matched.id
+        };
+    }
+
+    const resolved = resolveCategoryHierarchyPath({
+        categoryName: trimmedName,
+        preferredType: 'expense',
+        categories: operatingExpense
+    });
+
+    if (!resolved.matchedCategory?.id) {
+        return {
+            isValid: false,
+            error: `Category "${trimmedName}" does not match a unique operating expense category.`
+        };
+    }
+
+    return {
+        isValid: true,
+        category: resolved.matchedCategory.name,
+        categoryId: resolved.matchedCategory.id
+    };
+}
+
+/**
+ * @purpose Returns active (non-archived, persisted) subscription pools suitable for quick-action modals.
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ * @sideEffects Pure filter; zero side effects.
+ */
+export function getActiveSubscriptionPools(
+    pools: readonly SubscriptionPool[] = []
+): SubscriptionPool[] {
+    return pools.filter(p => !p.isArchived && Boolean(p.id));
+}
+
+/**
+ * @purpose Resolves the initial subscription pool when opening an EscrowModal from Home or Debts.
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ * @invariant For 'refund' action without a targetPool, prefers the first active pool holding positive escrow balance (> 0.005).
+ * @sideEffects Pure selection; zero side effects.
+ */
+export function resolveInitialModalPool(params: {
+    targetPool?: SubscriptionPool | null;
+    pools?: readonly SubscriptionPool[];
+    preferredAction?: 'pay_bill' | 'deposit' | 'refund';
+}): SubscriptionPool | null {
+    const { targetPool, pools = [], preferredAction } = params;
+    if (targetPool) return targetPool;
+
+    const activePools = getActiveSubscriptionPools(pools);
+    if (activePools.length === 0) return null;
+
+    if (preferredAction === 'refund') {
+        const funded = activePools.find(p => (p.totalEscrowBalance || 0) > 0.005);
+        if (funded) return funded;
+    }
+
+    return activePools[0];
+}
+
+/**
+ * @purpose Formats a Date as a local calendar YYYY-MM-DD string using local Date getters (zero UTC rollover drift).
+ *
+ * @primitive SubscriptionEscrow (Domain: EXP)
+ * @sideEffects Pure date formatting; zero side effects.
+ */
+export function formatLocalDateInputValue(date: Date = new Date()): string {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+}
 
 /**
  * @purpose Input parameters for computing master bill payment drawdowns across pool members.
@@ -751,8 +1086,17 @@ export async function executePaySubscriptionPoolBill(
         const entryRef = adapter.newDocRef('escrow_entries');
         const txDate = adapter.timestampFromDate(date || new Date());
         const now = adapter.timestampNow();
-        const effectiveCategory = category || pool.defaultCategory || 'Subscriptions';
-        const effectiveCategoryId = categoryId || pool.defaultCategoryId;
+        const trimmedOverrideCategory = category?.trim();
+        const effectiveCategory = trimmedOverrideCategory || pool.defaultCategory || 'Subscriptions';
+        const effectiveCategoryId = trimmedOverrideCategory
+            ? (categoryId?.trim() || undefined)
+            : (categoryId?.trim() || pool.defaultCategoryId);
+
+        if (isReservedPoolBillCategory(effectiveCategory)) {
+            throw new Error(
+                `Cannot pay subscription pool bill under reserved non-operating category "${effectiveCategory}". Select an operating expense category instead.`
+            );
+        }
 
         const shortfallDebtIds: string[] = [];
         const enrichedDrawdowns = [...drawdown.memberDrawdowns];
@@ -792,6 +1136,7 @@ export async function executePaySubscriptionPoolBill(
                 amountSettled: 0,
                 status: 'pending',
                 category: effectiveCategory,
+                categoryId: effectiveCategoryId,
                 notes: `Subscription shortfall for ${pool.name} (${item.dd.contactName})`,
                 date: txDate,
                 isSplitItem: true,
@@ -988,5 +1333,13 @@ export function assertSafeEscrowTransactionUpdate(
         if (updates.categoryId !== undefined && (updates.categoryId || '') !== (oldTx.categoryId || '')) {
             throw new Error('Cannot change the category of an escrow deposit or refund transaction.');
         }
+    } else if (
+        oldTx.escrowEntryType === 'bill_drawdown' &&
+        updates.category !== undefined &&
+        isReservedPoolBillCategory(updates.category)
+    ) {
+        throw new Error(
+            `Cannot change a subscription pool master bill category to reserved non-operating category "${updates.category}".`
+        );
     }
 }

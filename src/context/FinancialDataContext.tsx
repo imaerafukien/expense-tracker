@@ -22,17 +22,20 @@ import {
     subscribeToTransactions,
     subscribeToDebtRecords,
     subscribeToInvestments,
+    subscribeToSubscriptionPools,
     getAccounts,
     getCategories,
     getContacts,
     getDebtRecords,
     getInvestments,
+    getSubscriptionPools,
     type Account,
     type Category,
     type Contact,
     type Transaction,
     type DebtRecord,
-    type InvestmentHolding
+    type InvestmentHolding,
+    type SubscriptionPool
 } from '../firebase/db';
 
 /**
@@ -45,6 +48,7 @@ export interface FinancialDataContextType {
     transactions: Transaction[];
     debtRecords: DebtRecord[];
     investments: InvestmentHolding[];
+    subscriptionPools: SubscriptionPool[];
     loading: boolean;
     loadingTransactions: boolean;
     getAccountById: (id: string | undefined | null) => Account | undefined;
@@ -52,11 +56,13 @@ export interface FinancialDataContextType {
     getContactById: (id: string | undefined | null) => Contact | undefined;
     getDebtRecordById: (id: string | undefined | null) => DebtRecord | undefined;
     getInvestmentById: (id: string | undefined | null) => InvestmentHolding | undefined;
+    getSubscriptionPoolById: (id: string | undefined | null) => SubscriptionPool | undefined;
     refreshAccounts: () => Promise<void>;
     refreshCategories: () => Promise<void>;
     refreshContacts: () => Promise<void>;
     refreshDebtRecords: () => Promise<void>;
     refreshInvestments: () => Promise<void>;
+    refreshSubscriptionPools: () => Promise<void>;
 }
 
 const FinancialDataContext = createContext<FinancialDataContextType | undefined>(undefined);
@@ -72,6 +78,7 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const [transactions, setTransactions] = useState<Transaction[]>([]);
     const [debtRecords, setDebtRecords] = useState<DebtRecord[]>([]);
     const [investments, setInvestments] = useState<InvestmentHolding[]>([]);
+    const [subscriptionPools, setSubscriptionPools] = useState<SubscriptionPool[]>([]);
     const [loading, setLoading] = useState<boolean>(true);
     const [loadingTransactions, setLoadingTransactions] = useState<boolean>(true);
     const [prevUserId, setPrevUserId] = useState<string | null>(user?.uid ?? null);
@@ -85,6 +92,7 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
             setTransactions([]);
             setDebtRecords([]);
             setInvestments([]);
+            setSubscriptionPools([]);
             setLoading(false);
             setLoadingTransactions(false);
         } else {
@@ -186,6 +194,16 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
             }
         );
 
+        const unsubSubscriptionPools = subscribeToSubscriptionPools(
+            user.uid,
+            (pools) => {
+                setSubscriptionPools(pools);
+            },
+            (err) => {
+                console.warn('FinancialDataContext: Subscription pools subscription error', err);
+            }
+        );
+
         return () => {
             clearTimeout(safetyTimeout);
             unsubAccounts();
@@ -194,6 +212,7 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
             unsubTransactions();
             unsubDebtRecords();
             unsubInvestments();
+            unsubSubscriptionPools();
         };
     }, [user]);
 
@@ -221,6 +240,11 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         if (!id) return undefined;
         return investments.find(h => h.id === id);
     }, [investments]);
+
+    const getSubscriptionPoolById = useCallback((id: string | undefined | null): SubscriptionPool | undefined => {
+        if (!id) return undefined;
+        return subscriptionPools.find(p => p.id === id);
+    }, [subscriptionPools]);
 
     const refreshAccounts = useCallback(async () => {
         if (!user) return;
@@ -272,6 +296,16 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
     }, [user]);
 
+    const refreshSubscriptionPools = useCallback(async () => {
+        if (!user) return;
+        try {
+            const pools = await getSubscriptionPools(user.uid);
+            setSubscriptionPools(pools);
+        } catch (err) {
+            console.error('Manual refreshSubscriptionPools failed', err);
+        }
+    }, [user]);
+
     const value = useMemo<FinancialDataContextType>(() => ({
         accounts,
         categories,
@@ -279,6 +313,7 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         transactions,
         debtRecords,
         investments,
+        subscriptionPools,
         loading,
         loadingTransactions,
         getAccountById,
@@ -286,11 +321,13 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         getContactById,
         getDebtRecordById,
         getInvestmentById,
+        getSubscriptionPoolById,
         refreshAccounts,
         refreshCategories,
         refreshContacts,
         refreshDebtRecords,
-        refreshInvestments
+        refreshInvestments,
+        refreshSubscriptionPools
     }), [
         accounts,
         categories,
@@ -298,6 +335,7 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         transactions,
         debtRecords,
         investments,
+        subscriptionPools,
         loading,
         loadingTransactions,
         getAccountById,
@@ -305,11 +343,13 @@ export const FinancialDataProvider: React.FC<{ children: React.ReactNode }> = ({
         getContactById,
         getDebtRecordById,
         getInvestmentById,
+        getSubscriptionPoolById,
         refreshAccounts,
         refreshCategories,
         refreshContacts,
         refreshDebtRecords,
-        refreshInvestments
+        refreshInvestments,
+        refreshSubscriptionPools
     ]);
 
     return (

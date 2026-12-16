@@ -23,6 +23,7 @@ import {
     getDoc,
     getDocs,
     deleteDoc,
+    deleteField,
     updateDoc,
     query,
     where,
@@ -56,6 +57,7 @@ export type {
 };
 import {
     ESCROW_CATEGORY_NAME,
+    isReservedPoolBillCategory,
     assertLeafAccount,
     calculatePoolTotalEscrow,
     calculateDepositAllocation,
@@ -346,6 +348,11 @@ export const subscribeToAllEscrowEntries = (
 export const createSubscriptionPool = async (
     params: CreateSubscriptionPoolParams
 ): Promise<string> => {
+    if (params.defaultCategory && isReservedPoolBillCategory(params.defaultCategory)) {
+        throw new Error(
+            `Cannot set subscription pool default category to reserved non-operating category "${params.defaultCategory}".`
+        );
+    }
     const { userId, members, ...rest } = params;
     const docRef = doc(collection(db, 'users', userId, 'subscription_pools'));
     const payload = cleanFirestoreData({
@@ -385,7 +392,15 @@ export const updateSubscriptionPool = async (
     poolId: string,
     updates: UpdateSubscriptionPoolParams
 ): Promise<void> => {
+    if (updates.defaultCategory && isReservedPoolBillCategory(updates.defaultCategory)) {
+        throw new Error(
+            `Cannot set subscription pool default category to reserved non-operating category "${updates.defaultCategory}".`
+        );
+    }
     const payload: Record<string, unknown> = { ...updates, updatedAt: Timestamp.now() };
+    if (updates.defaultCategory !== undefined && !updates.defaultCategoryId) {
+        payload.defaultCategoryId = deleteField();
+    }
     if (updates.members) payload.totalEscrowBalance = calculatePoolTotalEscrow(updates.members);
     await updateDoc(doc(db, 'users', userId, 'subscription_pools', poolId), cleanFirestoreData(payload));
 };

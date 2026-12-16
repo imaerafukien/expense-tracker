@@ -249,6 +249,9 @@
     justify-content: center;
     z-index: 1000;
     padding: 1rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    box-sizing: border-box;
 }
 
 .modal-backdrop .modal-card {
@@ -257,8 +260,11 @@
     border-radius: 8px;
     width: 100%;
     max-width: 520px;
-    max-height: 90vh;
-    overflow-y: auto;
+    max-height: none;
+    overflow: visible;
+    margin: auto;
+    position: relative;
+    box-sizing: border-box;
     box-shadow: 0 16px 32px rgba(0, 0, 0, 0.5);
 }
 
@@ -302,6 +308,28 @@
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
+    overflow: visible;
+}
+
+.modal-backdrop .form-group:has(.combobox-dropdown) {
+    position: relative;
+    z-index: 30;
+}
+
+.form-row-2col .combobox-container {
+    width: 100%;
+    min-width: 0;
+}
+
+.pool-legacy-category-hint {
+    margin-top: 0.3rem;
+    font-size: 0.76rem;
+    line-height: 1.35;
+    color: var(--attention-fg, #d29922);
+    background: rgba(210, 153, 34, 0.1);
+    border: 1px solid rgba(210, 153, 34, 0.35);
+    border-radius: 6px;
+    padding: 0.4rem 0.6rem;
 }
 
 .form-group {
@@ -365,6 +393,7 @@
     justify-content: flex-end;
     gap: 0.5rem;
     background: var(--canvas-inset, #010409);
+    border-radius: 0 0 8px 8px;
 }
 
 .empty-state {
@@ -1352,7 +1381,7 @@
     }
 
     .modal-backdrop {
-        padding: 0.5rem;
+        padding: 0.5rem 0.5rem calc(5.5rem + env(safe-area-inset-bottom, 0px));
         align-items: flex-start;
         overflow-y: auto;
     }
@@ -1362,8 +1391,9 @@
         width: 100%;
         max-width: 100%;
         box-sizing: border-box;
-        max-height: calc(100dvh - 5rem);
-        margin: auto 0;
+        max-height: none;
+        overflow: visible;
+        margin: 0 auto;
     }
 
     .modal-backdrop .modal-header {

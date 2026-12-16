@@ -8,11 +8,12 @@
  *
  * @invariant Contacts with active unsettled debts or non-zero balances cannot be deleted (enforced via canDeleteContactSafely).
  *
- * @sideEffects Subscribes to `subscription_pools` in Firestore and deletes contacts/pools via Firebase services;
+ * @sideEffects Consumes shared `subscriptionPools` from FinancialDataContext and deletes contacts/pools via Firebase services;
  *              all contact, debt, and settlement mutations refresh shared context state.
  */
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
     Users,
     UserPlus,
@@ -32,7 +33,6 @@ import SummaryCard from '../components/SummaryCard';
 import {
     deleteContactSafely,
     canDeleteContactSafely,
-    subscribeToSubscriptionPools,
     deleteSubscriptionPool,
     type Contact,
     type SubscriptionPool,
@@ -74,13 +74,18 @@ import './DebtTrackerPage.css';
  *
  * @invariant Summary metrics sum only unsettled debt remaining amounts across the shared FinancialDataContext debt cache.
  *
- * @sideEffects Establishes a Firestore `subscription_pools` listener on mount and invokes `deleteContactSafely` on confirmed contact deletion.
+ * @sideEffects Invokes `deleteContactSafely` and `deleteSubscriptionPool` on confirmed deletions while reading shared `subscriptionPools` from FinancialDataContext.
  */
 export default function DebtTrackerPage() {
     const { user } = useAuth();
-    const { contacts, debtRecords: debts, refreshDebtRecords } = useFinancialData();
-    const [pools, setPools] = useState<SubscriptionPool[]>([]);
-    const [activeTab, setActiveTab] = useState<'contacts' | 'records' | 'pools'>('contacts');
+    const [searchParams] = useSearchParams();
+    const { contacts, debtRecords: debts, subscriptionPools: pools, refreshDebtRecords } = useFinancialData();
+    const initialTabParam = searchParams.get('tab');
+    const initialTab: 'contacts' | 'records' | 'pools' =
+        initialTabParam === 'records' || initialTabParam === 'pools' || initialTabParam === 'contacts'
+            ? initialTabParam
+            : 'contacts';
+    const [activeTab, setActiveTab] = useState<'contacts' | 'records' | 'pools'>(initialTab);
     const [billPaidNotice, setBillPaidNotice] = useState<BillPaidFeedback | null>(null);
 
     const newContactModalRef = useRef<OpenableModalHandle>(null);
@@ -95,19 +100,6 @@ export default function DebtTrackerPage() {
     const escrowRefundModalRef = useRef<EscrowRefundModalHandle>(null);
 
     const loadData = refreshDebtRecords;
-
-    // Real-time subscription to subscription pools (debts live in shared FinancialDataContext)
-    useEffect(() => {
-        if (!user) return;
-        const unsubPools = subscribeToSubscriptionPools(
-            user.uid,
-            (p) => setPools(p),
-            (err) => console.error('Error in subscription pools subscription:', err)
-        );
-        return () => {
-            unsubPools();
-        };
-    }, [user]);
 
     // Financial Metrics
     const metrics = useMemo(() => {

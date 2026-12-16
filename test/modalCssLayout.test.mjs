@@ -639,5 +639,70 @@ test('13. Debt Ledger Filters CSS Cascade, Combobox Overflow, Search Width Bound
     );
 });
 
+test('14. Escrow Modal Overlay Scrolling, Combobox Popover Containment & Home Pool Menu Cascade (AGE-63 / #79)', () => {
+    const debtCssPath = path.resolve('src/pages/DebtTrackerPage.css');
+    const indexCssPath = path.resolve('src/index.css');
+    const debtCss = fs.readFileSync(debtCssPath, 'utf-8');
+    const indexCss = fs.readFileSync(indexCssPath, 'utf-8');
+
+    // (a) DebtTrackerPage.css base modal overlay scroll + card overflow: visible
+    const backdropMatch = debtCss.match(/\.modal-backdrop\s*\{([^}]+)\}/);
+    assert.ok(backdropMatch, 'Base .modal-backdrop rule must exist in DebtTrackerPage.css');
+    assert.match(backdropMatch[1], /overflow-y:\s*auto/, '.modal-backdrop must set overflow-y: auto');
+    assert.match(backdropMatch[1], /overscroll-behavior:\s*contain/, '.modal-backdrop must set overscroll-behavior: contain');
+
+    const cardMatch = debtCss.match(/\.modal-backdrop\s+\.modal-card\s*\{([^}]+)\}/);
+    assert.ok(cardMatch, 'Base .modal-backdrop .modal-card rule must exist in DebtTrackerPage.css');
+    assert.match(cardMatch[1], /overflow:\s*visible/, '.modal-backdrop .modal-card must set overflow: visible');
+    assert.match(cardMatch[1], /max-height:\s*none/, '.modal-backdrop .modal-card must set max-height: none');
+    assert.match(cardMatch[1], /margin:\s*auto/, '.modal-backdrop .modal-card must set margin: auto');
+    assert.match(cardMatch[1], /box-sizing:\s*border-box/, '.modal-backdrop .modal-card must set box-sizing: border-box');
+    assert.strictEqual(/overflow-y:\s*auto/.test(cardMatch[1]), false, '.modal-backdrop .modal-card must not clip with overflow-y: auto');
+
+    const bodyMatch = debtCss.match(/\.modal-backdrop\s+\.modal-body\s*\{([^}]+)\}/);
+    assert.ok(bodyMatch, 'Base .modal-backdrop .modal-body rule must exist');
+    assert.match(bodyMatch[1], /overflow:\s*visible/, '.modal-backdrop .modal-body must set overflow: visible');
+
+    assert.match(
+        debtCss,
+        /\.modal-backdrop\s+\.form-group:has\(\.combobox-dropdown\)\s*\{[^}]*z-index:\s*30/,
+        '.modal-backdrop .form-group:has(.combobox-dropdown) must elevate z-index: 30'
+    );
+
+    const media540Idx = debtCss.indexOf('@media (max-width: 540px)');
+    assert.ok(media540Idx !== -1, 'Expected @media (max-width: 540px) in DebtTrackerPage.css');
+    assert.ok(debtCss.indexOf('.modal-backdrop {') < media540Idx, 'Base .modal-backdrop must precede @media (max-width: 540px)');
+
+    const media540Block = extractMediaQueryBlock(debtCss, '@media (max-width: 540px)');
+    assert.ok(media540Block, 'Expected extractable @media (max-width: 540px) block in DebtTrackerPage.css');
+    assert.match(
+        media540Block,
+        /\.modal-backdrop\s*\{[^}]*calc\(5\.5rem \+ env\(safe-area-inset-bottom, 0px\)\)/,
+        '@media (max-width: 540px) .modal-backdrop must reserve bottom padding for MobileBottomNav'
+    );
+    assert.match(media540Block, /width:\s*100%/, '@media (max-width: 540px) modal card must set width: 100%');
+    assert.match(media540Block, /max-width:\s*100%/, '@media (max-width: 540px) modal card must set max-width: 100%');
+    assert.match(media540Block, /max-height:\s*none/, '@media (max-width: 540px) modal card must set max-height: none');
+    assert.match(media540Block, /overflow:\s*visible/, '@media (max-width: 540px) modal card must set overflow: visible');
+    assert.strictEqual(/100vw/.test(media540Block), false, '@media (max-width: 540px) must not use 100vw');
+
+    // (b) src/index.css Home Subscription Pool menu cascade
+    const baseWrapIdx = indexCss.indexOf('.home-pool-menu-wrap');
+    const baseMenuIdx = indexCss.indexOf('.home-pool-menu {');
+    const media768Idx = indexCss.indexOf('@media (max-width: 768px)');
+    const media640Idx = indexCss.indexOf('@media (max-width: 640px)');
+    assert.ok(baseWrapIdx !== -1 && baseMenuIdx !== -1, 'Base .home-pool-menu-wrap and .home-pool-menu must exist in src/index.css');
+    assert.ok(
+        baseWrapIdx < media768Idx && baseMenuIdx < media768Idx && media768Idx < media640Idx,
+        'Home pool menu CSS cascade must preserve base < @media (max-width: 768px) < @media (max-width: 640px)'
+    );
+
+    const media640Block = extractMediaQueryBlock(indexCss, '@media (max-width: 640px)');
+    assert.ok(media640Block, 'Expected extractable @media (max-width: 640px) block in src/index.css');
+    assert.match(media640Block, /\.home-pool-menu\s*\{[^}]*width:\s*100%/, '@media (max-width: 640px) .home-pool-menu must set width: 100%');
+    assert.match(media640Block, /\.home-pool-menu\s*\{[^}]*max-width:\s*100%/, '@media (max-width: 640px) .home-pool-menu must set max-width: 100%');
+    assert.match(media640Block, /\.home-pool-menu\s*\{[^}]*box-sizing:\s*border-box/, '@media (max-width: 640px) .home-pool-menu must set box-sizing: border-box');
+});
+
 
 
