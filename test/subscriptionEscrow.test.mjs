@@ -27,7 +27,14 @@ import {
     assertDebtRecordDeletable,
     assertDebtRecordUpdateAllowed,
     assertSafeEscrowTransactionUpdate,
-    formatBillPaidFeedback
+    formatBillPaidFeedback,
+    isReservedPoolBillCategory,
+    buildPoolExpenseCategoryOptions,
+    resolvePoolCategorySelection,
+    validatePoolBillCategorySelection,
+    getActiveSubscriptionPools,
+    resolveInitialModalPool,
+    formatLocalDateInputValue
 } from '../src/utils/escrowAccounting.ts';
 import { canDeleteContactSafely } from '../src/firebase/helpers.ts';
 import { getCategoryAmounts } from '../src/utils/categoryAggregation.ts';
@@ -853,4 +860,343 @@ test('20. Outcome-Review Fix Contracts (F1, F3, F4, F5)', () => {
     const ledgerSrc = fs.readFileSync(path.resolve('src/components/debts/DebtLedgerSection.tsx'), 'utf-8');
     assert.match(ledgerSrc, /if\s*\(isEscrowShortfallDebt\(record\)\)\s*\{\s*alert\(/);
     assert.ok(ledgerSrc.includes('disabled={deletingDebtId === record.id}'));
+});
+
+test('21. isReservedPoolBillCategory & buildPoolExpenseCategoryOptions (AGE-63 / #79)', () => {
+    assert.strictEqual(isReservedPoolBillCategory('Subscription Escrow'), true);
+    assert.strictEqual(isReservedPoolBillCategory('  subscription escrow  '), true);
+    assert.strictEqual(isReservedPoolBillCategory('Investments'), true);
+    assert.strictEqual(isReservedPoolBillCategory('Transfer'), true);
+    assert.strictEqual(isReservedPoolBillCategory('YouTube Family'), false);
+    assert.strictEqual(isReservedPoolBillCategory(''), false);
+
+    assert.deepStrictEqual(buildPoolExpenseCategoryOptions([]), []);
+
+    const categories = [
+        { id: 'cat_subs', name: 'Subscriptions', type: 'expense' },
+        { id: 'cat_yt', name: 'YouTube Family', type: 'expense', parentCategoryId: 'cat_subs', color: '#ff0000' },
+        { id: 'cat_sal', name: 'Salary', type: 'income' },
+        { id: 'cat_escrow', name: 'Subscription Escrow', type: 'expense' }
+    ];
+
+    const opts = buildPoolExpenseCategoryOptions(categories);
+    assert.strictEqual(opts.length, 2);
+    assert.strictEqual(opts[0].id, 'cat_subs');
+    assert.strictEqual(opts[0].depth, 0);
+    assert.strictEqual(opts[1].id, 'cat_yt');
+    assert.strictEqual(opts[1].label, 'YouTube Family');
+    assert.strictEqual(opts[1].ancestorPath, 'Subscriptions');
+    assert.strictEqual(opts[1].sublabel, 'Subscriptions > YouTube Family');
+    assert.strictEqual(opts[1].depth, 1);
+    assert.strictEqual(opts.some(o => o.id === 'cat_sal'), false);
+    assert.strictEqual(opts.some(o => o.id === 'cat_escrow'), false);
+});
+
+test('22. resolvePoolCategorySelection M1 legacy & modern states P1-P5 (AGE-63 / #79)', () => {
+    const categories = [
+        { id: 'cat_subs', name: 'Subscriptions', type: 'expense' },
+        { id: 'cat_yt', name: 'YouTube Family', type: 'expense', parentCategoryId: 'cat_subs' },
+        { id: 'cat_ent', name: 'Entertainment', type: 'expense' },
+        { id: 'cat_dup_a', name: 'Streaming', type: 'expense', parentCategoryId: 'cat_subs' },
+        { id: 'cat_dup_b', name: 'Streaming', type: 'expense', parentCategoryId: 'cat_ent' },
+        { id: 'cat_inc_subs', name: 'Subscriptions', type: 'income' }
+    ];
+
+    // P1: ID beats renamed label
+    const p1 = resolvePoolCategorySelection(
+        { defaultCategory: 'Old Renamed Label', defaultCategoryId: 'cat_yt' },
+        categories
+    );
+    assert.strictEqual(p1.status, 'matched_by_id');
+    assert.strictEqual(p1.categoryId, 'cat_yt');
+    assert.strictEqual(p1.categoryName, 'YouTube Family');
+    assert.strictEqual(p1.isLegacyUnlinked, false);
+
+    // P2: Legacy name-only (explicit defaultCategoryId === undefined) matches unambiguous expense & ignores income namesake
+    const p2Fixture = { defaultCategory: 'Subscriptions', defaultCategoryId: undefined };
+    assert.strictEqual(p2Fixture.defaultCategoryId, undefined);
+    const p2 = resolvePoolCategorySelection(p2Fixture, categories);
+    assert.strictEqual(p2.status, 'matched_legacy_name');
+    assert.strictEqual(p2.categoryId, 'cat_subs');
+    assert.strictEqual(p2.categoryName, 'Subscriptions');
+    assert.strictEqual(p2.isLegacyUnlinked, false);
+
+    // P3: Legacy unmatched & duplicate leaves -> unresolved_legacy with zero guess-linking
+    const p3Unmatched = { defaultCategory: 'Legacy Deleted Cat', defaultCategoryId: undefined };
+    assert.strictEqual(p3Unmatched.defaultCategoryId, undefined);
+    const r3a = resolvePoolCategorySelection(p3Unmatched, categories);
+    assert.strictEqual(r3a.status, 'unresolved_legacy');
+    assert.strictEqual(r3a.categoryId, '');
+    assert.strictEqual(r3a.isLegacyUnlinked, true);
+    assert.strictEqual(r3a.legacyLabel, 'Legacy Deleted Cat');
+
+    const p3Ambiguous = { defaultCategory: 'Streaming', defaultCategoryId: undefined };
+    assert.strictEqual(p3Ambiguous.defaultCategoryId, undefined);
+    const r3b = resolvePoolCategorySelection(p3Ambiguous, categories);
+    assert.strictEqual(r3b.status, 'unresolved_legacy');
+    assert.strictEqual(r3b.categoryId, '');
+    assert.strictEqual(r3b.isLegacyUnlinked, true);
+
+    // P4: Stale deleted ID
+    const p4 = resolvePoolCategorySelection(
+        { defaultCategory: 'Old Cat', defaultCategoryId: 'cat_deleted_999' },
+        categories
+    );
+    assert.strictEqual(p4.status, 'stale_deleted_id');
+    assert.strictEqual(p4.categoryId, '');
+    assert.strictEqual(p4.isLegacyUnlinked, true);
+    assert.strictEqual(p4.legacyLabel, 'Old Cat');
+
+    // P5: null / blank
+    const p5a = resolvePoolCategorySelection(null, categories);
+    assert.strictEqual(p5a.status, 'blank');
+    assert.strictEqual(p5a.categoryId, '');
+    assert.strictEqual(p5a.isLegacyUnlinked, false);
+
+    const p5b = resolvePoolCategorySelection({ defaultCategory: '', defaultCategoryId: '' }, categories);
+    assert.strictEqual(p5b.status, 'blank');
+});
+
+test('23. validatePoolBillCategorySelection rejects invalid & accepts valid operating expense categories (AGE-63 / #79)', () => {
+    const categories = [
+        { id: 'cat_subs', name: 'Subscriptions', type: 'expense' },
+        { id: 'cat_yt', name: 'YouTube Family', type: 'expense', parentCategoryId: 'cat_subs' },
+        { id: 'cat_sal', name: 'Salary', type: 'income' },
+        { id: 'cat_dup_1', name: 'Other', type: 'expense', parentCategoryId: 'cat_subs' },
+        { id: 'cat_dup_2', name: 'Other', type: 'expense' }
+    ];
+
+    assert.strictEqual(validatePoolBillCategorySelection({ categoryId: '', categoryName: '', categories }).isValid, false);
+    assert.strictEqual(validatePoolBillCategorySelection({ categoryName: 'Subscription Escrow', categories }).isValid, false);
+    assert.strictEqual(validatePoolBillCategorySelection({ categoryName: 'Investments', categories }).isValid, false);
+    assert.strictEqual(validatePoolBillCategorySelection({ categoryId: 'cat_sal', categories }).isValid, false);
+    assert.strictEqual(validatePoolBillCategorySelection({ categoryName: 'Nonexistent', categories }).isValid, false);
+    assert.strictEqual(validatePoolBillCategorySelection({ categoryName: 'Other', categories }).isValid, false);
+
+    const validById = validatePoolBillCategorySelection({ categoryId: 'cat_yt', categories });
+    assert.strictEqual(validById.isValid, true);
+    assert.strictEqual(validById.category, 'YouTube Family');
+    assert.strictEqual(validById.categoryId, 'cat_yt');
+
+    const validByPath = validatePoolBillCategorySelection({ categoryName: 'Subscriptions > YouTube Family', categories });
+    assert.strictEqual(validByPath.isValid, true);
+    assert.strictEqual(validByPath.category, 'YouTube Family');
+    assert.strictEqual(validByPath.categoryId, 'cat_yt');
+});
+
+test('24. getActiveSubscriptionPools, resolveInitialModalPool & formatLocalDateInputValue (AGE-63 / #79)', () => {
+    const pools = [
+        { id: 'p_arch', name: 'Archived', isArchived: true, totalEscrowBalance: 500 },
+        { id: 'p_empty', name: 'Zero Held', isArchived: false, totalEscrowBalance: 0 },
+        { id: 'p_funded', name: 'Funded', isArchived: false, totalEscrowBalance: 320 }
+    ];
+
+    const active = getActiveSubscriptionPools(pools);
+    assert.deepStrictEqual(active.map(p => p.id), ['p_empty', 'p_funded']);
+
+    // Honors targetPool
+    assert.strictEqual(resolveInitialModalPool({ targetPool: pools[1], pools, preferredAction: 'refund' })?.id, 'p_empty');
+    // Refund prefers funded pool
+    assert.strictEqual(resolveInitialModalPool({ pools, preferredAction: 'refund' })?.id, 'p_funded');
+    // Pay bill picks first active
+    assert.strictEqual(resolveInitialModalPool({ pools, preferredAction: 'pay_bill' })?.id, 'p_empty');
+    // Empty returns null
+    assert.strictEqual(resolveInitialModalPool({ pools: [], preferredAction: 'deposit' }), null);
+
+    // Local date formatting
+    const d = new Date(2026, 2, 5, 23, 55, 0); // March 5, 2026 local
+    assert.strictEqual(formatLocalDateInputValue(d), '2026-03-05');
+});
+
+test('25. executePaySubscriptionPoolBill categoryId parity, override isolation, legacy D1, and reserved guard (AGE-63 / #79)', async () => {
+    const makeMockAdapter = (initialPool) => {
+        const docs = new Map();
+        docs.set('subscription_pools/pool_1', { ...initialPool });
+        docs.set('accounts/acc_bpi', { id: 'acc_bpi', name: 'BPI Checking', type: 'bank', balance: 5000 });
+        docs.set('contacts/c_bob', { id: 'c_bob', name: 'Bob', currentBalance: 0 });
+        const writes = [];
+        let seq = 1;
+
+        const adapter = {
+            docRef: (col, id) => ({ col, id, path: `${col}/${id}` }),
+            newDocRef: (col) => {
+                const id = `${col}_${seq++}`;
+                return { col, id, path: `${col}/${id}` };
+            },
+            timestampNow: () => 'NOW',
+            timestampFromDate: (d) => d,
+            incrementValue: (n) => ({ __inc: n }),
+            cleanData: (obj) => {
+                const out = {};
+                for (const [k, v] of Object.entries(obj)) {
+                    if (v !== undefined) out[k] = v;
+                }
+                return out;
+            },
+            runTransaction: async (fn) => {
+                const txn = {
+                    get: async (ref) => ({
+                        exists: () => docs.has(ref.path),
+                        data: () => docs.get(ref.path)
+                    }),
+                    set: (ref, data) => {
+                        writes.push({ op: 'set', path: ref.path, col: ref.col, data });
+                        docs.set(ref.path, data);
+                    },
+                    update: (ref, data) => {
+                        writes.push({ op: 'update', path: ref.path, col: ref.col, data });
+                    }
+                };
+                return fn(txn);
+            }
+        };
+        return { adapter, writes };
+    };
+
+    const basePool = {
+        id: 'pool_1',
+        name: 'YouTube Family',
+        monthlyCost: 384,
+        hostMonthlyShare: 64,
+        defaultCategory: 'Subscriptions',
+        defaultCategoryId: 'cat_subs',
+        members: [{ contactId: 'c_bob', contactName: 'Bob', monthlyShare: 320, escrowBalance: 0, isActive: true }]
+    };
+
+    // (a) { category, categoryId } writes BOTH to master transactions & shortfall debt_records (D2)
+    {
+        const { adapter, writes } = makeMockAdapter(basePool);
+        await executePaySubscriptionPoolBill(adapter, 'u1', {
+            poolId: 'pool_1',
+            accountId: 'acc_bpi',
+            category: 'YouTube Family',
+            categoryId: 'cat_yt'
+        });
+        const txWrite = writes.find(w => w.op === 'set' && w.col === 'transactions');
+        const debtWrite = writes.find(w => w.op === 'set' && w.col === 'debt_records');
+        assert.strictEqual(txWrite.data.category, 'YouTube Family');
+        assert.strictEqual(txWrite.data.categoryId, 'cat_yt');
+        assert.strictEqual(debtWrite.data.category, 'YouTube Family');
+        assert.strictEqual(debtWrite.data.categoryId, 'cat_yt');
+    }
+
+    // (b) category override with categoryId: undefined never inherits stale pool.defaultCategoryId
+    {
+        const { adapter, writes } = makeMockAdapter(basePool);
+        await executePaySubscriptionPoolBill(adapter, 'u1', {
+            poolId: 'pool_1',
+            accountId: 'acc_bpi',
+            category: 'Custom Streaming',
+            categoryId: undefined
+        });
+        const txWrite = writes.find(w => w.op === 'set' && w.col === 'transactions');
+        const debtWrite = writes.find(w => w.op === 'set' && w.col === 'debt_records');
+        assert.strictEqual(txWrite.data.category, 'Custom Streaming');
+        assert.strictEqual(txWrite.data.categoryId, undefined);
+        assert.strictEqual(debtWrite.data.categoryId, undefined);
+    }
+
+    // (c) legacy P2 fixture (defaultCategoryId === undefined) without override writes D1 (debt.categoryId === undefined)
+    {
+        const legacyPool = { ...basePool, defaultCategory: 'Subscriptions', defaultCategoryId: undefined };
+        assert.strictEqual(legacyPool.defaultCategoryId, undefined);
+        const { adapter, writes } = makeMockAdapter(legacyPool);
+        await executePaySubscriptionPoolBill(adapter, 'u1', {
+            poolId: 'pool_1',
+            accountId: 'acc_bpi'
+        });
+        const debtWrite = writes.find(w => w.op === 'set' && w.col === 'debt_records');
+        assert.strictEqual(debtWrite.data.category, 'Subscriptions');
+        assert.strictEqual(debtWrite.data.categoryId, undefined);
+    }
+
+    // (d) 'Subscription Escrow' throws in Phase 1 with 0 writes
+    {
+        const { adapter, writes } = makeMockAdapter(basePool);
+        await assert.rejects(
+            () => executePaySubscriptionPoolBill(adapter, 'u1', {
+                poolId: 'pool_1',
+                accountId: 'acc_bpi',
+                category: 'Subscription Escrow'
+            }),
+            /reserved non-operating category/i
+        );
+        assert.strictEqual(writes.length, 0);
+    }
+});
+
+test('26. assertSafeEscrowTransactionUpdate bill_drawdown reserved category guard (AGE-63 / #79)', () => {
+    const billTx = {
+        type: 'expense',
+        amount: 384,
+        accountId: 'acc_bpi',
+        category: 'Subscriptions',
+        categoryId: 'cat_subs',
+        escrowPoolId: 'pool_1',
+        escrowEntryType: 'bill_drawdown'
+    };
+
+    assert.doesNotThrow(() =>
+        assertSafeEscrowTransactionUpdate(billTx, { category: 'YouTube Family', categoryId: 'cat_yt' })
+    );
+    assert.throws(
+        () => assertSafeEscrowTransactionUpdate(billTx, { category: 'Subscription Escrow' }),
+        /reserved non-operating category/i
+    );
+    assert.throws(
+        () => assertSafeEscrowTransactionUpdate(billTx, { category: 'Investments' }),
+        /reserved non-operating category/i
+    );
+
+    const refundTx = {
+        type: 'expense',
+        amount: 64,
+        accountId: 'acc_bpi',
+        category: 'Subscription Escrow',
+        escrowPoolId: 'pool_1',
+        escrowEntryType: 'refund'
+    };
+    assert.throws(
+        () => assertSafeEscrowTransactionUpdate(refundTx, { category: 'YouTube Family' }),
+        /Subscription Escrow/
+    );
+});
+
+test('27. Architecture contracts: FinancialDataContext hoisting, EscrowModals Combobox/dialog, Dashboard FAB guard (AGE-63 / #79)', () => {
+    const contextSrc = fs.readFileSync(path.resolve('src/context/FinancialDataContext.tsx'), 'utf-8');
+    const debtPageSrc = fs.readFileSync(path.resolve('src/pages/DebtTrackerPage.tsx'), 'utf-8');
+    const insightsPageSrc = fs.readFileSync(path.resolve('src/pages/InsightsPage.tsx'), 'utf-8');
+    const modalsSrc = fs.readFileSync(path.resolve('src/components/debts/EscrowModals.tsx'), 'utf-8');
+    const dashboardSrc = fs.readFileSync(path.resolve('src/pages/Dashboard.tsx'), 'utf-8');
+
+    assert.ok(contextSrc.includes('subscribeToSubscriptionPools'), 'FinancialDataContext must own subscribeToSubscriptionPools');
+    assert.strictEqual(debtPageSrc.includes('subscribeToSubscriptionPools'), false, 'DebtTrackerPage must not duplicate subscribeToSubscriptionPools');
+    assert.strictEqual(insightsPageSrc.includes('subscribeToSubscriptionPools'), false, 'InsightsPage must not duplicate subscribeToSubscriptionPools');
+
+    assert.ok(modalsSrc.includes("from '../Combobox'"), 'EscrowModals must import shared Combobox');
+    assert.ok(modalsSrc.includes("import '../../pages/DebtTrackerPage.css'"), 'EscrowModals must import DebtTrackerPage.css');
+    assert.strictEqual(modalsSrc.includes("useState('Subscriptions')"), false, 'EscrowModals must not hardcode Subscriptions state default');
+    assert.ok(modalsSrc.includes('role="dialog"'), 'EscrowModalDialog must set role="dialog"');
+    assert.ok(modalsSrc.includes('aria-modal="true"'), 'EscrowModalDialog must set aria-modal="true"');
+    assert.ok(
+        modalsSrc.includes("event.key === 'Escape' && !event.defaultPrevented && !disableClose"),
+        'EscrowModalDialog Escape handler must check !event.defaultPrevented && !disableClose'
+    );
+    assert.match(
+        modalsSrc,
+        /if\s*\(isReservedPoolBillCategory\(trimmed\)\)[\s\S]*?throw new Error\(/,
+        'PoolFormModal.handleCreateCategory must throw on reserved category rejection so Combobox aborts selection'
+    );
+
+    assert.ok(
+        dashboardSrc.includes('{!isAddModalOpen && !isReceiptModalOpen && !isPageDragging && ('),
+        'Dashboard.tsx must preserve exact mobile FAB guard'
+    );
+});
+
+test('28. SPECS.md F16 alignment check (AGE-63 / #79)', () => {
+    const specsSrc = fs.readFileSync(path.resolve('SPECS.md'), 'utf-8');
+    assert.ok(specsSrc.includes('Custom Hierarchical Pool Category Selection & Home Quick-Action'));
+    assert.ok(specsSrc.includes('FinancialDataContext'));
+    assert.ok(specsSrc.includes('VITE_ENABLE_HOME_POOL_ACTIONS'));
 });

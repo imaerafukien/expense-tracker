@@ -9,7 +9,7 @@
  * @invariant Balances double-entry accounting identity (Assets === Liabilities + Equity) across selected periods.
  */
 
-import { Fragment, useState, useEffect, useMemo } from 'react';
+import { Fragment, useState, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
 import { usePeriod } from '../context/PeriodContext';
@@ -17,8 +17,7 @@ import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import PeriodSelector from '../components/PeriodSelector';
 import { formatCurrency } from '../utils/formatters';
-import { subscribeToSubscriptionPools } from '../firebase/db';
-import type { BalanceSheetSortBy, SubscriptionPool } from '../types/accounting';
+import type { BalanceSheetSortBy } from '../types/accounting';
 import NetWorthHistoryChart from '../components/insights/NetWorthHistoryChart';
 import {
     classifyTransactionCashFlow,
@@ -55,32 +54,12 @@ import './InsightsPage.css';
 export default function InsightsPage() {
     const { user } = useAuth();
     const { isInPeriod, periodLabel, endDate, selectedYear } = usePeriod();
-    const { accounts, contacts, transactions, categories, debtRecords, investments } = useFinancialData();
+    const { accounts, contacts, transactions, categories, debtRecords, investments, subscriptionPools } = useFinancialData();
     const showNetWorthHistory = import.meta.env.VITE_ENABLE_NET_WORTH_HISTORY !== 'false';
 
     const [activeTab, setActiveTab] = useState<'income_stmt' | 'balance_sheet' | 'annual_matrix' | 'categories'>('income_stmt');
     const [balanceSortBy, setBalanceSortBy] = useState<BalanceSheetSortBy>('name_asc');
     const [sortAnnouncement, setSortAnnouncement] = useState<string>('');
-    const [subscriptionPools, setSubscriptionPools] = useState<SubscriptionPool[]>([]);
-
-    useEffect(() => {
-        if (!user) return;
-
-        let cancelled = false;
-
-        const unsubPools = subscribeToSubscriptionPools(
-            user.uid,
-            (pools) => {
-                if (!cancelled) setSubscriptionPools(pools);
-            },
-            (err) => console.error('Error subscribing to subscription pools:', err)
-        );
-
-        return () => {
-            cancelled = true;
-            unsubPools();
-        };
-    }, [user]);
 
     // Filter transactions to selected period
     const periodTransactions = useMemo(() => {

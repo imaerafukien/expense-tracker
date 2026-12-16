@@ -8,10 +8,10 @@
  * @sideEffects Intercepts drag-and-drop receipt files; triggers modal dialogs and transaction mutations.
  */
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 
-import { useSearchParams } from 'react-router-dom';
-import { Plus, Sparkles, LineChart } from 'lucide-react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
+import { Plus, Sparkles, LineChart, Layers, ChevronDown, CreditCard, PiggyBank, RotateCcw, CheckCircle2, X } from 'lucide-react';
 
 import { useAuth } from '../context/AuthContext';
 import { useFinancialData } from '../context/FinancialDataContext';
@@ -29,9 +29,18 @@ import {
     matchesTransactionSearchQuery
 } from '../utils/categoryTree';
 import { sanitizeDuplicateTransactionDraft } from '../utils/validators';
+import { getActiveSubscriptionPools, type BillPaidFeedback } from '../utils/escrowAccounting';
 
 import AddTransactionModal from '../components/AddTransactionModal';
 import BalanceChart from '../components/BalanceChart';
+import {
+    EscrowDepositModal,
+    PayPoolBillModal,
+    EscrowRefundModal,
+    type EscrowDepositModalHandle,
+    type PayPoolBillModalHandle,
+    type EscrowRefundModalHandle
+} from '../components/debts/EscrowModals';
 import { FormulaBar, type FormulaMode } from '../components/FormulaBar';
 import { PeriodSelector } from '../components/PeriodSelector';
 import { ReceiptDropOverlay } from '../components/ReceiptDropOverlay';
@@ -54,8 +63,9 @@ import Topbar from '../components/Topbar';
  */
 export default function Dashboard() {
     const { user } = useAuth();
+    const navigate = useNavigate();
     const { isInPeriod, periodLabel } = usePeriod();
-    const { accounts, categories, transactions } = useFinancialData();
+    const { accounts, categories, transactions, subscriptionPools } = useFinancialData();
 
     // Modals & Drawers
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -63,6 +73,41 @@ export default function Dashboard() {
     const [droppedReceiptFile, setDroppedReceiptFile] = useState<File | null>(null);
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
     const [initialDraft, setInitialDraft] = useState<Partial<Transaction> | null>(null);
+    const [isPoolMenuOpen, setIsPoolMenuOpen] = useState(false);
+    const [billPaidNotice, setBillPaidNotice] = useState<BillPaidFeedback | null>(null);
+
+    const poolMenuRef = useRef<HTMLDivElement>(null);
+    const escrowDepositModalRef = useRef<EscrowDepositModalHandle>(null);
+    const payPoolBillModalRef = useRef<PayPoolBillModalHandle>(null);
+    const escrowRefundModalRef = useRef<EscrowRefundModalHandle>(null);
+
+    const activeSubscriptionPools = useMemo(
+        () => getActiveSubscriptionPools(subscriptionPools),
+        [subscriptionPools]
+    );
+    const showHomePoolActions =
+        import.meta.env.VITE_ENABLE_HOME_POOL_ACTIONS !== 'false' &&
+        activeSubscriptionPools.length > 0;
+
+    useEffect(() => {
+        if (!isPoolMenuOpen) return;
+        const handleOutsideClick = (event: MouseEvent) => {
+            if (poolMenuRef.current && !poolMenuRef.current.contains(event.target as Node)) {
+                setIsPoolMenuOpen(false);
+            }
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setIsPoolMenuOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleOutsideClick);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleOutsideClick);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isPoolMenuOpen]);
 
     // URL Search Params (source of truth for ledger filter)
     const [searchParams, setSearchParams] = useSearchParams();
@@ -310,6 +355,63 @@ export default function Dashboard() {
                                 <span>Scan Receipt (AI)</span>
                             </button>
 
+                            {showHomePoolActions && (
+                                <div className="home-pool-menu-wrap" ref={poolMenuRef}>
+                                    <button
+                                        type="button"
+                                        className="btn-secondary flex-center home-pool-action-btn"
+                                        data-testid="home-pool-action-btn"
+                                        aria-haspopup="menu"
+                                        aria-expanded={isPoolMenuOpen}
+                                        onClick={() => setIsPoolMenuOpen(prev => !prev)}
+                                    >
+                                        <Layers size={15} />
+                                        <span>Subscription Pool</span>
+                                        <ChevronDown size={14} />
+                                    </button>
+                                    {isPoolMenuOpen && (
+                                        <div className="home-pool-menu" role="menu" aria-label="Subscription Pool Actions">
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                className="home-pool-menu-item"
+                                                onClick={() => {
+                                                    setIsPoolMenuOpen(false);
+                                                    payPoolBillModalRef.current?.open();
+                                                }}
+                                            >
+                                                <CreditCard size={15} />
+                                                <span>Pay Master Bill</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                className="home-pool-menu-item"
+                                                onClick={() => {
+                                                    setIsPoolMenuOpen(false);
+                                                    escrowDepositModalRef.current?.open();
+                                                }}
+                                            >
+                                                <PiggyBank size={15} />
+                                                <span>Record Deposit</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                className="home-pool-menu-item"
+                                                onClick={() => {
+                                                    setIsPoolMenuOpen(false);
+                                                    escrowRefundModalRef.current?.open();
+                                                }}
+                                            >
+                                                <RotateCcw size={15} />
+                                                <span>Refund Member</span>
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
                             <button
                                 className="btn-primary flex-center"
                                 onClick={handleOpenCreate}
@@ -327,6 +429,37 @@ export default function Dashboard() {
                             </button>
                         </div>
                     </div>
+
+                    {billPaidNotice && (
+                        <div className="bill-paid-notice" role="status">
+                            <div className="bill-paid-notice-content">
+                                <CheckCircle2 size={18} className="bill-paid-notice-icon" />
+                                <span>{billPaidNotice.message}</span>
+                            </div>
+                            <div className="bill-paid-notice-actions">
+                                {billPaidNotice.shortfallCount > 0 && (
+                                    <button
+                                        type="button"
+                                        className="btn-secondary btn-sm"
+                                        onClick={() => {
+                                            setBillPaidNotice(null);
+                                            navigate('/debts?tab=records');
+                                        }}
+                                    >
+                                        View Debt Records
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    className="btn-icon"
+                                    aria-label="Dismiss notification"
+                                    onClick={() => setBillPaidNotice(null)}
+                                >
+                                    <X size={16} />
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
                     {/* Unified Formula / Command Bar (fx) */}
                     <FormulaBar
@@ -459,6 +592,9 @@ export default function Dashboard() {
                 }}
                 initialFile={droppedReceiptFile}
             />
+            <EscrowDepositModal ref={escrowDepositModalRef} />
+            <PayPoolBillModal ref={payPoolBillModalRef} onBillPaid={setBillPaidNotice} />
+            <EscrowRefundModal ref={escrowRefundModalRef} />
         </div>
     );
 }

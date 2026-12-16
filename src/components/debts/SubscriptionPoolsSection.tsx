@@ -21,12 +21,15 @@ import {
     Pencil,
     Trash2,
     CheckCircle2,
-    X
+    X,
+    Tag
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useFinancialData } from '../../context/FinancialDataContext';
 import { formatCurrency } from '../../utils/formatters';
+import { resolveCategoryHierarchyPath } from '../../utils/categoryTree';
 import type { SubscriptionPool, EscrowMember, EscrowLedgerEntry } from '../../types/accounting';
-import { calculateMemberRunwayMonths, type BillPaidFeedback } from '../../utils/escrowAccounting';
+import { calculateMemberRunwayMonths, isReservedPoolBillCategory, type BillPaidFeedback } from '../../utils/escrowAccounting';
 import { getPoolEscrowEntries, revertEscrowEntry } from '../../firebase/subscriptionPools';
 
 /**
@@ -77,6 +80,18 @@ function PoolCard({
     onChanged?: () => void;
 }) {
     const { user } = useAuth();
+    const { categories } = useFinancialData();
+    const operatingExpenseCategories = categories.filter(
+        c => c.type === 'expense' && !isReservedPoolBillCategory(c.name)
+    );
+    const resolvedCategoryPath = (pool.defaultCategory || pool.defaultCategoryId)
+        ? (resolveCategoryHierarchyPath({
+            categoryId: pool.defaultCategoryId,
+            categoryName: pool.defaultCategory,
+            preferredType: 'expense',
+            categories: operatingExpenseCategories
+        }).fullPath || pool.defaultCategory)
+        : '';
     const [isHistoryExpanded, setIsHistoryExpanded] = useState(false);
     const [entries, setEntries] = useState<EscrowLedgerEntry[]>([]);
     const [isLoadingHistory, setIsLoadingHistory] = useState(false);
@@ -170,6 +185,12 @@ function PoolCard({
                     <div className="summary-chip text-muted">
                         <CreditCard size={14} />
                         <span>{pool.defaultAccountName}</span>
+                    </div>
+                )}
+                {resolvedCategoryPath && (
+                    <div className="summary-chip text-muted">
+                        <Tag size={14} />
+                        <span>{resolvedCategoryPath}</span>
                     </div>
                 )}
             </div>
