@@ -704,31 +704,49 @@ test('9. Unsettled Parent Account Swap Syncs Split Debt Metadata (No Contact Del
     assert.deepStrictEqual(planB.contactDeltas, {});
 });
 
-test('10. Non-Split linkedDebtRecordIds Preservation (4A: itemizedBreakdown & Escrow bill_drawdown)', () => {
-    // (a) Receipt-scanned tx edited with { merchant: 'Shopwise', categorySplits: undefined }
+test('10. Non-Split linkedDebtRecordIds Preservation & Legacy itemizedBreakdown Step 6 Upgrade (4A & AGE-64)', () => {
+    // (a) Legacy receipt-scanned tx edited with metadata-only { merchant: 'Shopwise' } preserves non-split without deleting itemizedBreakdown
     const receiptTx = {
         type: 'expense',
         amount: 1500,
         account: 'BPI CC',
         accountId: 'acc_bpi_cc',
         merchant: 'SM',
-        itemizedBreakdown: [{ debtRecordId: 'd_rcpt', isReceivable: true }],
+        itemizedBreakdown: [{ name: 'Milk', debtRecordId: 'd_rcpt', isReceivable: true }],
         linkedDebtRecordIds: ['d_rcpt']
     };
+    assert.strictEqual(receiptTx.categorySplits, undefined);
     const receiptItemsSettled = [
         { id: 'd_rcpt', debtData: { contactId: 'c_a', contactName: 'Alice', type: 'receivable', amount: 500, amountSettled: 500, remainingAmount: 0, status: 'settled', accountId: 'acc_bpi_cc', accountName: 'BPI CC', isSplitItem: true } }
     ];
-    const planReceipt = planSplitDebtReconciliation({
+    const planReceiptMeta = planSplitDebtReconciliation({
         oldTx: receiptTx,
-        updates: { merchant: 'Shopwise', categorySplits: undefined },
+        updates: { merchant: 'Shopwise' },
         oldSplitDebtItems: receiptItemsSettled
     });
-    assert.strictEqual(planReceipt.mode, 'preserve_non_split');
-    assert.deepStrictEqual(planReceipt.delete, []);
-    assert.strictEqual(planReceipt.shouldDeleteCategorySplitsField, false);
-    assert.strictEqual(planReceipt.shouldUpdateLinkedDebtIdsField, false);
+    assert.strictEqual(planReceiptMeta.mode, 'preserve_non_split');
+    assert.deepStrictEqual(planReceiptMeta.delete, []);
+    assert.strictEqual(planReceiptMeta.shouldDeleteCategorySplitsField, false);
+    assert.strictEqual(planReceiptMeta.shouldUpdateLinkedDebtIdsField, false);
+    assert.strictEqual(planReceiptMeta.shouldDeleteItemizedBreakdownField, false);
 
-    // (b) Escrow bill_drawdown tx edited with { note: 'Paid' }
+    // (a2) Legacy receipt-scanned tx upgraded via Step 6 preserves settled debt and marks itemizedBreakdown for deletion
+    const planReceiptUpgrade = planSplitDebtReconciliation({
+        oldTx: receiptTx,
+        updates: {
+            merchant: 'Shopwise',
+            categorySplits: [
+                { category: 'Groceries', amount: 1000, isReceivable: false },
+                { category: 'Account Receivable', amount: 500, isReceivable: true, contactId: 'c_a', contactName: 'Alice', debtRecordId: 'd_rcpt' }
+            ]
+        },
+        oldSplitDebtItems: receiptItemsSettled
+    });
+    assert.strictEqual(planReceiptUpgrade.mode, 'reconcile_splits');
+    assert.strictEqual(planReceiptUpgrade.preserve.length, 1);
+    assert.strictEqual(planReceiptUpgrade.shouldDeleteItemizedBreakdownField, true);
+
+    // (b) Escrow bill_drawdown tx edited with { merchant: 'Spotify' }
     const escrowTx = {
         type: 'expense',
         amount: 549,
@@ -749,13 +767,14 @@ test('10. Non-Split linkedDebtRecordIds Preservation (4A: itemizedBreakdown & Es
     assert.deepStrictEqual(planEscrow.delete, []);
     assert.strictEqual(planEscrow.shouldDeleteCategorySplitsField, false);
     assert.strictEqual(planEscrow.shouldUpdateLinkedDebtIdsField, false);
+    assert.strictEqual(planEscrow.shouldDeleteItemizedBreakdownField, false);
 
-    // (c) Attempting to ADD categorySplits onto either itemizedBreakdown or bill_drawdown throws clear error
+    // (c) Dropping settled debt during legacy receipt upgrade throws settled-debt guard; adding splits to escrow throws clear error
     assert.throws(() => planSplitDebtReconciliation({
         oldTx: receiptTx,
         updates: { categorySplits: [{ category: 'Food', amount: 1500, isReceivable: false }] },
         oldSplitDebtItems: receiptItemsSettled
-    }), /Cannot add category splits to an itemized receipt transaction/);
+    }), /Cannot remove or modify settled split debt/);
 
     assert.throws(() => planSplitDebtReconciliation({
         oldTx: escrowTx,
@@ -911,7 +930,7 @@ test('12. Frontend Validators Round-Trip: hydrateTransactionDraftRows + validate
     const hydratedDup = hydrateTransactionDraftRows({ initialDraft: dupDraft, accounts, categories });
     assert.strictEqual(hydratedDup[0].splits[1].debtRecordId, undefined);
 
-    // (d) Non-split itemizedBreakdown / bill_drawdown edit omits categorySplits own property; collapsing split tx includes it
+    // (d) Legacy itemizedBreakdown hydrates into canonical splits preserving debtRecordId; escrow bill_drawdown omits categorySplits
     const receiptTx = {
         id: 'tx_rcpt',
         userId: 'u1',
@@ -922,13 +941,35 @@ test('12. Frontend Validators Round-Trip: hydrateTransactionDraftRows + validate
         account: 'BPI CC',
         accountId: 'acc_bpi',
         date: new Date('2026-11-18T00:00:00Z'),
-        itemizedBreakdown: [{ name: 'Milk', price: 500, proratedTotal: 500, isReceivable: true, debtRecordId: 'd_r' }],
+        itemizedBreakdown: [{ name: 'Milk', price: 500, proratedTotal: 500, isReceivable: true, assignedContactId: 'c_m', assignedContactName: 'Marven', debtRecordId: 'd_r' }],
         linkedDebtRecordIds: ['d_r']
     };
+    assert.strictEqual(receiptTx.categorySplits, undefined);
     const hydratedRcpt = hydrateTransactionDraftRows({ transactionToEdit: receiptTx, accounts, categories });
+    assert.strictEqual(hydratedRcpt[0].isSplitExpanded, true);
+    assert.strictEqual(hydratedRcpt[0].splits[0].debtRecordId, 'd_r');
     const valRcpt = validateDraftRow(hydratedRcpt[0], { userId: 'u1', accounts, categories, contacts, debtRecords: [], isEditMode: true, originalTransaction: receiptTx });
     assert.strictEqual(valRcpt.isValid, true);
-    assert.strictEqual('categorySplits' in valRcpt.sanitizedData, false);
+    assert.strictEqual(valRcpt.sanitizedData.categorySplits.length, 1);
+    assert.strictEqual(valRcpt.sanitizedData.categorySplits[0].debtRecordId, 'd_r');
+
+    const escrowTx = {
+        id: 'tx_esc',
+        userId: 'u1',
+        type: 'expense',
+        amount: 500,
+        category: 'Groceries',
+        categoryId: 'cat_groc',
+        account: 'BPI CC',
+        accountId: 'acc_bpi',
+        date: new Date('2026-11-18T00:00:00Z'),
+        escrowEntryType: 'bill_drawdown',
+        linkedDebtRecordIds: ['d_esc']
+    };
+    const hydratedEsc = hydrateTransactionDraftRows({ transactionToEdit: escrowTx, accounts, categories });
+    const valEsc = validateDraftRow(hydratedEsc[0], { userId: 'u1', accounts, categories, contacts, debtRecords: [], isEditMode: true, originalTransaction: escrowTx });
+    assert.strictEqual(valEsc.isValid, true);
+    assert.strictEqual('categorySplits' in valEsc.sanitizedData, false);
 
     // Collapsing existing split tx DOES include 'categorySplits' in sanitizedData (undefined)
     const collapsedExpRow = { ...hydratedExp[0], isSplitExpanded: false };

@@ -567,7 +567,8 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
 
             const stagingResolution = resolveCopilotReceiptStaging({
                 items: breakdown.items || [],
-                categories
+                categories,
+                totalAmount: breakdown.total
             });
 
             if (stagingResolution.canAutoStage && stagingResolution.dominantCategoryName) {
@@ -579,11 +580,12 @@ ${breakdown.discount ? `**Discounts:** -${curr}${breakdown.discount.toFixed(2)} 
                     type: 'expense',
                     amount: breakdown.total,
                     merchant: breakdown.merchant || 'Receipt Expense',
+                    ...(stagingResolution.transactionDetails ? { transactionDetails: stagingResolution.transactionDetails } : {}),
                     date: breakdown.date || new Date().toISOString().split('T')[0],
                     category,
                     ...(stagingResolution.dominantCategoryId ? { categoryId: stagingResolution.dominantCategoryId } : {}),
                     account: accountDisplayName,
-                    itemizedBreakdown: stagingResolution.itemizedBreakdown
+                    categorySplits: stagingResolution.categorySplits
                 };
 
                 const stageRes = await api.stageAction({

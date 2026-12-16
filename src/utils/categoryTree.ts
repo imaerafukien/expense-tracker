@@ -61,6 +61,13 @@ export interface CategoryFilterableTransactionLike {
         categoryId?: string;
         isReceivable?: boolean;
     }>;
+    itemizedBreakdown?: ReadonlyArray<{
+        name?: string;
+        category?: string;
+        categoryId?: string;
+        assignedContactName?: string;
+        isReceivable?: boolean;
+    }>;
 }
 
 /**
@@ -540,6 +547,19 @@ export function matchesCategoryBranchFilter(
                 return true;
             }
         }
+    } else if (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) {
+        for (const item of tx.itemizedBreakdown) {
+            if (item.isReceivable) continue;
+            const itemResolved = resolveCategoryHierarchyPath({
+                categoryId: item.categoryId,
+                categoryName: item.category,
+                preferredType,
+                categories
+            });
+            if (itemResolved.matchedCategory?.id && allowedIds.has(itemResolved.matchedCategory.id)) {
+                return true;
+            }
+        }
     }
 
     return false;
@@ -598,6 +618,22 @@ export function matchesCategorySearchQuery(
                 return true;
             }
         }
+    } else if (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) {
+        for (const item of tx.itemizedBreakdown) {
+            if (item.isReceivable) continue;
+            const itemResolved = resolveCategoryHierarchyPath({
+                categoryId: item.categoryId,
+                categoryName: item.category,
+                preferredType,
+                categories
+            });
+            if (
+                itemResolved.fullPath.toLowerCase().includes(q) ||
+                itemResolved.fullPath.toLowerCase().includes(normQ)
+            ) {
+                return true;
+            }
+        }
     }
 
     return false;
@@ -642,6 +678,16 @@ export function matchesTransactionSearchQuery(
                 (split.notes && split.notes.toLowerCase().includes(q)) ||
                 (split.contactName && split.contactName.toLowerCase().includes(q)) ||
                 (split.toAccount && split.toAccount.toLowerCase().includes(q))
+            ) {
+                return true;
+            }
+        }
+    } else if (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) {
+        for (const item of tx.itemizedBreakdown) {
+            if (
+                (item.name && item.name.toLowerCase().includes(q)) ||
+                (item.category && item.category.toLowerCase().includes(q)) ||
+                (item.assignedContactName && item.assignedContactName.toLowerCase().includes(q))
             ) {
                 return true;
             }

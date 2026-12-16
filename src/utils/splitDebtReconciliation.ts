@@ -46,7 +46,7 @@ export interface ReconcileOldTransactionLike {
     debtRecordId?: string;
     merchant?: string;
     categorySplits?: CategorySplit[];
-    itemizedBreakdown?: Array<{ debtRecordId?: string; isReceivable?: boolean }>;
+    itemizedBreakdown?: Array<{ name?: string; debtRecordId?: string; isReceivable?: boolean }>;
     escrowEntryType?: 'deposit' | 'bill_drawdown' | 'refund';
     linkedDebtRecordIds?: string[];
 }
@@ -185,6 +185,8 @@ export interface SplitDebtReconciliationPlan {
     shouldDeleteCategorySplitsField: boolean;
     /** True when updateTransaction() should overwrite linkedDebtRecordIds (with final list or deleteField() if empty). */
     shouldUpdateLinkedDebtIdsField: boolean;
+    /** True when updateTransaction() should write itemizedBreakdown: deleteField() on lazy M1 legacy upgrade. */
+    shouldDeleteItemizedBreakdownField: boolean;
 }
 
 /**
@@ -285,7 +287,8 @@ function buildSyncAccountOnlyPlan(
         contactDeltas: {},
         keptDebtRecordIds: oldSplitDebtItems.map((item) => item.id),
         shouldDeleteCategorySplitsField: false,
-        shouldUpdateLinkedDebtIdsField: false
+        shouldUpdateLinkedDebtIdsField: false,
+        shouldDeleteItemizedBreakdownField: false
     };
 }
 
@@ -332,7 +335,8 @@ export function planSplitDebtReconciliation(
             contactDeltas: {},
             keptDebtRecordIds: [],
             shouldDeleteCategorySplitsField: false,
-            shouldUpdateLinkedDebtIdsField: false
+            shouldUpdateLinkedDebtIdsField: false,
+            shouldDeleteItemizedBreakdownField: false
         };
     }
 
@@ -365,11 +369,8 @@ export function planSplitDebtReconciliation(
         );
     }
 
-    // Step 4: Non-Split linkedDebtRecordIds Protection (itemizedBreakdown & Escrow bill_drawdown — Decision 4A)
-    const hasNonSplitDebtSource = Boolean(
-        (oldTx.itemizedBreakdown && oldTx.itemizedBreakdown.length > 0) ||
-        oldTx.escrowEntryType
-    );
+    // Step 4: Non-Split linkedDebtRecordIds Protection (Escrow bill_drawdown & non-itemized non-split debts; legacy itemizedBreakdown routes to Step 6)
+    const oldHasItemizedBreakdown = Boolean(oldTx.itemizedBreakdown && oldTx.itemizedBreakdown.length > 0);
     const hasOldLinkedDebts = (oldTx.linkedDebtRecordIds?.length ?? 0) > 0 || oldSplitDebtItems.length > 0;
 
     if (!oldHasCategorySplits && incomingHasCategorySplits && hasOldLinkedDebts) {
@@ -378,9 +379,11 @@ export function planSplitDebtReconciliation(
                 'Cannot add category splits to a subscription escrow transaction with linked shortfall debt records.'
             );
         }
-        throw new Error(
-            'Cannot add category splits to an itemized receipt transaction that already has linked debt records.'
-        );
+        if (!oldHasItemizedBreakdown) {
+            throw new Error(
+                'Cannot add category splits to a non-split transaction that already has linked debt records.'
+            );
+        }
     }
 
     if (!oldHasCategorySplits && !incomingHasCategorySplits) {
@@ -389,7 +392,7 @@ export function planSplitDebtReconciliation(
                 'Cannot change transaction type on a transaction with linked receipt or escrow debt records.'
             );
         }
-        if (hasOldLinkedDebts && (hasNonSplitDebtSource || !typeChanged)) {
+        if (hasOldLinkedDebts && (!hasCategorySplitsKey || oldTx.escrowEntryType || (!oldHasItemizedBreakdown && !typeChanged))) {
             if (!oldTx.escrowEntryType && accountIdChanged && oldSplitDebtItems.length > 0) {
                 return buildSyncAccountOnlyPlan(oldSplitDebtItems, newAccountId, newAccountName);
             }
@@ -402,7 +405,8 @@ export function planSplitDebtReconciliation(
                 contactDeltas: {},
                 keptDebtRecordIds: oldSplitDebtItems.map((item) => item.id),
                 shouldDeleteCategorySplitsField: false,
-                shouldUpdateLinkedDebtIdsField: false
+                shouldUpdateLinkedDebtIdsField: false,
+                shouldDeleteItemizedBreakdownField: false
             };
         }
     }
@@ -421,7 +425,8 @@ export function planSplitDebtReconciliation(
             contactDeltas: {},
             keptDebtRecordIds: oldSplitDebtItems.map((item) => item.id),
             shouldDeleteCategorySplitsField: false,
-            shouldUpdateLinkedDebtIdsField: false
+            shouldUpdateLinkedDebtIdsField: false,
+            shouldDeleteItemizedBreakdownField: false
         };
     }
 
@@ -440,13 +445,25 @@ export function planSplitDebtReconciliation(
         split.debtType || updates.debtType || oldTx.debtType || 'receivable';
 
     const oldSplitDescriptionByDebtId = new Map<string, string | undefined>();
-    for (const oldSplit of oldTx.categorySplits || []) {
-        if (oldSplit.debtRecordId) {
-            oldSplitDescriptionByDebtId.set(oldSplit.debtRecordId, formatSplitDebtDescription(oldSplit));
-        } else if (isDebtSplitLine(oldSplit)) {
-            throw new Error(
-                `Corrupted split transaction: existing debt split for ${oldSplit.contactName || 'contact'} is missing debtRecordId.`
-            );
+    if (oldHasCategorySplits) {
+        for (const oldSplit of oldTx.categorySplits || []) {
+            if (oldSplit.debtRecordId) {
+                oldSplitDescriptionByDebtId.set(oldSplit.debtRecordId, formatSplitDebtDescription(oldSplit));
+            } else if (isDebtSplitLine(oldSplit)) {
+                throw new Error(
+                    `Corrupted split transaction: existing debt split for ${oldSplit.contactName || 'contact'} is missing debtRecordId.`
+                );
+            }
+        }
+    } else if (oldHasItemizedBreakdown) {
+        for (const legacyItem of oldTx.itemizedBreakdown || []) {
+            if (legacyItem.debtRecordId) {
+                oldSplitDescriptionByDebtId.set(legacyItem.debtRecordId, legacyItem.name?.trim() || undefined);
+            } else if (legacyItem.isReceivable) {
+                throw new Error(
+                    `Corrupted split transaction: existing legacy receipt item "${legacyItem.name || 'receivable'}" is missing debtRecordId.`
+                );
+            }
         }
     }
 
@@ -643,6 +660,7 @@ export function planSplitDebtReconciliation(
     // Step 9: Return Plan
     const shouldDeleteCategorySplitsField = reconciledSplits.length === 0;
     const shouldUpdateLinkedDebtIdsField = true;
+    const shouldDeleteItemizedBreakdownField = oldHasItemizedBreakdown;
 
     return {
         mode: 'reconcile_splits',
@@ -654,6 +672,7 @@ export function planSplitDebtReconciliation(
         reconciledSplits: reconciledSplits.length > 0 ? reconciledSplits : undefined,
         keptDebtRecordIds,
         shouldDeleteCategorySplitsField,
-        shouldUpdateLinkedDebtIdsField
+        shouldUpdateLinkedDebtIdsField,
+        shouldDeleteItemizedBreakdownField
     };
 }

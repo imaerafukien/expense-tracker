@@ -37,12 +37,19 @@ export interface RawTransactionDoc {
     date: Timestamp | Date | string;
     merchant?: string;
     note?: string;
+    categorySplits?: Array<{
+        category?: string;
+        categoryId?: string;
+        amount: number;
+        isReceivable?: boolean;
+    }>;
     itemizedBreakdown?: Array<{
         name: string;
         price: number;
         proratedTotal?: number;
         category?: string;
         categoryId?: string;
+        isReceivable?: boolean;
     }>;
 }
 
@@ -220,10 +227,45 @@ export function roundToCentavos(val: number): number {
 }
 
 /**
+/**
+ * @purpose Returns true iff a split or itemized line represents a non-operating counterparty receivable/debt share.
+ */
+function isReceivableAllocation(item: { isReceivable?: boolean; category?: string }): boolean {
+    if (item.isReceivable === true) return true;
+    const cat = (item.category || '').trim().toLowerCase();
+    return cat === 'account receivable' || cat === 'debt / receivable';
+}
+
+/**
  * @purpose Breaks down a transaction into its category-level amounts with itemized proration.
- *          Apportions residual discrepancies to parent category so sum(amounts) strictly equals tx.amount.
+ *          Excludes non-operating receivable allocations and apportions residual discrepancies to
+ *          parent category only against the net operating target (`max(0, tx.amount - receivableTotal)`).
  */
 export function getCategoryAmounts(tx: RawTransactionDoc): CategoryAmount[] {
+    if (tx.categorySplits && tx.categorySplits.length > 0) {
+        const categoryMap = new Map<string, { category: string; categoryId?: string; amount: number }>();
+        for (const split of tx.categorySplits) {
+            if (isReceivableAllocation(split)) continue;
+            const splitAmount = typeof split.amount === 'number' ? split.amount : 0;
+            const catName = split.category?.trim() || tx.category?.trim() || 'General Expense';
+            const key = catName.toLowerCase();
+            const existing = categoryMap.get(key);
+            if (existing) {
+                existing.amount = roundToCentavos(existing.amount + splitAmount);
+                if (!existing.categoryId && split.categoryId) {
+                    existing.categoryId = split.categoryId;
+                }
+            } else {
+                categoryMap.set(key, {
+                    category: catName,
+                    categoryId: split.categoryId || (catName.toLowerCase() === tx.category?.toLowerCase() ? tx.categoryId : undefined),
+                    amount: roundToCentavos(splitAmount)
+                });
+            }
+        }
+        return Array.from(categoryMap.values()).filter(item => item.amount > 0);
+    }
+
     if (!tx.itemizedBreakdown || tx.itemizedBreakdown.length === 0) {
         return [
             {
@@ -236,11 +278,17 @@ export function getCategoryAmounts(tx: RawTransactionDoc): CategoryAmount[] {
 
     const categoryMap = new Map<string, { category: string; categoryId?: string; amount: number }>();
     let itemsTotal = 0;
+    let receivableTotal = 0;
 
     for (const item of tx.itemizedBreakdown) {
         const itemAmount = typeof item.proratedTotal === 'number'
             ? item.proratedTotal
             : (typeof item.price === 'number' ? item.price : 0);
+
+        if (isReceivableAllocation(item)) {
+            receivableTotal = roundToCentavos(receivableTotal + itemAmount);
+            continue;
+        }
 
         const catName = item.category?.trim() || tx.category?.trim() || 'General Expense';
         const key = catName.toLowerCase();
@@ -262,9 +310,10 @@ export function getCategoryAmounts(tx: RawTransactionDoc): CategoryAmount[] {
         }
     }
 
-    // Check if the sum of items differs from tx.amount (e.g. rounding or unitemized portions)
-    const discrepancy = roundToCentavos((tx.amount || 0) - itemsTotal);
-    if (Math.abs(discrepancy) >= 0.01) {
+    // Reconcile rounding/unitemized discrepancies strictly against net operating spend (excluding friend receivables)
+    const netOperatingTarget = Math.max(0, roundToCentavos((tx.amount || 0) - receivableTotal));
+    const discrepancy = roundToCentavos(netOperatingTarget - itemsTotal);
+    if (netOperatingTarget > 0 && Math.abs(discrepancy) >= 0.01) {
         const topCatName = tx.category?.trim() || 'General Expense';
         const key = topCatName.toLowerCase();
         const existing = categoryMap.get(key);
@@ -477,7 +526,7 @@ export function aggregateSpendingSummary(
             continue;
         }
 
-        if (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) {
+        if ((tx.categorySplits && tx.categorySplits.length > 0) || (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0)) {
             itemizedReceiptCount++;
         }
 
