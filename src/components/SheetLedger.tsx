@@ -340,7 +340,7 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                             <span>Receipt</span>
                                                         </span>
                                                     )}
-                                                    {row.badges.itemizedCount > 0 && (
+                                                    {row.badges.itemizedCount > 0 && row.splitSubRows.length === 0 && (
                                                         <span className="itemized-chip" title={`${row.badges.itemizedCount} itemized items`}>
                                                             {row.badges.itemizedCount} items
                                                         </span>

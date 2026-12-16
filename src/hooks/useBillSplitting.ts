@@ -13,12 +13,15 @@
 
 import { useState, useMemo, useCallback } from 'react';
 import type { ReceiptBreakdown, ReceiptItem } from '../types/receipt';
+import { findMatchingCategory, type CategoryRefLike } from '../utils/transactionSanitizers.ts';
 
 /**
- * @purpose Receipt item structure holding raw price, prorated final price, and assigned category.
+ * @purpose Receipt item structure holding raw price, prorated final price, quantity, and assigned category.
  */
 export interface ProratedItem {
+    id?: string;
     name: string;
+    quantity?: number;
     price: number;
     proratedTotal: number;
     category?: string;
@@ -59,6 +62,7 @@ export interface UseBillSplittingReturn {
     itemSelection: Record<string, boolean>;
     itemAssignments: Record<string, string>;
     itemCategories: Record<string, string>;
+    itemCategoryIds: Record<string, string>;
 
     // Actions
     toggleItem: (itemId: string) => void;
@@ -66,7 +70,7 @@ export interface UseBillSplittingReturn {
     selectAll: () => void;
     deselectAll: () => void;
     setItemAssignedContact: (itemId: string, contactId: string) => void;
-    setItemCategory: (itemId: string, category: string) => void;
+    setItemCategory: (itemId: string, category: string, categoryId?: string) => void;
     resetBillSplitting: () => void;
 
     // Derived values and collections
@@ -78,12 +82,45 @@ export interface UseBillSplittingReturn {
 }
 
 /**
+ * @purpose Resolves initial per-item category names and Firestore categoryIds from OCR suggestions,
+ *          restricting pre-population to configured expense categories when `categories` is provided (AGE-56).
+ */
+function buildInitialItemCategoryMaps(
+    items: readonly ReceiptItem[] | undefined,
+    categories?: readonly CategoryRefLike[]
+): { names: Record<string, string>; ids: Record<string, string> } {
+    const names: Record<string, string> = {};
+    const ids: Record<string, string> = {};
+    if (!items || items.length === 0) return { names, ids };
+
+    for (const item of items) {
+        if (!item.suggestedCategory) continue;
+        if (categories) {
+            const matched = findMatchingCategory([...categories], undefined, item.suggestedCategory, 'expense');
+            if (matched) {
+                names[item.id] = matched.name;
+                if (matched.id) {
+                    ids[item.id] = matched.id;
+                }
+            }
+        } else {
+            names[item.id] = item.suggestedCategory;
+        }
+    }
+    return { names, ids };
+}
+
+/**
  * @purpose Encapsulates the bill-splitting state and mathematical proration engine for OCR receipts.
  *
  * @param breakdown Analyzed receipt breakdown or null.
+ * @param categories Optional configured user categories to validate OCR suggestedCategory matches.
  * @returns Comprehensive calculations, selection state, and action handlers.
  */
-export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSplittingReturn {
+export function useBillSplitting(
+    breakdown: ReceiptBreakdown | null,
+    categories?: readonly CategoryRefLike[]
+): UseBillSplittingReturn {
     const [prevBreakdown, setPrevBreakdown] = useState<ReceiptBreakdown | null>(breakdown);
     const [itemSelection, setItemSelection] = useState<Record<string, boolean>>(() => {
         if (!breakdown?.items) return {};
@@ -94,30 +131,29 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         return init;
     });
     const [itemAssignments, setItemAssignments] = useState<Record<string, string>>({});
-    const [itemCategories, setItemCategories] = useState<Record<string, string>>(() => {
-        if (!breakdown?.items) return {};
-        const init: Record<string, string> = {};
-        breakdown.items.forEach(item => {
-            if (item.suggestedCategory) init[item.id] = item.suggestedCategory;
-        });
-        return init;
-    });
+    const [itemCategories, setItemCategories] = useState<Record<string, string>>(
+        () => buildInitialItemCategoryMaps(breakdown?.items, categories).names
+    );
+    const [itemCategoryIds, setItemCategoryIds] = useState<Record<string, string>>(
+        () => buildInitialItemCategoryMaps(breakdown?.items, categories).ids
+    );
 
     // When breakdown prop changes, adjust selection, assignment, and category states
     if (breakdown !== prevBreakdown) {
         setPrevBreakdown(breakdown);
         if (breakdown?.items && breakdown.items.length > 0) {
             const initialSelection: Record<string, boolean> = {};
-            const initialCategories: Record<string, string> = {};
             breakdown.items.forEach(item => {
                 initialSelection[item.id] = true;
-                if (item.suggestedCategory) initialCategories[item.id] = item.suggestedCategory;
             });
+            const initialMaps = buildInitialItemCategoryMaps(breakdown.items, categories);
             setItemSelection(initialSelection);
-            setItemCategories(initialCategories);
+            setItemCategories(initialMaps.names);
+            setItemCategoryIds(initialMaps.ids);
         } else {
             setItemSelection({});
             setItemCategories({});
+            setItemCategoryIds({});
         }
         setItemAssignments({});
     }
@@ -168,25 +204,36 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         });
     }, []);
 
-    const setItemCategory = useCallback((itemId: string, category: string) => {
+    const setItemCategory = useCallback((itemId: string, category: string, categoryId?: string) => {
         setItemCategories(prev => ({
             ...prev,
             [itemId]: category
         }));
+        setItemCategoryIds(prev => {
+            if (!categoryId) {
+                const next = { ...prev };
+                delete next[itemId];
+                return next;
+            }
+            return {
+                ...prev,
+                [itemId]: categoryId
+            };
+        });
     }, []);
 
     const resetBillSplitting = useCallback(() => {
         if (!breakdown?.items) return;
         const resetSel: Record<string, boolean> = {};
-        const resetCat: Record<string, string> = {};
         breakdown.items.forEach(item => {
             resetSel[item.id] = true;
-            if (item.suggestedCategory) resetCat[item.id] = item.suggestedCategory;
         });
+        const resetMaps = buildInitialItemCategoryMaps(breakdown.items, categories);
         setItemSelection(resetSel);
-        setItemCategories(resetCat);
+        setItemCategories(resetMaps.names);
+        setItemCategoryIds(resetMaps.ids);
         setItemAssignments({});
-    }, [breakdown]);
+    }, [breakdown, categories]);
 
     // Proportional Math Calculations
     const calculations = useMemo<BillSplittingCalculations>(() => {
@@ -302,13 +349,15 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         return breakdown.items
             .filter(item => itemSelection[item.id])
             .map(item => ({
+                id: item.id,
                 name: item.name,
+                quantity: item.quantity,
                 price: item.totalPrice,
                 proratedTotal: getProratedItemPrice(item.totalPrice),
                 category: itemCategories[item.id] || item.category,
-                categoryId: item.categoryId
+                categoryId: itemCategoryIds[item.id] || item.categoryId
             }));
-    }, [breakdown, itemSelection, itemCategories, getProratedItemPrice]);
+    }, [breakdown, itemSelection, itemCategories, itemCategoryIds, getProratedItemPrice]);
 
     // Items excluded from personal expense but assigned to a contact (Accounts Receivable)
     const unselectedAssignedItems = useMemo<AssignedDebtItem[]>(() => {
@@ -326,6 +375,7 @@ export function useBillSplitting(breakdown: ReceiptBreakdown | null): UseBillSpl
         itemSelection,
         itemAssignments,
         itemCategories,
+        itemCategoryIds,
         toggleItem,
         setItemSelected,
         selectAll,

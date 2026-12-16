@@ -37,12 +37,19 @@ export interface RawTransactionDoc {
     date: Timestamp | Date | string;
     merchant?: string;
     note?: string;
+    categorySplits?: Array<{
+        category?: string;
+        categoryId?: string;
+        amount: number;
+        isReceivable?: boolean;
+    }>;
     itemizedBreakdown?: Array<{
         name: string;
         price: number;
         proratedTotal?: number;
         category?: string;
         categoryId?: string;
+        isReceivable?: boolean;
     }>;
 }
 
@@ -224,6 +231,30 @@ export function roundToCentavos(val: number): number {
  *          Apportions residual discrepancies to parent category so sum(amounts) strictly equals tx.amount.
  */
 export function getCategoryAmounts(tx: RawTransactionDoc): CategoryAmount[] {
+    if (tx.categorySplits && tx.categorySplits.length > 0) {
+        const categoryMap = new Map<string, { category: string; categoryId?: string; amount: number }>();
+        for (const split of tx.categorySplits) {
+            if (split.isReceivable) continue;
+            const splitAmount = typeof split.amount === 'number' ? split.amount : 0;
+            const catName = split.category?.trim() || tx.category?.trim() || 'General Expense';
+            const key = catName.toLowerCase();
+            const existing = categoryMap.get(key);
+            if (existing) {
+                existing.amount = roundToCentavos(existing.amount + splitAmount);
+                if (!existing.categoryId && split.categoryId) {
+                    existing.categoryId = split.categoryId;
+                }
+            } else {
+                categoryMap.set(key, {
+                    category: catName,
+                    categoryId: split.categoryId || (catName.toLowerCase() === tx.category?.toLowerCase() ? tx.categoryId : undefined),
+                    amount: roundToCentavos(splitAmount)
+                });
+            }
+        }
+        return Array.from(categoryMap.values());
+    }
+
     if (!tx.itemizedBreakdown || tx.itemizedBreakdown.length === 0) {
         return [
             {
@@ -238,6 +269,7 @@ export function getCategoryAmounts(tx: RawTransactionDoc): CategoryAmount[] {
     let itemsTotal = 0;
 
     for (const item of tx.itemizedBreakdown) {
+        if (item.isReceivable) continue;
         const itemAmount = typeof item.proratedTotal === 'number'
             ? item.proratedTotal
             : (typeof item.price === 'number' ? item.price : 0);
@@ -477,7 +509,7 @@ export function aggregateSpendingSummary(
             continue;
         }
 
-        if (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) {
+        if ((tx.categorySplits && tx.categorySplits.length > 0) || (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0)) {
             itemizedReceiptCount++;
         }
 

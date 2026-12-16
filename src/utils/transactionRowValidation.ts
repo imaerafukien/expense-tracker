@@ -162,10 +162,11 @@ export function validateDraftRow(
         };
     }
 
+    const orig = context.originalTransaction;
     const hadOriginalSplits = Boolean(
         context.isEditMode &&
-        context.originalTransaction?.categorySplits &&
-        context.originalTransaction.categorySplits.length > 0
+        !orig?.escrowEntryType &&
+        (((orig?.categorySplits?.length ?? 0) > 0) || ((orig?.itemizedBreakdown?.length ?? 0) > 0))
     );
 
     // -------------------------------------------------------------------------

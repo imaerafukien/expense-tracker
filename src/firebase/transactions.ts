@@ -282,14 +282,13 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                 if (tx.contactId) {
                     addContactRef(tx.userId, tx.contactId);
                 }
-                if (tx.categorySplits) {
+                if (tx.categorySplits && tx.categorySplits.length > 0) {
                     for (const split of tx.categorySplits) {
                         if (split.isReceivable && split.contactId) {
                             addContactRef(tx.userId, split.contactId);
                         }
                     }
-                }
-                if (tx.itemizedBreakdown) {
+                } else if (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0) {
                     for (const item of tx.itemizedBreakdown) {
                         if (item.isReceivable && item.assignedContactId) {
                             addContactRef(tx.userId, item.assignedContactId);
@@ -489,9 +488,7 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                             }
                         }
                     }
-                }
-
-                if (clonedItems && clonedItems.length > 0) {
+                } else if (clonedItems && clonedItems.length > 0) {
                     for (const item of clonedItems) {
                         if (item.isReceivable && item.assignedContactId) {
                             const itemAmount = typeof item.proratedTotal === 'number' ? item.proratedTotal : item.price;
@@ -950,6 +947,9 @@ export async function updateTransaction(
             }
             if ('merchant' in updates && updates.merchant === undefined) {
                 rawPayload.merchant = deleteField();
+            }
+            if (splitPlan.shouldDeleteItemizedBreakdownField) {
+                rawPayload.itemizedBreakdown = deleteField();
             }
 
             if (!isTransferFeeLeg(oldTx)) {

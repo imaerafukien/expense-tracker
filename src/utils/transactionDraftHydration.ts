@@ -32,6 +32,7 @@ import {
     type AccountRefLike,
     type CategoryRefLike
 } from './transactionSanitizers.ts';
+import { mapLegacyItemizedBreakdownToSplits } from './receiptToSplitsMapper.ts';
 
 /**
  * @purpose State representation for an individual split allocation line across all 4 split-capable modes (#28).
@@ -275,8 +276,14 @@ export function sanitizeDuplicateTransactionDraft(
     const isFeeLeg = isTransferFeeLeg(tx);
     const hasTransferFee = !isFeeLeg && tx.type === 'transfer' && typeof tx.feeAmount === 'number' && tx.feeAmount > 0;
 
-    const clonedSplits: CategorySplit[] | undefined = tx.categorySplits
-        ? tx.categorySplits.map((split) => ({
+    const sourceSplits: CategorySplit[] | undefined = tx.categorySplits && tx.categorySplits.length > 0
+        ? tx.categorySplits
+        : (tx.itemizedBreakdown && tx.itemizedBreakdown.length > 0
+            ? mapLegacyItemizedBreakdownToSplits(tx)
+            : undefined);
+
+    const clonedSplits: CategorySplit[] | undefined = sourceSplits
+        ? sourceSplits.map((split) => ({
             id: generateDraftId(),
             category: split.category,
             categoryId: split.categoryId,
@@ -289,19 +296,6 @@ export function sanitizeDuplicateTransactionDraft(
             contactName: split.contactName,
             toAccountId: split.toAccountId,
             toAccount: split.toAccount
-        }))
-        : undefined;
-
-    const clonedItems = tx.itemizedBreakdown
-        ? tx.itemizedBreakdown.map((item) => ({
-            name: item.name,
-            price: item.price,
-            proratedTotal: item.proratedTotal,
-            category: item.category,
-            categoryId: item.categoryId,
-            assignedContactId: item.assignedContactId,
-            assignedContactName: item.assignedContactName,
-            isReceivable: item.isReceivable
         }))
         : undefined;
 
@@ -319,7 +313,6 @@ export function sanitizeDuplicateTransactionDraft(
         merchant: tx.merchant,
         transactionDetails: tx.transactionDetails,
         note: tx.note,
-        itemizedBreakdown: clonedItems,
         categorySplits: clonedSplits,
         contactId: isRepayment ? undefined : tx.contactId,
         contactName: isRepayment ? undefined : tx.contactName,
@@ -386,7 +379,11 @@ export function hydrateTransactionDraftRows(params: {
     const resolvedCatId = resolvedCat?.id || sourceTx.categoryId || '';
     const resolvedCatName = resolvedCat?.name || sourceTx.category || '';
 
-    const initialSplits: SplitRowState[] = (sourceTx.categorySplits || []).map((s) => {
+    const effectiveSourceSplits: CategorySplit[] = sourceTx.categorySplits && sourceTx.categorySplits.length > 0
+        ? sourceTx.categorySplits
+        : mapLegacyItemizedBreakdownToSplits(sourceTx, categories);
+
+    const initialSplits: SplitRowState[] = effectiveSourceSplits.map((s) => {
         const matchedSplitCat = !s.isReceivable && (s.categoryId || s.category)
             ? findMatchingCategory(categories, s.categoryId, s.category, preferredCatType)
             : undefined;

@@ -15,7 +15,9 @@
  *         resolution behind its own L5 module keeps validators.ts thin and decoupled from draft hydration.
  */
 
+import type { CategorySplit } from '../types/accounting';
 import { resolveNumericDraft } from './mathExpression.ts';
+import { buildCanonicalReceiptSplits } from './receiptToSplitsMapper.ts';
 import {
     findMatchingCategory,
     generateDraftId,
@@ -63,6 +65,7 @@ export interface ReceiptSaveCategoryResolution {
  */
 export interface CopilotReceiptItemInput {
     name: string;
+    quantity?: number;
     totalPrice: number;
     suggestedCategory?: string;
 }
@@ -74,6 +77,8 @@ export interface CopilotReceiptStagingResolution {
     canAutoStage: boolean;
     dominantCategoryName?: string;
     dominantCategoryId?: string;
+    categorySplits: CategorySplit[];
+    transactionDetails?: string;
     itemizedBreakdown: Array<{
         name: string;
         price: number;
@@ -358,10 +363,12 @@ function pickDominantWeightedCategory(
 export function resolveCopilotReceiptStaging(params: {
     items: CopilotReceiptItemInput[];
     categories: CategoryRefLike[];
+    totalAmount?: number;
 }): CopilotReceiptStagingResolution {
     if (params.items.length === 0 || params.categories.length === 0) {
         return {
             canAutoStage: false,
+            categorySplits: [],
             itemizedBreakdown: [],
             unmatchedItemNames: params.items.map((item) => item.name)
         };
@@ -369,6 +376,14 @@ export function resolveCopilotReceiptStaging(params: {
 
     const unmatchedItemNames: string[] = [];
     const itemizedBreakdown: CopilotReceiptStagingResolution['itemizedBreakdown'] = [];
+    const personalInputs: Array<{
+        name: string;
+        quantity?: number;
+        rawPrice: number;
+        proratedAmount: number;
+        category: string;
+        categoryId?: string;
+    }> = [];
 
     for (const item of params.items) {
         const rawSuggested = (item.suggestedCategory || '').trim();
@@ -393,29 +408,56 @@ export function resolveCopilotReceiptStaging(params: {
             category: matchedCat.name,
             ...(matchedCat.id ? { categoryId: matchedCat.id } : {})
         });
+        personalInputs.push({
+            name: item.name,
+            quantity: item.quantity,
+            rawPrice: item.totalPrice,
+            proratedAmount: item.totalPrice,
+            category: matchedCat.name,
+            ...(matchedCat.id ? { categoryId: matchedCat.id } : {})
+        });
     }
 
     if (unmatchedItemNames.length > 0 || itemizedBreakdown.length === 0) {
         return {
             canAutoStage: false,
+            categorySplits: [],
             itemizedBreakdown: [],
             unmatchedItemNames
         };
     }
 
-    const dominant = pickDominantWeightedCategory(
-        itemizedBreakdown.map((item) => ({
-            category: item.category,
-            categoryId: item.categoryId,
-            weight: item.price || 0
-        })),
-        params.categories
-    );
+    const rawSum = personalInputs.reduce((sum, item) => sum + Math.max(0, Number(item.rawPrice) || 0), 0);
+    const targetTotal = typeof params.totalAmount === 'number' && Number.isFinite(params.totalAmount) && params.totalAmount > 0
+        ? params.totalAmount
+        : rawSum;
+
+    const canonical = buildCanonicalReceiptSplits({
+        totalReceiptItemCount: personalInputs.length,
+        breakdownTotal: targetTotal,
+        personalPayableTotal: targetTotal,
+        personalItems: personalInputs,
+        receivableItems: [],
+        categories: params.categories
+    });
+
+    const dominant = canonical.categorySplits.length > 0
+        ? { categoryName: canonical.dominantCategoryName, categoryId: canonical.dominantCategoryId }
+        : pickDominantWeightedCategory(
+            itemizedBreakdown.map((item) => ({
+                category: item.category,
+                categoryId: item.categoryId,
+                weight: item.price || 0
+            })),
+            params.categories
+        );
 
     return {
         canAutoStage: true,
         dominantCategoryName: dominant.categoryName,
         dominantCategoryId: dominant.categoryId,
+        categorySplits: canonical.categorySplits,
+        ...(canonical.transactionDetails ? { transactionDetails: canonical.transactionDetails } : {}),
         itemizedBreakdown,
         unmatchedItemNames: []
     };

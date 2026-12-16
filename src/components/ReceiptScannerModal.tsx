@@ -27,8 +27,7 @@ import { useBillSplitting } from '../hooks/useBillSplitting';
 import {
     addTransaction,
     updateTransaction,
-    addCategory,
-    type TransactionItem
+    addCategory
 } from '../firebase/db';
 import {
     checkReceiptStorageQuota,
@@ -39,17 +38,22 @@ import {
 import { api, ApiError } from '../services/api';
 
 import { buildAccountSelectOptions } from '../utils/accountHierarchy';
-import { buildCategoryTree, flattenCategoryTree, type FlattenedCategoryItem } from '../utils/categoryTree';
+import {
+    buildCategoryTree,
+    flattenCategoryTree,
+    resolveCategoryHierarchyPath,
+    type FlattenedCategoryItem
+} from '../utils/categoryTree';
 import {
     resolvePreferredLeafAccount,
     writeCachedDefaultAccountId
 } from '../utils/defaultAccountPreference';
 import { formatCurrency, formatLocalDateToInput } from '../utils/formatters';
 import { optimizeReceiptImage } from '../utils/imageOptimizer';
+import { buildCanonicalReceiptSplits } from '../utils/receiptToSplitsMapper';
 import { isTransactableLeafAccount, resolveReceiptSaveCategories } from '../utils/validators';
 import type { ReceiptItem, ReceiptBreakdown } from '../types/receipt';
 
-import { CategoryPicker } from './CategoryPicker';
 import { Combobox, type ComboboxOption } from './Combobox';
 
 import './ReceiptScannerModal.css';
@@ -93,11 +97,13 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     // Cached reference data
     const { accounts, categories, contacts, refreshCategories } = useFinancialData();
     const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+    const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
     const [selectedCategoryName, setSelectedCategoryName] = useState<string>('');
 
     // Bulk Category Suggestion State
     const [bulkSuggestion, setBulkSuggestion] = useState<{
         targetCategory: string;
+        targetCategoryId?: string;
         itemIds: string[];
         commonWord: string;
     } | null>(null);
@@ -133,6 +139,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         itemSelection,
         itemAssignments,
         itemCategories,
+        itemCategoryIds,
         toggleItem,
         setItemAssignedContact,
         setItemCategory,
@@ -140,7 +147,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         calculations,
         proratedSelectedItems,
         unselectedAssignedItems
-    } = useBillSplitting(breakdown);
+    } = useBillSplitting(breakdown, categories);
 
     // Resolve preferred default leaf account on modal open and when accounts finish loading
     useEffect(() => {
@@ -205,18 +212,28 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const receiptCategoryOptions = useMemo<ComboboxOption[]>(() => {
         if (flattenedExpenseCategories.length === 0) {
             return categories.filter(c => c.type === 'expense').map(c => ({
-                id: c.name,
+                id: c.id || c.name,
                 label: c.name,
                 color: c.color
             }));
         }
-        return (flattenedExpenseCategories as FlattenedCategoryItem[]).map((catItem: FlattenedCategoryItem) => ({
-            id: catItem.name,
-            label: catItem.name,
-            sublabel: catItem.depth > 0 ? catItem.fullPath : undefined,
-            depth: catItem.depth,
-            color: catItem.category.color
-        }));
+        return (flattenedExpenseCategories as FlattenedCategoryItem[]).map((catItem: FlattenedCategoryItem) => {
+            const hierarchy = catItem.depth > 0
+                ? resolveCategoryHierarchyPath({
+                    categoryId: catItem.id,
+                    categoryName: catItem.name,
+                    categories
+                })
+                : null;
+            return {
+                id: catItem.id,
+                label: catItem.name,
+                sublabel: catItem.depth > 0 ? catItem.fullPath : undefined,
+                ancestorPath: hierarchy?.ancestorPath || undefined,
+                depth: catItem.depth,
+                color: catItem.category.color
+            };
+        });
     }, [flattenedExpenseCategories, categories]);
 
     const receiptAccountOptions = useMemo(
@@ -224,8 +241,18 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         [accounts]
     );
 
-    const handleItemCategoryChange = (itemId: string, itemName: string, newCategory: string) => {
-        setItemCategory(itemId, newCategory);
+    const validReceivableItems = useMemo(
+        () => unselectedAssignedItems.filter(({ contactId }) => contacts.some(c => c.id === contactId)),
+        [unselectedAssignedItems, contacts]
+    );
+
+    const handleItemCategoryChange = (
+        itemId: string,
+        itemName: string,
+        newCategory: string,
+        newCategoryId?: string
+    ) => {
+        setItemCategory(itemId, newCategory, newCategoryId);
         setErrorMessage(null);
 
         if (!breakdown?.items || breakdown.items.length <= 1) {
@@ -245,12 +272,13 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                 other =>
                     other.id !== itemId &&
                     other.name.toLowerCase().includes(word.toLowerCase()) &&
-                    (itemCategories[other.id] || other.suggestedCategory || selectedCategoryName) !== newCategory
+                    (itemCategories[other.id] || selectedCategoryName) !== newCategory
             );
 
             if (matchingItems.length > 0) {
                 setBulkSuggestion({
                     targetCategory: newCategory,
+                    targetCategoryId: newCategoryId,
                     itemIds: matchingItems.map(m => m.id),
                     commonWord: word
                 });
@@ -447,29 +475,62 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
     const handleSaveTransaction = async () => {
         if (!user || !breakdown) return;
 
-        const receivableItems: TransactionItem[] = unselectedAssignedItems
-            .filter(({ contactId }) => contacts.some(c => c.id === contactId))
-            .map(({ item, contactId, proratedAmount }) => {
-                const contact = contacts.find(c => c.id === contactId);
-                return {
-                    name: item.name,
-                    price: item.totalPrice,
-                    proratedTotal: proratedAmount,
-                    category: 'Account Receivable',
-                    assignedContactId: contactId,
-                    assignedContactName: contact?.name || 'Contact',
-                    isReceivable: true
-                };
-            });
+        const selectedAccount = accounts.find(a => a.id === selectedAccountId);
+        if (!selectedAccount || !isTransactableLeafAccount(selectedAccount, accounts)) {
+            setErrorMessage('Please select a valid payment leaf account before saving.');
+            return;
+        }
+
+        const receivableInputs = validReceivableItems.map(({ item, contactId, proratedAmount }) => {
+            const contact = contacts.find(c => c.id === contactId);
+            return {
+                id: item.id,
+                name: item.name,
+                quantity: item.quantity,
+                rawPrice: item.totalPrice,
+                proratedAmount,
+                contactId,
+                contactName: contact?.name || 'Contact'
+            };
+        });
 
         const catResolution = resolveReceiptSaveCategories({
             proratedSelectedItems,
             selectedCategoryName,
             categories,
-            hasReceivableItems: receivableItems.length > 0
+            hasReceivableItems: receivableInputs.length > 0
         });
         if (!catResolution.isValid) {
             setErrorMessage(catResolution.error || 'Please select a category before saving.');
+            return;
+        }
+
+        const personalInputs = proratedSelectedItems.map((item, idx) => {
+            const resolved = catResolution.itemsWithCategoryIds[idx];
+            return {
+                id: item.id,
+                name: item.name,
+                quantity: item.quantity,
+                rawPrice: item.price,
+                proratedAmount: item.proratedTotal,
+                category: resolved?.category || item.category || selectedCategoryName,
+                categoryId: resolved?.categoryId || item.categoryId || selectedCategoryId || undefined
+            };
+        });
+
+        const canonical = buildCanonicalReceiptSplits({
+            merchant: merchant || breakdown.merchant,
+            totalReceiptItemCount: breakdown.items.length,
+            breakdownTotal: breakdown.total,
+            personalPayableTotal: calculations.payableTotal,
+            personalItems: personalInputs,
+            receivableItems: receivableInputs,
+            categories,
+            fallbackCategoryName: selectedCategoryName
+        });
+
+        if (canonical.categorySplits.length === 0 || canonical.finalAmount <= 0) {
+            setErrorMessage('Please select at least one positive-amount item or assign a friend share before saving.');
             return;
         }
 
@@ -477,37 +538,28 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setErrorMessage(null);
 
         try {
-            // 1. Calculate final transaction amount:
-            // What left the payment account = user's personal share + any shares covered upfront for friends.
-            // Items unselected AND unassigned to contacts were paid by others directly and are excluded.
-            const totalAssignedDebt = unselectedAssignedItems.reduce((sum, i) => sum + i.proratedAmount, 0);
-            const finalAmount = proratedSelectedItems.length === breakdown.items.length
-                ? breakdown.total
-                : Math.round((calculations.payableTotal + totalAssignedDebt) * 100) / 100;
-
-            const selectedAccount = accounts.find(a => a.id === selectedAccountId);
-
-            let noteText = `Receipt: ${merchant || breakdown.merchant} (${calculations.selectedCount} of ${breakdown.items.length} items recorded)`;
-            if (totalAssignedDebt > 0) {
-                noteText += ` [Personal: ${formatCurrency(calculations.payableTotal)}, A/R Friends: ${formatCurrency(totalAssignedDebt)}]`;
+            let noteText = `Receipt: ${merchant || breakdown.merchant} (${canonical.categorySplits.length} of ${breakdown.items.length} items recorded)`;
+            if (canonical.receivableTotal > 0) {
+                noteText += ` [Personal: ${formatCurrency(canonical.personalTotal)}, A/R Friends: ${formatCurrency(canonical.receivableTotal)}]`;
             }
 
-            // 2. Atomically save transaction, leaf account delta, linked friend debt_records, and contact balances via runTransaction
+            // Atomically save transaction with canonical categorySplits + transactionDetails (omitting legacy itemizedBreakdown)
             const transactionId = await addTransaction({
                 userId: user.uid,
                 type: 'expense',
-                amount: finalAmount,
+                amount: canonical.finalAmount,
                 merchant: merchant || breakdown.merchant,
-                category: catResolution.dominantCategoryName,
-                categoryId: catResolution.dominantCategoryId,
-                account: selectedAccount?.name || 'Cash on Hand',
-                accountId: selectedAccountId || undefined,
+                transactionDetails: canonical.transactionDetails || undefined,
+                category: canonical.dominantCategoryName,
+                categoryId: canonical.dominantCategoryId,
+                account: selectedAccount.name,
+                accountId: selectedAccount.id,
                 date: date ? new Date(`${date}T12:00:00`) : new Date(),
                 note: noteText,
-                itemizedBreakdown: [...catResolution.itemsWithCategoryIds, ...receivableItems]
+                categorySplits: canonical.categorySplits
             });
 
-            // 3. Asynchronously upload receipt photo in background if quota allows
+            // Asynchronously upload receipt photo in background if quota allows
             if (selectedFile && transactionId) {
                 if (quotaStatus && !quotaStatus.allowed) {
                     console.info('[StorageQuota] Storage quota reached; photo upload omitted for free tier limit.');
@@ -535,6 +587,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
         setBreakdown(null);
         setPreviewUrl(null);
         setSelectedFile(null);
+        setSelectedCategoryId('');
         setSelectedCategoryName('');
         setBulkSuggestion(null);
         resetBillSplitting();
@@ -860,8 +913,9 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                 <div className="receipt-meta-field">
                                     <label>Category</label>
                                     <Combobox
-                                        value={selectedCategoryName}
+                                        value={selectedCategoryId || selectedCategoryName}
                                         onChange={(val, opt) => {
+                                            setSelectedCategoryId(opt?.id || val);
                                             setSelectedCategoryName(opt?.label || val);
                                             setErrorMessage(null);
                                         }}
@@ -929,7 +983,9 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                                 className="btn-primary"
                                                 style={{ padding: '3px 8px', fontSize: '0.74rem' }}
                                                 onClick={() => {
-                                                    bulkSuggestion.itemIds.forEach(id => setItemCategory(id, bulkSuggestion.targetCategory));
+                                                    bulkSuggestion.itemIds.forEach(id =>
+                                                        setItemCategory(id, bulkSuggestion.targetCategory, bulkSuggestion.targetCategoryId)
+                                                    );
                                                     setBulkSuggestion(null);
                                                 }}
                                             >
@@ -966,15 +1022,28 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                                                             <div className="receipt-item-name">{item.name}</div>
                                                             <div className="receipt-item-details" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
                                                                 <span>{item.quantity} pc(s) × {formatCurrency(item.unitPrice)} •</span>
-                                                                <CategoryPicker
-                                                                    currentCategory={itemCategories[item.id] || item.suggestedCategory || selectedCategoryName}
-                                                                    categories={categories}
-                                                                    onSelectCategory={(catName) => {
-                                                                        handleItemCategoryChange(item.id, item.name, catName);
-                                                                    }}
-                                                                    onCreateCategory={handleCreateCategory}
-                                                                    title="Click to change category or add new"
-                                                                />
+                                                                <div
+                                                                    className="receipt-item-combobox-wrap"
+                                                                    onClick={(e) => e.stopPropagation()}
+                                                                >
+                                                                    <Combobox
+                                                                        className="receipt-item-combobox"
+                                                                        value={itemCategoryIds[item.id] || itemCategories[item.id] || selectedCategoryId || selectedCategoryName}
+                                                                        onChange={(val, opt) => {
+                                                                            handleItemCategoryChange(
+                                                                                item.id,
+                                                                                item.name,
+                                                                                opt?.label || val,
+                                                                                opt?.id || (val ? val : undefined)
+                                                                            );
+                                                                        }}
+                                                                        options={receiptCategoryOptions}
+                                                                        placeholder="Select category..."
+                                                                        hasCreateAction={true}
+                                                                        onCreate={handleCreateCategory}
+                                                                        createPromptPrefix="Create category"
+                                                                    />
+                                                                </div>
                                                                 {calculations.hasAddons && (
                                                                     <span className="receipt-item-net-badge">
                                                                         {calculations.isVatInclusive ? 'VAT Incl.' : 'Pre-Tax'}
@@ -1073,7 +1142,7 @@ export default function ReceiptScannerModal({ isOpen, onClose, onTransactionAdde
                     {breakdown && (
                         <button
                             className="btn-primary"
-                            disabled={isSaving || calculations.selectedCount === 0}
+                            disabled={isSaving || (calculations.selectedCount === 0 && validReceivableItems.length === 0)}
                             onClick={handleSaveTransaction}
                             style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
                         >

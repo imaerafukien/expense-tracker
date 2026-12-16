@@ -94,10 +94,28 @@ export const AddTransactionSchema = z.object({
         .describe("Transaction date in ISO 8601 format (YYYY-MM-DD)."),
     merchant: z.string().optional()
         .describe("Name of the merchant or store (e.g., 'Starbucks', 'Shell')."),
+    transactionDetails: z.string().optional()
+        .describe("Optional item or transaction summary details (<= 255 chars)."),
     note: z.string().optional()
         .describe("Optional notes or item breakdown description."),
     receiptUrl: z.string().optional()
         .describe("Cloud Storage URL of the attached receipt image."),
+    categorySplits: z.array(
+        z.object({
+            id: z.string().optional(),
+            category: z.string(),
+            categoryId: z.string().optional(),
+            amount: z.number(),
+            transactionDetails: z.string().optional(),
+            notes: z.string().optional(),
+            isReceivable: z.boolean().optional(),
+            debtType: z.enum(['receivable', 'payable']).optional(),
+            contactId: z.string().optional(),
+            contactName: z.string().optional(),
+            toAccountId: z.string().optional(),
+            toAccount: z.string().optional()
+        })
+    ).optional().describe("Canonical multi-category or itemized receipt split allocations."),
     itemizedBreakdown: z.array(
         z.object({
             name: z.string(),
@@ -309,9 +327,14 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
     if (args.toAccount) payload.toAccount = args.toAccount;
     if (args.toAccountId) payload.toAccountId = args.toAccountId;
     if (args.merchant) payload.merchant = args.merchant;
+    if (args.transactionDetails) payload.transactionDetails = args.transactionDetails;
     if (args.note) payload.note = args.note;
     if (args.receiptUrl) payload.receiptUrl = args.receiptUrl;
-    if (args.itemizedBreakdown) payload.itemizedBreakdown = args.itemizedBreakdown;
+    if (args.categorySplits && args.categorySplits.length > 0) {
+        payload.categorySplits = args.categorySplits;
+    } else if (args.itemizedBreakdown) {
+        payload.itemizedBreakdown = args.itemizedBreakdown;
+    }
 
     // Use a Firestore transaction to atomically create the transaction document,
     // auto-register new categories if necessary, AND update account balances.
@@ -442,32 +465,61 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
             resolvedCategoryName = 'Transfer';
         }
 
-        // Process itemized breakdown categories (normalize names & resolve categoryIds)
+        // Process canonical categorySplits or legacy itemizedBreakdown categories (normalize names & resolve categoryIds)
         const newCategoriesToCreate: Array<{ name: string; type: 'income' | 'expense' }> = [];
-        const processedItemizedBreakdown = args.itemizedBreakdown?.map(item => {
-            if (!item.category) return item;
-            const raw = item.category;
-            const formatted = formatCategoryName(raw);
-            const leaf = raw.includes('>') ? raw.split('>').pop()!.trim() : raw;
-            const formattedLeaf = formatCategoryName(leaf);
-            let itemCatId = item.categoryId;
-            const matchedCat = existingCats.find(c =>
-                c.name?.toLowerCase() === formatted.toLowerCase() ||
-                c.fullPath?.toLowerCase() === raw.toLowerCase() ||
-                c.name?.toLowerCase() === formattedLeaf.toLowerCase() ||
-                c.name?.toLowerCase() === leaf.toLowerCase()
-            );
-            if (matchedCat) {
-                itemCatId = matchedCat.id;
-            } else if (!newCategoriesToCreate.some(c => c.name.toLowerCase() === formatted.toLowerCase()) && formatted !== resolvedCategoryName) {
-                newCategoriesToCreate.push({ name: formatted, type: args.type === 'income' ? 'income' : 'expense' });
-            }
-            return {
-                ...item,
-                category: matchedCat?.name || formatted,
-                categoryId: itemCatId
-            };
-        });
+        const processedCategorySplits = args.categorySplits && args.categorySplits.length > 0
+            ? args.categorySplits.map(split => {
+                if (split.isReceivable || !split.category) return split;
+                const raw = split.category;
+                const formatted = formatCategoryName(raw);
+                const leaf = raw.includes('>') ? raw.split('>').pop()!.trim() : raw;
+                const formattedLeaf = formatCategoryName(leaf);
+                let splitCatId = split.categoryId;
+                const matchedCat = existingCats.find(c =>
+                    (splitCatId && c.id === splitCatId) ||
+                    c.name?.toLowerCase() === formatted.toLowerCase() ||
+                    c.fullPath?.toLowerCase() === raw.toLowerCase() ||
+                    c.name?.toLowerCase() === formattedLeaf.toLowerCase() ||
+                    c.name?.toLowerCase() === leaf.toLowerCase()
+                );
+                if (matchedCat) {
+                    splitCatId = matchedCat.id;
+                } else if (!newCategoriesToCreate.some(c => c.name.toLowerCase() === formatted.toLowerCase()) && formatted !== resolvedCategoryName) {
+                    newCategoriesToCreate.push({ name: formatted, type: args.type === 'income' ? 'income' : 'expense' });
+                }
+                return {
+                    ...split,
+                    category: matchedCat?.name || formatted,
+                    ...(splitCatId ? { categoryId: splitCatId } : {})
+                };
+            })
+            : undefined;
+        const processedItemizedBreakdown = !processedCategorySplits
+            ? args.itemizedBreakdown?.map(item => {
+                if (!item.category) return item;
+                const raw = item.category;
+                const formatted = formatCategoryName(raw);
+                const leaf = raw.includes('>') ? raw.split('>').pop()!.trim() : raw;
+                const formattedLeaf = formatCategoryName(leaf);
+                let itemCatId = item.categoryId;
+                const matchedCat = existingCats.find(c =>
+                    c.name?.toLowerCase() === formatted.toLowerCase() ||
+                    c.fullPath?.toLowerCase() === raw.toLowerCase() ||
+                    c.name?.toLowerCase() === formattedLeaf.toLowerCase() ||
+                    c.name?.toLowerCase() === leaf.toLowerCase()
+                );
+                if (matchedCat) {
+                    itemCatId = matchedCat.id;
+                } else if (!newCategoriesToCreate.some(c => c.name.toLowerCase() === formatted.toLowerCase()) && formatted !== resolvedCategoryName) {
+                    newCategoriesToCreate.push({ name: formatted, type: args.type === 'income' ? 'income' : 'expense' });
+                }
+                return {
+                    ...item,
+                    category: matchedCat?.name || formatted,
+                    categoryId: itemCatId
+                };
+            })
+            : undefined;
 
         // =========================================================================
         // 2. ALL WRITES AFTER READS
@@ -502,8 +554,14 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
                 color,
                 createdAt: Timestamp.now()
             });
-            // Update items with the new categoryId
-            if (processedItemizedBreakdown) {
+            // Update splits/items with the new categoryId
+            if (processedCategorySplits) {
+                for (const split of processedCategorySplits) {
+                    if (!split.isReceivable && split.category === newCat.name && !split.categoryId) {
+                        split.categoryId = newCatRef.id;
+                    }
+                }
+            } else if (processedItemizedBreakdown) {
                 for (const item of processedItemizedBreakdown) {
                     if (item.category === newCat.name && !item.categoryId) {
                         item.categoryId = newCatRef.id;
@@ -523,7 +581,10 @@ export async function handleAddTransaction(userId: string, args: z.infer<typeof 
             payload.toAccount = destAccountName;
             payload.toAccountId = destAccountId;
         }
-        if (processedItemizedBreakdown) {
+        if (processedCategorySplits) {
+            payload.categorySplits = processedCategorySplits;
+            delete payload.itemizedBreakdown;
+        } else if (processedItemizedBreakdown) {
             payload.itemizedBreakdown = processedItemizedBreakdown;
         }
 

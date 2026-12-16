@@ -704,5 +704,34 @@ test('14. Escrow Modal Overlay Scrolling, Combobox Popover Containment & Home Po
     assert.match(media640Block, /\.home-pool-menu\s*\{[^}]*box-sizing:\s*border-box/, '@media (max-width: 640px) .home-pool-menu must set box-sizing: border-box');
 });
 
+test('15. ReceiptScannerModal.css Containment, Overlay-Scroll & Mobile Bottom Clearance (AGE-64 / #73)', () => {
+    const receiptCssPath = path.resolve(process.cwd(), 'src/components/ReceiptScannerModal.css');
+    const receiptCss = fs.readFileSync(receiptCssPath, 'utf8');
+
+    assert.doesNotMatch(receiptCss, /100vw/, 'ReceiptScannerModal.css must never use 100vw');
+
+    const backdropMatch = receiptCss.match(/\.receipt-modal-backdrop\s*\{([^}]+)\}/);
+    assert.ok(backdropMatch, 'Expected .receipt-modal-backdrop rule');
+    assert.match(backdropMatch[1], /overflow-y:\s*auto;/, 'Backdrop must scroll vertically (overflow-y: auto)');
+
+    const containerMatch = receiptCss.match(/\.receipt-modal-container\s*\{([^}]+)\}/);
+    assert.ok(containerMatch, 'Expected .receipt-modal-container rule');
+    assert.match(containerMatch[1], /overflow:\s*visible;/, 'Container must use overflow: visible so Combobox popovers are unclipped');
+    assert.match(containerMatch[1], /margin:\s*auto;/, 'Container must center via margin: auto');
+
+    const baseContainerIdx = receiptCss.indexOf('.receipt-modal-container');
+    const media640Idx = receiptCss.indexOf('@media (max-width: 640px)');
+    const media540Idx = receiptCss.indexOf('@media (max-width: 540px)');
+    assert.ok(baseContainerIdx !== -1 && media640Idx !== -1 && media540Idx !== -1);
+    assert.ok(
+        baseContainerIdx < media640Idx && media640Idx < media540Idx,
+        'ReceiptScannerModal.css cascade must preserve base < @media (max-width: 640px) < @media (max-width: 540px)'
+    );
+
+    const media540Block = extractMediaQueryBlock(receiptCss, '@media (max-width: 540px)');
+    assert.ok(media540Block, 'Expected @media (max-width: 540px) block');
+    const padMatch = media540Block.match(/padding:\s*[^;]*?(\d+(?:\.\d+)?)rem\s*;/);
+    assert.ok(padMatch && parseFloat(padMatch[1]) >= 4.5, 'Mobile @media (max-width: 540px) must clear MobileBottomNav with >= 4.5rem bottom padding');
+});
 
 

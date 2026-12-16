@@ -308,10 +308,13 @@ export async function handleGetTransactions(
         // Filter by category
         if (qCategory) {
             const catMatch = category.toLowerCase().includes(qCategory);
-            const itemMatch = Array.isArray(d.itemizedBreakdown) && (d.itemizedBreakdown as Array<{ category?: string }>).some(it =>
-                typeof it.category === 'string' && it.category.toLowerCase().includes(qCategory)
+            const splitMatch = Array.isArray(d.categorySplits) && (d.categorySplits as Array<{ category?: string; isReceivable?: boolean }>).some(sp =>
+                !sp.isReceivable && typeof sp.category === 'string' && sp.category.toLowerCase().includes(qCategory)
             );
-            if (!catMatch && !itemMatch) {
+            const itemMatch = Array.isArray(d.itemizedBreakdown) && (d.itemizedBreakdown as Array<{ category?: string; isReceivable?: boolean }>).some(it =>
+                !it.isReceivable && typeof it.category === 'string' && it.category.toLowerCase().includes(qCategory)
+            );
+            if (!catMatch && !splitMatch && !itemMatch) {
                 continue;
             }
         }

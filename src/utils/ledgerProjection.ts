@@ -24,6 +24,7 @@ import {
     type CategoryHierarchyRef
 } from './categoryTree.ts';
 import { isTransferFeeLeg } from './transferFeeLedger.ts';
+import { mapLegacyItemizedBreakdownToSplits } from './receiptToSplitsMapper.ts';
 
 /**
  * @purpose Minimal category lookup shape compatible with Firestore Category, CategoryEntity, and hierarchy resolution.
@@ -246,7 +247,9 @@ export function projectSoaSplitSubRows(
     tx: Transaction,
     categories?: ProjectionCategoryRef[]
 ): SoaSplitSubRowProjection[] {
-    const splits = tx.categorySplits;
+    const splits = tx.categorySplits && tx.categorySplits.length > 0
+        ? tx.categorySplits
+        : mapLegacyItemizedBreakdownToSplits(tx, categories);
     if (!splits || splits.length === 0) {
         return [];
     }
@@ -399,8 +402,11 @@ export function projectSoaLedgerRow(
             ? (tx.debtType === 'payable' ? 'Debt' : 'Receivable')
             : undefined;
 
+    const splitSubRows = projectSoaSplitSubRows(tx, categories);
+    const splitCount = splitSubRows.length;
+
     const splitReceivableCount = tx.linkedDebtRecordIds?.length
-        ?? (tx.categorySplits || []).filter((s) => s.isReceivable).length;
+        ?? splitSubRows.filter((s) => s.isReceivable).length;
 
     const escrowBadgeLabel: SoaLedgerRowProjection['badges']['escrowBadgeLabel'] =
         tx.escrowEntryType === 'deposit'
@@ -426,9 +432,6 @@ export function projectSoaLedgerRow(
 
     const transferFeeBadgeLabel: SoaLedgerRowProjection['badges']['transferFeeBadgeLabel'] =
         isTransferFeeLeg(tx) ? 'Transfer Fee' : undefined;
-
-    const splitSubRows = projectSoaSplitSubRows(tx, categories);
-    const splitCount = splitSubRows.length;
 
     return {
         id: tx.id || String(rowIndex),
