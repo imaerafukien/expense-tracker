@@ -15,9 +15,13 @@
  *         from L1 leaf sanitizers and L5 validation lets receiptSplitValidation and transactionRowValidation share TransactionRow cleanly.
  */
 
-import type { CategorySplit, DebtType, TransactionDraftMode } from '../types/accounting';
+import type { CategorySplit, Contact, DebtType, TransactionDraftMode } from '../types/accounting';
 import type { Transaction } from '../firebase/transactions';
 import { isDebtRepaymentTransaction } from '../firebase/helpers.ts';
+import {
+    formatPaidByAccountLabel,
+    isContactFundedExpense
+} from './contactFundedExpense.ts';
 import {
     DEFAULT_TRANSFER_FEE_CATEGORY,
     isTransferFeeLeg,
@@ -68,6 +72,8 @@ export interface TransactionRow {
     categoryId: string;
     account: string;
     accountId: string;
+    paidByContactId?: string;
+    paidByContactName?: string;
     toAccount: string;
     toAccountId: string;
     merchant: string;
@@ -249,6 +255,7 @@ export function isDraftRowUntouched(row: TransactionRow): boolean {
         !(row.transactionDetails || '').trim() &&
         !row.note.trim() &&
         !row.contactId &&
+        !row.paidByContactId &&
         !row.debtRecordId &&
         !(row.feeAmount || '').trim() &&
         (!row.splits || row.splits.length === 0)
@@ -317,6 +324,8 @@ export function sanitizeDuplicateTransactionDraft(
         contactId: isRepayment ? undefined : tx.contactId,
         contactName: isRepayment ? undefined : tx.contactName,
         debtType: isRepayment ? undefined : tx.debtType,
+        paidByContactId: isRepayment ? undefined : tx.paidByContactId,
+        paidByContactName: isRepayment ? undefined : tx.paidByContactName,
         ...(hasTransferFee
             ? {
                 feeAmount: tx.feeAmount,
@@ -364,9 +373,16 @@ export function hydrateTransactionDraftRows(params: {
         ];
     }
 
-    const resolvedAcc = findMatchingAccount(accounts, sourceTx.accountId, sourceTx.account);
-    const resolvedAccId = resolvedAcc?.id || sourceTx.accountId || (!sourceTx.account ? (defaultLeaf?.id || '') : '');
-    const resolvedAccName = resolvedAcc?.name || sourceTx.account || (!sourceTx.accountId ? (defaultLeaf?.name || '') : '');
+    const isSourceContactFunded = isContactFundedExpense(sourceTx);
+    const resolvedAcc = isSourceContactFunded
+        ? undefined
+        : findMatchingAccount(accounts, sourceTx.accountId, sourceTx.account);
+    const resolvedAccId = isSourceContactFunded
+        ? ''
+        : (resolvedAcc?.id || sourceTx.accountId || (!sourceTx.account ? (defaultLeaf?.id || '') : ''));
+    const resolvedAccName = isSourceContactFunded
+        ? (sourceTx.account || formatPaidByAccountLabel(sourceTx.paidByContactName))
+        : (resolvedAcc?.name || sourceTx.account || (!sourceTx.accountId ? (defaultLeaf?.name || '') : ''));
 
     const resolvedToAcc = findMatchingAccount(accounts, sourceTx.toAccountId, sourceTx.toAccount);
     const resolvedToAccId = resolvedToAcc?.id || sourceTx.toAccountId || '';
@@ -468,6 +484,8 @@ export function hydrateTransactionDraftRows(params: {
         categoryId: resolvedCatId,
         account: resolvedAccName,
         accountId: resolvedAccId,
+        paidByContactId: isSourceContactFunded ? sourceTx.paidByContactId : undefined,
+        paidByContactName: isSourceContactFunded ? sourceTx.paidByContactName : undefined,
         toAccount: resolvedToAccName,
         toAccountId: resolvedToAccId,
         merchant: sourceTx.merchant || '',
@@ -509,6 +527,8 @@ export function transitionDraftRowType(
     let newMerchant = row.merchant;
     let newAccountId = row.accountId;
     let newAccount = row.account;
+    let newPaidByContactId = row.paidByContactId;
+    let newPaidByContactName = row.paidByContactName;
     let newContactId = row.contactId;
     let newContactName = row.contactName;
     let newDebtRecordId = row.debtRecordId;
@@ -518,6 +538,17 @@ export function transitionDraftRowType(
     let newFeeCategory = row.feeCategory || DEFAULT_TRANSFER_FEE_CATEGORY;
     let newFeeCategoryId = row.feeCategoryId || '';
     let newIsFeeExpanded = Boolean(row.isFeeExpanded);
+
+    if (newType !== 'expense' && newPaidByContactId) {
+        newPaidByContactId = undefined;
+        newPaidByContactName = undefined;
+        if (!newAccountId && defaultLeaf?.id) {
+            newAccountId = defaultLeaf.id;
+            newAccount = defaultLeaf.name;
+        } else if (!newAccountId) {
+            newAccount = '';
+        }
+    }
 
     if (newType !== 'settlement') {
         newDebtRecordId = undefined;
@@ -621,6 +652,8 @@ export function transitionDraftRowType(
         contactName: newContactName,
         account: newAccount,
         accountId: newAccountId,
+        paidByContactId: newPaidByContactId,
+        paidByContactName: newPaidByContactName,
         category: newCategory,
         categoryId: newCategoryId,
         toAccount: newToAccount,
@@ -633,5 +666,62 @@ export function transitionDraftRowType(
         feeCategoryId: newFeeCategoryId,
         isFeeExpanded: newIsFeeExpanded,
         errors: updatedErrors
+    });
+}
+
+/**
+ * @purpose Transitions a `Debt -> Borrowed` draft row into a contact-funded `Expense` row ("Paid by Someone"),
+ *          preserving the selected contact as `paidByContactId`/`paidByContactName` while clearing debt-specific
+ *          fields (`debtType`, `contactId`, `accountId`, and `Debt / Receivable` category).
+ *
+ * @primitive TransactionRow (Domain: EXP)
+ * @invariant Never retains `accountId`, `debtType`, `contactId`, or `Debt / Receivable` category on the returned expense row.
+ * @sideEffects Pure transformation returning a new TransactionRow; zero mutations.
+ */
+export function switchBorrowedDebtToContactExpense(
+    row: TransactionRow,
+    context: {
+        categories: CategoryRefLike[];
+        contacts: Pick<Contact, 'id' | 'name'>[];
+    }
+): TransactionRow {
+    const matchedContact = row.contactId
+        ? context.contacts.find((c) => c.id === row.contactId)
+        : undefined;
+    const resolvedContactId = matchedContact?.id || row.contactId || undefined;
+    const resolvedContactName = matchedContact?.name || row.contactName || undefined;
+
+    const isReservedDebtCategory =
+        !row.category ||
+        row.category.trim().toLowerCase() === 'debt / receivable' ||
+        row.category.trim().toLowerCase() === 'debt repayment';
+    const matchedExpenseCat = !isReservedDebtCategory
+        ? findMatchingCategory(context.categories.filter((c) => c.type === 'expense'), row.categoryId, row.category, 'expense')
+        : undefined;
+
+    const updatedErrors = { ...row.errors };
+    delete updatedErrors.category;
+    delete updatedErrors.account;
+    delete updatedErrors.splits;
+    delete updatedErrors.debtRecordId;
+
+    return syncUntouchedTransactionDetails({
+        ...row,
+        type: 'expense',
+        debtType: undefined,
+        debtRecordId: undefined,
+        contactId: undefined,
+        contactName: undefined,
+        paidByContactId: resolvedContactId,
+        paidByContactName: resolvedContactName,
+        accountId: '',
+        account: resolvedContactId ? formatPaidByAccountLabel(resolvedContactName) : '',
+        category: matchedExpenseCat?.name || '',
+        categoryId: matchedExpenseCat?.id || '',
+        toAccount: '',
+        toAccountId: '',
+        isSplitExpanded: false,
+        splits: [],
+        errors: updatedErrors,
     });
 }

@@ -22,6 +22,7 @@ import { formatCurrency } from '../../utils/formatters';
 import { validateDebtForm, validatePositiveAmount, validateEditDebtForm } from '../../utils/validators';
 import { getLeafAccounts } from '../../utils/accountHierarchy';
 import { isEscrowShortfallDebt } from '../../utils/escrowAccounting';
+import { isContactFundedExpenseDebt } from '../../utils/contactFundedExpense';
 import { addDebtRecord, updateDebtRecord, recordDebtPayment, type DebtRecord, type DebtType } from '../../firebase/db';
 import AccountHierarchyOptions from './AccountHierarchyOptions';
 import { MathNumericInput } from '../MathNumericInput';
@@ -431,7 +432,9 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
         setEditDebtError(null);
 
         const isShortfallLocked = isEscrowShortfallDebt(editingDebt);
-        const isFinancialLocked = isShortfallLocked || (editingDebt.amountSettled || 0) > 0.005;
+        const isContactExpenseLocked = isContactFundedExpenseDebt(editingDebt);
+        const isSystemLocked = isShortfallLocked || isContactExpenseLocked;
+        const isFinancialLocked = isSystemLocked || (editingDebt.amountSettled || 0) > 0.005;
 
         const validation = validateEditDebtForm({
             notes: editDebtNotes,
@@ -453,7 +456,7 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
             const clean = validation.sanitizedData;
             const chosenAccount = accounts.find(a => a.id === clean.accountId);
             await updateDebtRecord(user.uid, editingDebt.id, {
-                contactId: isShortfallLocked ? undefined : clean.contactId,
+                contactId: isSystemLocked ? undefined : clean.contactId,
                 notes: clean.notes,
                 dueDate: clean.dueDate,
                 amount: isFinancialLocked ? undefined : clean.amount,
@@ -473,8 +476,10 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
 
     if (!editingDebt) return null;
     const isShortfallLocked = isEscrowShortfallDebt(editingDebt);
+    const isContactExpenseLocked = isContactFundedExpenseDebt(editingDebt);
+    const isSystemLocked = isShortfallLocked || isContactExpenseLocked;
     const isSettlementLocked = (editingDebt.amountSettled || 0) > 0.005;
-    const isFinancialLocked = isShortfallLocked || isSettlementLocked;
+    const isFinancialLocked = isSystemLocked || isSettlementLocked;
 
     return (
         <div className="modal-backdrop" onClick={close}>
@@ -494,6 +499,13 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
                                     System-locked subscription shortfall debt: contact, principal amount, and funding account are tied to the master subscription bill and cannot be modified here (notes and due date remain editable). Revert the master bill in Shared Pools -&gt; History or delete it in Home to undo.
                                 </span>
                             </div>
+                        ) : isContactExpenseLocked ? (
+                            <div className="modal-callout-warning">
+                                <Lock size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+                                <span>
+                                    System-locked payable linked to a Home expense: contact, principal amount, and funding account cannot be modified here (notes and due date remain editable). Edit or delete the linked expense in Home instead.
+                                </span>
+                            </div>
                         ) : isSettlementLocked && (
                             <div className="modal-callout-warning">
                                 <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
@@ -508,14 +520,14 @@ export function EditDebtModal({ ref, onSaved }: DebtModalProps<DebtRecordModalHa
                             <select
                                 value={editDebtContactId}
                                 onChange={(e) => setEditDebtContactId(e.target.value)}
-                                disabled={isShortfallLocked}
+                                disabled={isSystemLocked}
                                 required
                             >
                                 {contacts.map((c) => (
                                     <option key={c.id} value={c.id}>{c.name}</option>
                                 ))}
                             </select>
-                            {!isShortfallLocked && editDebtContactId !== editingDebt.contactId && (
+                            {!isSystemLocked && editDebtContactId !== editingDebt.contactId && (
                                 <div style={{ fontSize: '0.75rem', color: 'var(--accent-fg)', marginTop: '4px' }}>
                                     Transferring will move the remaining balance ({formatCurrency(remainingOf(editingDebt))}) to the newly selected contact.
                                 </div>

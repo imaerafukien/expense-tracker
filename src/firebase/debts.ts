@@ -39,6 +39,7 @@ import {
     assertDebtRecordDeletable,
     isEscrowShortfallDebt
 } from '../utils/escrowAccounting';
+import { isContactFundedExpenseDebt } from '../utils/contactFundedExpense';
 import type { Account } from './accounts';
 import type { DebtRecord, DebtType, DebtStatus, DebtPayment, Contact } from '../types/accounting';
 import type { Transaction } from './transactions';
@@ -422,9 +423,9 @@ export const updateDebtRecord = async (
                 }
             }
 
-            // 2. Account Balances and Transactions (when amountSettled === 0 and not a system-locked shortfall debt)
+            // 2. Account Balances and Transactions (when amountSettled === 0 and not a system-locked shortfall/contact-funded expense debt)
             let finalTxId = debt.transactionId;
-            if (!isEscrowShortfallDebt(debt) && amountSettled <= 0.005) {
+            if (!isContactFundedExpenseDebt(debt) && !isEscrowShortfallDebt(debt) && amountSettled <= 0.005) {
                 // Reverse old account effect if old account was linked
                 if (oldAccRef && oldAccData) {
                     const oldDelta = calculateDebtBalanceDelta(oldAccData.type, debt.type, debt.amount, false);

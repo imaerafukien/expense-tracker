@@ -37,6 +37,13 @@ import {
 
 import { buildAccountSelectOptions } from '../utils/accountHierarchy';
 import {
+    formatPaidByAccountLabel,
+    formatPaidByContactOptionId,
+    isContactFundedExpense,
+    normalizeInlinePaidByContactName,
+    parsePaidByContactOptionId
+} from '../utils/contactFundedExpense';
+import {
     buildCategoryTree,
     flattenCategoryTree,
     resolveCategoryHierarchyPath
@@ -56,6 +63,7 @@ import {
     isDraftRowUntouched,
     isTransactableLeafAccount,
     hydrateTransactionDraftRows,
+    switchBorrowedDebtToContactExpense,
     syncUntouchedTransactionDetails,
     transitionDraftRowType,
     validateDraftRow,
@@ -443,8 +451,64 @@ export default function AddTransactionModal({
         }
     }, [user, refreshContacts]);
 
-    // Account options for standard accounts
+    // Inline contact creation for Expense "Paid by Someone (Contact / A/P)" Combobox
+    const handleCreatePaidByContactInline = useCallback(async (rawName: string): Promise<string> => {
+        if (!user) throw new Error('You must be signed in to create a contact.');
+        const normalized = normalizeInlinePaidByContactName(rawName);
+        if (!normalized) {
+            throw new Error('Contact name is required.');
+        }
+        const existingActive = contactsList.find(
+            c => !c.isArchived && c.id && c.name.trim().toLowerCase() === normalized.toLowerCase()
+        );
+        if (existingActive?.id) {
+            return formatPaidByContactOptionId(existingActive.id);
+        }
+        try {
+            const id = await addContact({
+                userId: user.uid,
+                name: normalized,
+                currentBalance: 0
+            });
+            if (refreshContacts) {
+                await refreshContacts();
+            }
+            return formatPaidByContactOptionId(id);
+        } catch (err) {
+            console.error('Error creating paid-by contact inline:', err);
+            throw err;
+        }
+    }, [user, contactsList, refreshContacts]);
+
+    // Account options for standard accounts (non-expense modes)
     const accountOptions = useMemo(() => buildAccountSelectOptions(accountsList), [accountsList]);
+
+    // Account + Contact/A/P options for Expense mode (includes archived contact if pinned on edit)
+    const getExpenseAccountOptions = useCallback((row: TransactionRow) => {
+        const pinnedContact = row.paidByContactId
+            ? (() => {
+                const match = contactsList.find(c => c.id === row.paidByContactId);
+                return {
+                    id: row.paidByContactId,
+                    name: match?.name || row.paidByContactName || 'Contact',
+                    category: match?.category
+                };
+            })()
+            : null;
+        return buildAccountSelectOptions(accountsList, {
+            paidByContacts: contactsList,
+            includePaidByContacts: true,
+            pinnedPaidByContact: pinnedContact
+        });
+    }, [accountsList, contactsList]);
+
+    const handleSwitchBorrowedToContactExpense = useCallback((rowId: string) => {
+        setRows(prev => prev.map(r => (
+            r.rowId === rowId
+                ? switchBorrowedDebtToContactExpense(r, { categories: categoriesList, contacts: contactsList })
+                : r
+        )));
+    }, [categoriesList, contactsList]);
 
     // Account options for transfer destination (excluding source account)
     const getToAccountOptions = useCallback((row: TransactionRow) => {
@@ -910,9 +974,13 @@ export default function AddTransactionModal({
                                     (row.splits || []).some(s => Boolean(s.debtRecordId && settledDebtById.has(s.debtRecordId))) ||
                                     (transactionToEdit?.linkedDebtRecordIds || []).some(id => settledDebtById.has(id))
                                 );
+                                const isSettledContactFundedExpense = isEditMode && !isRepaymentEdit && isContactFundedExpense(transactionToEdit) && Boolean(
+                                    transactionToEdit?.debtRecordId && settledDebtById.has(transactionToEdit.debtRecordId)
+                                );
                                 const isSettledWholeDebt = isEditMode && !isRepaymentEdit && Boolean(
                                     transactionToEdit?.debtRecordId && settledDebtById.has(transactionToEdit.debtRecordId)
                                 );
+                                const isRowContactFunded = row.type === 'expense' && Boolean(row.paidByContactId);
 
                                 return (
                                     <React.Fragment key={row.rowId}>
@@ -1208,20 +1276,47 @@ export default function AddTransactionModal({
                                                 ) : (
                                                     <>
                                                         <Combobox
-                                                            value={row.accountId || accountsList.find(a => a.name === row.account)?.id || ''}
+                                                            value={
+                                                                isRowContactFunded && row.paidByContactId
+                                                                    ? formatPaidByContactOptionId(row.paidByContactId)
+                                                                    : (row.accountId || accountsList.find(a => a.name === row.account)?.id || '')
+                                                            }
                                                             onChange={(val, opt) => {
+                                                                const contactId = row.type === 'expense' ? parsePaidByContactOptionId(val) : null;
+                                                                if (contactId) {
+                                                                    const matchedContact = contactsList.find(c => c.id === contactId);
+                                                                    const contactName = matchedContact?.name || normalizeInlinePaidByContactName(opt?.label || '') || 'Contact';
+                                                                    const sanitizedSplits = (row.splits || []).map(s => (
+                                                                        s.isReceivable
+                                                                            ? { ...s, isReceivable: false, contactId: undefined, contactName: undefined, debtType: undefined, category: s.category === 'Account Receivable' ? '' : s.category }
+                                                                            : s
+                                                                    ));
+                                                                    updateRow(row.rowId, {
+                                                                        accountId: '',
+                                                                        account: formatPaidByAccountLabel(contactName),
+                                                                        paidByContactId: contactId,
+                                                                        paidByContactName: contactName,
+                                                                        ...(row.splits ? { splits: sanitizedSplits } : {}),
+                                                                        errors: { ...row.errors, account: '', splits: '' }
+                                                                    });
+                                                                    return;
+                                                                }
                                                                 const found = accountsList.find(a => a.id === val);
                                                                 recordExplicitAccountChoice(val);
                                                                 updateRow(row.rowId, {
                                                                     accountId: val,
                                                                     account: found ? found.name : (opt?.label || ''),
+                                                                    paidByContactId: undefined,
+                                                                    paidByContactName: undefined,
                                                                     errors: { ...row.errors, account: '' }
                                                                 });
                                                             }}
-                                                            options={accountOptions}
-                                                            placeholder="Select account..."
+                                                            options={row.type === 'expense' ? getExpenseAccountOptions(row) : accountOptions}
+                                                            placeholder={row.type === 'expense' ? 'Select account or who paid...' : 'Select account...'}
                                                             hasError={!!row.errors.account}
-                                                            hasCreateAction={false}
+                                                            hasCreateAction={row.type === 'expense'}
+                                                            onCreate={row.type === 'expense' ? handleCreatePaidByContactInline : undefined}
+                                                            createPromptPrefix={row.type === 'expense' ? 'Add contact (Paid by)' : undefined}
                                                             isDisabled={hasSettledSplitDebt || isSettledWholeDebt}
                                                             ariaLabel="Account or Wallet"
                                                         />
@@ -1231,6 +1326,14 @@ export default function AddTransactionModal({
                                                                 title="Funding account is locked because a linked split debt has recorded settlements."
                                                             >
                                                                 <Lock size={10} aria-hidden="true" /> Account Locked
+                                                            </span>
+                                                        )}
+                                                        {isSettledContactFundedExpense && (
+                                                            <span
+                                                                className="repayment-locked-badge split-debt-locked-badge"
+                                                                title="Payer contact is locked because settlements have been recorded in Debt Tracker. You can still edit categories, notes, or increase the amount."
+                                                            >
+                                                                <Lock size={10} aria-hidden="true" /> A/P Settled
                                                             </span>
                                                         )}
                                                     </>
@@ -1267,7 +1370,7 @@ export default function AddTransactionModal({
                                                             <button
                                                                 type="button"
                                                                 className={`btn-split-toggle ${row.isSplitExpanded ? 'active' : ''}`}
-                                                                disabled={(row.isSplitExpanded && hasSettledSplitDebt) || (!row.isSplitExpanded && isSettledWholeDebt)}
+                                                                disabled={(row.isSplitExpanded && hasSettledSplitDebt) || (!row.isSplitExpanded && isSettledWholeDebt && !isSettledContactFundedExpense)}
                                                                 title={
                                                                     row.isSplitExpanded && hasSettledSplitDebt
                                                                         ? 'Cannot collapse splits while a linked split debt has recorded settlements.'
@@ -1327,6 +1430,22 @@ export default function AddTransactionModal({
                                                 </div>
                                             )}
                                         </div>
+
+                                        {/* Hint Strip: Debt -> Borrowed vs Contact-Funded Expense (AGE-65 / #82) */}
+                                        {row.type === 'debt' && row.debtType === 'payable' && !isEditMode && (
+                                            <div className="debt-borrowed-expense-hint" role="note">
+                                                <span className="debt-borrowed-expense-hint-text">
+                                                    Did someone pay for an expense of yours (instead of lending cash into your wallet)?
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    className="btn-switch-contact-expense"
+                                                    onClick={() => handleSwitchBorrowedToContactExpense(row.rowId)}
+                                                >
+                                                    Switch to Expense (Paid by {row.contactName || 'Someone'})
+                                                </button>
+                                            </div>
+                                        )}
 
                                         {/* Optional Transfer Fee Sub-Panel (AGE-49 / #54) */}
                                         {canAttachTransferFee && row.isFeeExpanded && transferDebitPreview && (
@@ -1644,11 +1763,18 @@ export default function AddTransactionModal({
                                                                         </div>
                                                                     </div>
                                                                     <div className="split-col-receivable">
-                                                                        <label className={`split-receivable-checkbox ${isSplitSettled ? 'is-locked' : ''}`} title={settledTooltip}>
+                                                                        <label
+                                                                            className={`split-receivable-checkbox ${(isSplitSettled || isRowContactFunded) ? 'is-locked' : ''}`}
+                                                                            title={
+                                                                                isRowContactFunded
+                                                                                    ? 'Not available when an expense is paid by someone else.'
+                                                                                    : settledTooltip
+                                                                            }
+                                                                        >
                                                                             <input
                                                                                 type="checkbox"
-                                                                                checked={split.isReceivable}
-                                                                                disabled={isSplitSettled}
+                                                                                checked={isRowContactFunded ? false : split.isReceivable}
+                                                                                disabled={isSplitSettled || isRowContactFunded}
                                                                                 onChange={(e) => handleUpdateSplit(
                                                                                     row.rowId,
                                                                                     split.id,

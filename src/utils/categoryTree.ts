@@ -81,6 +81,7 @@ export interface SearchableTransactionLike extends Omit<CategoryFilterableTransa
     account?: string;
     toAccount?: string;
     contactName?: string;
+    paidByContactName?: string;
     amount: number;
     categorySplits?: ReadonlyArray<{
         category?: string;
@@ -664,6 +665,7 @@ export function matchesTransactionSearchQuery(
         (tx.account && tx.account.toLowerCase().includes(q)) ||
         (tx.toAccount && tx.toAccount.toLowerCase().includes(q)) ||
         (tx.contactName && tx.contactName.toLowerCase().includes(q)) ||
+        (tx.paidByContactName && tx.paidByContactName.toLowerCase().includes(q)) ||
         (tx.category && tx.category.toLowerCase().includes(q)) ||
         tx.amount.toString().includes(q) ||
         matchesCategorySearchQuery(tx, query, categories)

@@ -35,6 +35,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useFinancialData } from '../../context/FinancialDataContext';
 import { formatCurrency } from '../../utils/formatters';
 import { isEscrowShortfallDebt } from '../../utils/escrowAccounting';
+import { isContactFundedExpenseDebt } from '../../utils/contactFundedExpense';
 import {
     DEFAULT_DEBT_FILTERS,
     buildDebtContactFilterOptions,
@@ -126,6 +127,10 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
         if (!user || !record.id) return;
         if (isEscrowShortfallDebt(record)) {
             alert('Cannot directly delete a subscription shortfall debt. Revert the master bill in Shared Pools -> History or delete the master subscription bill transaction in Home to undo it atomically.');
+            return;
+        }
+        if (isContactFundedExpenseDebt(record)) {
+            alert('Cannot directly delete a contact-funded expense payable here. Delete the linked expense transaction in Home to undo it atomically.');
             return;
         }
         const confirmMsg = record.transactionId
@@ -291,6 +296,8 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
                                 const isExpanded = !!expandedDebtIds[record.id!];
                                 const hasPayments = (record.amountSettled || 0) > 0.005;
                                 const isShortfall = isEscrowShortfallDebt(record);
+                                const isContactExpenseDebt = isContactFundedExpenseDebt(record);
+                                const isSystemLocked = isShortfall || isContactExpenseDebt;
 
                                 return (
                                     <React.Fragment key={record.id}>
@@ -305,6 +312,14 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
                                                         title="System-locked subscription pool shortfall. Revert master bill to undo."
                                                     >
                                                         <Lock size={11} /> Pool Shortfall
+                                                    </span>
+                                                )}
+                                                {isContactExpenseDebt && (
+                                                    <span
+                                                        className="shortfall-lock-pill"
+                                                        title="System-locked payable linked to an Expense in Home. Edit or delete the expense in Home."
+                                                    >
+                                                        <Lock size={11} /> Paid Expense
                                                     </span>
                                                 )}
                                             </td>
@@ -353,18 +368,28 @@ export default function DebtLedgerSection({ isActive, debts, onSettle, onEdit, o
                                                     <button
                                                         type="button"
                                                         className="btn-action-icon"
-                                                        title={isShortfall ? 'Edit notes / due date (amount & contact locked to pool bill)' : 'Edit debt record'}
+                                                        title={
+                                                            isShortfall
+                                                                ? 'Edit notes / due date (amount & contact locked to pool bill)'
+                                                                : isContactExpenseDebt
+                                                                    ? 'Edit notes / due date (amount & contact locked to Home expense)'
+                                                                    : 'Edit debt record'
+                                                        }
                                                         onClick={() => onEdit(record)}
                                                     >
                                                         <Pencil size={14} />
                                                     </button>
                                                     <button
                                                         type="button"
-                                                        className={isShortfall ? 'btn-action-icon is-locked' : 'btn-action-icon text-danger'}
-                                                        title={isShortfall
-                                                            ? 'System-locked: revert the master bill in Shared Pools -> History or delete it in Home to remove this shortfall debt.'
-                                                            : 'Delete debt record'}
-                                                        aria-disabled={isShortfall}
+                                                        className={isSystemLocked ? 'btn-action-icon is-locked' : 'btn-action-icon text-danger'}
+                                                        title={
+                                                            isShortfall
+                                                                ? 'System-locked: revert the master bill in Shared Pools -> History or delete it in Home to remove this shortfall debt.'
+                                                                : isContactExpenseDebt
+                                                                    ? 'System-locked: delete the linked expense transaction in Home to remove this payable.'
+                                                                    : 'Delete debt record'
+                                                        }
+                                                        aria-disabled={isSystemLocked}
                                                         disabled={deletingDebtId === record.id}
                                                         onClick={() => handleDeleteDebt(record)}
                                                     >

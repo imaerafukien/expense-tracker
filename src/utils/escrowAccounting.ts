@@ -26,6 +26,7 @@ import type {
     SubscriptionPool
 } from '../types/accounting';
 import type { Transaction } from '../firebase/transactions';
+import { isContactFundedExpenseDebt } from './contactFundedExpense.ts';
 import { calculateAccountBalanceDelta } from '../firebase/helpers.ts';
 import { getLeafAccounts } from './accountHierarchy.ts';
 import { formatCurrency } from './formatters.ts';
@@ -966,9 +967,20 @@ export function isEscrowShortfallDebt(
  * @whyNot Allowing direct deletion of shortfall rows: Direct deletion would orphan master transaction `escrowShortfallAmount` and distort P&L/Balance Sheet parity.
  */
 export function assertDebtRecordDeletable(
-    debt: Pick<DebtRecord, 'poolId' | 'parentTransactionId' | 'amountSettled'>
+    debt: Pick<DebtRecord, 'poolId' | 'parentTransactionId' | 'amountSettled' | 'isExpensePaidByContact'>
 ): void {
     const settled = debt.amountSettled || 0;
+    if (isContactFundedExpenseDebt(debt)) {
+        if (settled > 0.001) {
+            throw new Error(
+                'Cannot directly delete a contact-funded expense payable. Revert its settlement payments first, then delete the expense transaction in Home.'
+            );
+        }
+        throw new Error(
+            'Cannot directly delete a contact-funded expense payable. Delete the linked expense transaction in Home to undo it atomically.'
+        );
+    }
+
     if (isEscrowShortfallDebt(debt)) {
         if (settled > 0.001) {
             throw new Error(
@@ -1001,10 +1013,29 @@ export function assertDebtRecordDeletable(
  * @whyNot Allowing financial edits on shortfall debts: Changing principal, contact, or funding account would desynchronize the master bill's `hostOperatingShare` and `totalReceivables`.
  */
 export function assertDebtRecordUpdateAllowed(
-    debt: Pick<DebtRecord, 'poolId' | 'parentTransactionId' | 'contactId' | 'amount' | 'accountId' | 'amountSettled'>,
+    debt: Pick<DebtRecord, 'poolId' | 'parentTransactionId' | 'contactId' | 'amount' | 'accountId' | 'amountSettled' | 'isExpensePaidByContact'>,
     updates: { contactId?: string; amount?: number; accountId?: string }
 ): void {
     const normAcc = (id?: string) => (!id || id === 'unlinked') ? undefined : id;
+
+    if (isContactFundedExpenseDebt(debt)) {
+        if (updates.contactId !== undefined && updates.contactId !== debt.contactId) {
+            throw new Error(
+                'Cannot change the contact of a contact-funded expense payable here. Edit the linked expense transaction in Home instead.'
+            );
+        }
+        if (updates.amount !== undefined && Math.abs(updates.amount - debt.amount) > 0.005) {
+            throw new Error(
+                'Cannot modify the principal amount of a contact-funded expense payable here. Edit the linked expense transaction in Home instead.'
+            );
+        }
+        if (updates.accountId !== undefined && normAcc(updates.accountId) !== normAcc(debt.accountId)) {
+            throw new Error(
+                'Cannot link a funding account to a contact-funded expense payable here. Edit the linked expense transaction in Home instead.'
+            );
+        }
+        return;
+    }
 
     if (isEscrowShortfallDebt(debt)) {
         if (updates.contactId !== undefined && updates.contactId !== debt.contactId) {

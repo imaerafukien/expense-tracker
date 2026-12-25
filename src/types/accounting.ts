@@ -176,6 +176,7 @@ export interface DebtRecord {
     accountName?: string; // Cached leaf account name
     isSplitItem?: boolean; // True if created from a split expense line item
     isOpeningBalance?: boolean; // True if created as opening balance during contact onboarding
+    isExpensePaidByContact?: boolean; // True if payable debt linked to a contact-funded expense (AGE-65 / #82)
     type: DebtType;
     amount: number;
     amountSettled: number;

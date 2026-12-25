@@ -37,6 +37,10 @@ export interface RawTransactionDoc {
     date: Timestamp | Date | string;
     merchant?: string;
     note?: string;
+    paidByContactId?: string;
+    paidByContactName?: string;
+    debtPaymentId?: string;
+    debtType?: 'receivable' | 'payable';
     categorySplits?: Array<{
         category?: string;
         categoryId?: string;
@@ -521,8 +525,13 @@ export function aggregateSpendingSummary(
             continue;
         }
 
-        // GAAP Treatment: Debt principal repayments are Balance Sheet financing flows, not operating P&L
-        if (tx.category === 'Debt Repayment') {
+        // GAAP Treatment: Debt principal repayments and whole debt advances/borrowings are Balance Sheet financing flows, not operating P&L
+        if (
+            tx.category === 'Debt Repayment' ||
+            Boolean(tx.debtPaymentId) ||
+            tx.category === 'Debt / Receivable' ||
+            Boolean(tx.debtType)
+        ) {
             continue;
         }
 

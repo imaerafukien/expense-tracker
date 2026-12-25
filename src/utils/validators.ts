@@ -6,7 +6,7 @@
  * @primitive ValidatorsBarrel (Domain: EXP)
  *
  * @invariant 1. Pure re-export facade only; zero local declarations or runtime side effects.
- * @invariant 2. Re-exports the exact 24 runtime values and 21 TypeScript types across L1/L4/L5 sub-modules.
+ * @invariant 2. Re-exports the exact 25 runtime values and 21 TypeScript types across L1/L4/L5 sub-modules.
  *
  * @sideEffects None (compile-time and static ES module re-exports only).
  *
@@ -52,7 +52,8 @@ export {
     isDraftRowUntouched,
     sanitizeDuplicateTransactionDraft,
     hydrateTransactionDraftRows,
-    transitionDraftRowType
+    transitionDraftRowType,
+    switchBorrowedDebtToContactExpense
 } from './transactionDraftHydration.ts';
 
 export type {

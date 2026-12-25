@@ -734,4 +734,30 @@ test('15. ReceiptScannerModal.css Containment, Overlay-Scroll & Mobile Bottom Cl
     assert.ok(padMatch && parseFloat(padMatch[1]) >= 4.5, 'Mobile @media (max-width: 540px) must clear MobileBottomNav with >= 4.5rem bottom padding');
 });
 
+test('16. AddTransactionModal.css .debt-borrowed-expense-hint Containment & Cascade (AGE-65 / #82)', () => {
+    const css = fs.readFileSync(CSS_PATH, 'utf8');
+    const baseHintIdx = css.indexOf('.debt-borrowed-expense-hint {');
+    const media540Idx = css.indexOf('@media (max-width: 540px)');
+    assert.ok(baseHintIdx !== -1, 'Expected base .debt-borrowed-expense-hint rule in AddTransactionModal.css');
+    assert.ok(media540Idx !== -1, 'Expected @media (max-width: 540px) in AddTransactionModal.css');
+    assert.ok(
+        baseHintIdx < media540Idx,
+        'Base .debt-borrowed-expense-hint rule must precede @media (max-width: 540px)'
+    );
+
+    const baseRuleMatch = css.match(/\.debt-borrowed-expense-hint\s*\{([^}]+)\}/);
+    assert.ok(baseRuleMatch, 'Expected extractable .debt-borrowed-expense-hint block');
+    assert.match(baseRuleMatch[1], /width:\s*100%;/, 'Base .debt-borrowed-expense-hint must set width: 100%');
+    assert.match(baseRuleMatch[1], /max-width:\s*100%;/, 'Base .debt-borrowed-expense-hint must set max-width: 100%');
+    assert.match(baseRuleMatch[1], /box-sizing:\s*border-box;/, 'Base .debt-borrowed-expense-hint must set box-sizing: border-box');
+
+    // Verify @media (max-width: 540px) stacks the hint cleanly
+    const media540Matches = [...css.matchAll(/@media\s*\(max-width:\s*540px\)/g)];
+    const hasMobileStack = media540Matches.some((m) => {
+        const block = extractMediaQueryBlock(css.slice(m.index), '@media (max-width: 540px)');
+        return Boolean(block && /\.debt-borrowed-expense-hint/.test(block) && /flex-direction:\s*column/.test(block));
+    });
+    assert.equal(hasMobileStack, true, 'Expected @media (max-width: 540px) stack rule (flex-direction: column) for .debt-borrowed-expense-hint');
+});
+
 

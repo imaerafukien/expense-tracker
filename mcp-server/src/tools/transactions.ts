@@ -34,6 +34,7 @@ import {
     assertSafeInvestmentTransactionUpdate,
     assertSafeTransferFeeTransactionUpdate,
     assertSafeEscrowTransactionUpdate,
+    assertSafeContactFundedExpenseUpdate,
     assertSafeWholeDebtUpdate,
     evaluateSplitLinkedDebtsUpdate,
     calculateSettlementReversal,
@@ -545,6 +546,7 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
         assertSafeInvestmentTransactionUpdate(oldTx, normalizedGuardArgs);
         assertSafeTransferFeeTransactionUpdate(oldTx, normalizedGuardArgs);
         assertSafeEscrowTransactionUpdate(oldTx, normalizedGuardArgs);
+        assertSafeContactFundedExpenseUpdate(oldTx, linkedDebtData, normalizedGuardArgs);
 
         let repaymentEditResult: ReturnType<typeof calculateDebtSettlementEdit> | null = null;
         let canonicalRepaymentType: 'income' | 'expense' | undefined;
@@ -573,7 +575,9 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             }
             newType = canonicalRepaymentType;
         } else {
-            assertSafeWholeDebtUpdate(oldTx, linkedDebtData, false, normalizedGuardArgs);
+            if (!oldTx.paidByContactId) {
+                assertSafeWholeDebtUpdate(oldTx, linkedDebtData, false, normalizedGuardArgs);
+            }
             if (
                 oldTx.category === 'Debt / Receivable' &&
                 linkedDebtData &&
@@ -1056,7 +1060,7 @@ export async function handleDeleteTransaction(userId: string, args: DeleteTransa
                 const wdSnap = await txn.get(wholeDebtRef);
                 if (wdSnap.exists && wdSnap.data()) {
                     wholeDebtData = wdSnap.data() as unknown as DebtRecordLike;
-                    wholeDebtContactId = wholeDebtData.contactId || tx.contactId;
+                    wholeDebtContactId = wholeDebtData.contactId || tx.contactId || tx.paidByContactId;
                     await readContact(wholeDebtContactId);
                 }
             }

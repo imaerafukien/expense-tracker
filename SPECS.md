@@ -474,6 +474,23 @@ The copilot agent must enforce these rules at all times:
 
 ---
 
+### F23: Contact-Funded Expenses (Paid by Someone)
+
+**Status**: ✅ Completed
+
+**Description**: Allows users to record personal operating expenses paid directly by another person (contact) rather than an owned wallet or credit card, without distorting cash balances or double-counting expenses upon repayment. Related to GitHub Issue [#82](https://github.com/imaerafukien/expense-tracker/issues/82) / Linear `AGE-65`.
+
+**Acceptance Criteria**:
+- [x] **Expense Account/Wallet Combobox Extension (`src/utils/accountHierarchy.ts`, `src/components/AddTransactionModal.tsx`)**: Extends `AddTransactionModal`'s Account / Wallet `<Combobox>` in `Expense` mode with a `👤 Paid by Someone (Contact / A/P)` section (`contact:<id>`), supporting inline contact creation (with name normalization, case-insensitive deduplication, throw-on-error seam, and 1st-Escape listbox dismissal) and a full-width hint strip below `Debt → Borrowed` rows offering a 1-click switch to `Expense → Paid by Contact`.
+- [x] **Double-Entry GAAP Conservation (`src/utils/contactFundedExpense.ts`, `src/firebase/transactions.ts`, `src/utils/categoryAggregation.ts`, `src/pages/InsightsPage.tsx`)**:
+  - Creation omits `accountId`, `debtType`, `contactId`, and `contactName` on the `Transaction` (persisting `paidByContactId`, `paidByContactName`, `debtRecordId`, and `account: 'Paid by <Contact>'`), posts Dr Operating Expense / Cr Accounts Payable (`contact.currentBalance -= amount`, `walletDelta = 0`, `NetWorth Δ = -amount`), and adds back `nonCashPayableExpenses` in Cash Flow (`netCashFlow = 0`).
+  - Repayment via `Debt Repayment` posts Dr A/P / Cr Cash (`netCashFlow = -amount`, `NetWorth Δ = 0`, zero expense double-count).
+- [x] **Single/Multi-Category Own Splits & Atomic Reconciliation**: Allows single-category and multi-category own splits on contact-funded expenses while blocking nested `Paid for someone` (`isReceivable`) splits across UI, validation, and Firestore. Supports atomic unsettled `Account ↔ Contact` flips (with paired `deleteField()` cleanup), contact swaps, and partial-settlement locks (`amount >= amountSettled - 0.005`, locking `type`/`paidByContactId`/Account flip once `amountSettled > 0.001`).
+- [x] **SOA Ledger, Debt Tracker Locks & MCP Parity**: Renders `Paid by <Contact>` in `.account-badge.is-contact-funded` plus an `A/P` chip in `SheetLedger` (searchable via `FormulaBar`), locks linked `isExpensePaidByContact: true` payables in `/debts` to metadata-only (`notes`/`dueDate`) with direct delete blocked (`<Lock /> Paid Expense` pill), and mirrors GAAP spending exclusions, `assertSafeContactFundedExpenseUpdate`, and `paidByContactId` delete reversal fallback in `mcp-server`.
+
+
+---
+
 ## Evaluation & Testing Spec
 
 ### Copilot Evals

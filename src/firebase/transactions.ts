@@ -65,6 +65,12 @@ import {
     planTransferFeeUpdate
 } from '../utils/transferFeeLedger.ts';
 import {
+    formatContactFundedDebtNotes,
+    formatPaidByAccountLabel,
+    isContactFundedExpense,
+    planContactFundedExpenseUpdate
+} from '../utils/contactFundedExpense.ts';
+import {
     planSplitDebtReconciliation,
     resolveSplitDebtNotesForCreate,
     type ExistingSplitDebtSnapshot
@@ -156,6 +162,10 @@ export interface Transaction {
     debtRecordId?: string;
     debtPaymentId?: string;
     linkedDebtRecordIds?: string[];
+
+    // Contact-Funded Expense Metadata (AGE-65 / #82)
+    paidByContactId?: string;
+    paidByContactName?: string;
 
     // Linked Subscription Escrow Metadata (AGE-19)
     escrowPoolId?: string;
@@ -269,6 +279,19 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                     continue;
                 }
 
+                if (tx.paidByContactId) {
+                    if (tx.type !== 'expense') {
+                        throw new Error('Contact-funded ("Paid by Someone") transactions are only supported for Expense transactions.');
+                    }
+                    const hasNestedReceivableSplit = Array.isArray(tx.categorySplits) && tx.categorySplits.some(s => Boolean(s.isReceivable));
+                    const hasNestedReceivableItem = Array.isArray(tx.itemizedBreakdown) && tx.itemizedBreakdown.some(item => Boolean(item.isReceivable));
+                    if (hasNestedReceivableSplit || hasNestedReceivableItem) {
+                        throw new Error('Contact-funded ("Paid by Someone") expenses cannot include nested "Paid for someone" receivable splits.');
+                    }
+                    addContactRef(tx.userId, tx.paidByContactId);
+                    continue;
+                }
+
                 addAccountRef(tx.userId, tx.accountId);
                 if (tx.type === 'transfer') {
                     addAccountRef(tx.userId, tx.toAccountId);
@@ -321,6 +344,17 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                 });
             }
 
+            // Assert all contact-funded expense contacts exist in Phase 1 before any writes
+            for (const tx of transactions) {
+                if (tx.paidByContactId) {
+                    const cKey = `${tx.userId}:::${tx.paidByContactId}`;
+                    const cSnap = contactSnapshots.get(cKey);
+                    if (!cSnap || !cSnap.exists) {
+                        throw new Error(`Selected contact (${tx.paidByContactName || tx.paidByContactId}) was not found.`);
+                    }
+                }
+            }
+
             // Phase 2: All Writes & Balance Delta Aggregation
             const createdIds: string[] = [];
             const accountDeltas = new Map<string, { ref: DocumentReference; delta: number }>();
@@ -371,6 +405,70 @@ export const addTransactionsBatch = async (transactions: Transaction[]): Promise
                 const newDocRef = doc(collection(db, 'users', tx.userId, 'transactions'));
                 const getAccType = (accId: string) => accountSnapshots.get(`${tx.userId}:::${accId}`)?.type;
                 const sourceAccInfo = tx.accountId ? accountSnapshots.get(`${tx.userId}:::${tx.accountId}`) : undefined;
+
+                // Intent 1b: Contact-Funded Expense ("Paid by Someone", AGE-65 / #82)
+                if (isContactFundedExpense(tx)) {
+                    const cKey = `${tx.userId}:::${tx.paidByContactId!}`;
+                    const cInfo = contactSnapshots.get(cKey);
+                    const resolvedContactName = cInfo?.name || tx.paidByContactName || 'Contact';
+                    const newDebtRef = doc(collection(db, 'users', tx.userId, 'debt_records'));
+
+                    const debtPayload = cleanFirestoreData({
+                        userId: tx.userId,
+                        contactId: tx.paidByContactId!,
+                        contactName: resolvedContactName,
+                        transactionId: newDocRef.id,
+                        isExpensePaidByContact: true,
+                        type: 'payable' as DebtType,
+                        amount: tx.amount,
+                        amountSettled: 0,
+                        remainingAmount: tx.amount,
+                        status: 'pending' as const,
+                        category: tx.category,
+                        categoryId: tx.categoryId,
+                        date: Timestamp.fromDate(tx.date),
+                        notes: formatContactFundedDebtNotes(tx, resolvedContactName),
+                        createdAt: Timestamp.now(),
+                        updatedAt: Timestamp.now()
+                    });
+                    txn.set(newDebtRef, debtPayload);
+
+                    if (cInfo && cInfo.exists) {
+                        accumulateContactDelta(cKey, cInfo.ref, -tx.amount);
+                    }
+
+                    const ownSplits = tx.categorySplits && tx.categorySplits.length > 0
+                        ? tx.categorySplits.map(s => ({ ...s, isReceivable: false }))
+                        : undefined;
+                    const cfRawPayload: Record<string, unknown> = {
+                        ...tx,
+                        type: 'expense',
+                        account: formatPaidByAccountLabel(resolvedContactName),
+                        paidByContactId: tx.paidByContactId!,
+                        paidByContactName: resolvedContactName,
+                        debtRecordId: newDebtRef.id,
+                        ...(ownSplits ? { categorySplits: ownSplits } : {}),
+                        date: Timestamp.fromDate(tx.date),
+                        createdAt: Timestamp.now()
+                    };
+                    delete cfRawPayload.id;
+                    delete cfRawPayload.accountId;
+                    delete cfRawPayload.debtType;
+                    delete cfRawPayload.contactId;
+                    delete cfRawPayload.contactName;
+                    delete cfRawPayload.toAccount;
+                    delete cfRawPayload.toAccountId;
+                    delete cfRawPayload.feeAmount;
+                    delete cfRawPayload.feeCategory;
+                    delete cfRawPayload.feeCategoryId;
+                    delete cfRawPayload.feeTransactionId;
+                    delete cfRawPayload.transferFeeParentId;
+                    delete cfRawPayload.transferLegRole;
+
+                    txn.set(newDocRef, cleanFirestoreData(cfRawPayload));
+                    createdIds.push(newDocRef.id);
+                    continue;
+                }
 
                 // Intent 2: Whole-Transaction Debt Creation
                 const isWholeDebtIntent =
@@ -687,7 +785,13 @@ export async function updateTransaction(
             // Merged values for new transaction state
             const newType = preparedSettlementUpdate ? preparedSettlementUpdate.canonicalTxType : (updates.type ?? oldTx.type);
             const newAmount = updates.amount ?? oldTx.amount;
-            const newAccountId = updates.accountId !== undefined ? updates.accountId : oldTx.accountId;
+            const nextPaidByContactId = 'paidByContactId' in updates
+                ? (updates.paidByContactId || undefined)
+                : oldTx.paidByContactId;
+            const isNextContactFunded = newType === 'expense' && Boolean(nextPaidByContactId);
+            const newAccountId = isNextContactFunded
+                ? undefined
+                : ('accountId' in updates ? (updates.accountId || undefined) : oldTx.accountId);
             const newToAccountId = updates.toAccountId !== undefined ? updates.toAccountId : oldTx.toAccountId;
 
             // Collect all unique account IDs involved in either old or new transaction (including 1-to-N transfer splits and linked fee)
@@ -735,21 +839,25 @@ export async function updateTransaction(
             let linkedDebtRef: DocumentReference | undefined;
             let linkedDebtData: DebtRecord | undefined;
             let linkedDebtContactRef: DocumentReference | undefined;
+            let linkedDebtContactExists = false;
+            let linkedDebtContactName: string | undefined;
             if (oldTx.debtRecordId) {
                 linkedDebtRef = doc(db, 'users', userId, 'debt_records', oldTx.debtRecordId);
                 const lSnap = await txn.get(linkedDebtRef);
                 if (lSnap.exists()) {
                     linkedDebtData = lSnap.data() as DebtRecord;
-                    const cId = linkedDebtData.contactId || oldTx.contactId;
+                    const cId = linkedDebtData.contactId || oldTx.contactId || oldTx.paidByContactId;
                     if (cId) {
                         linkedDebtContactRef = doc(db, 'users', userId, 'contacts', cId);
-                        await txn.get(linkedDebtContactRef);
+                        const cSnap = await txn.get(linkedDebtContactRef);
+                        linkedDebtContactExists = cSnap.exists();
+                        linkedDebtContactName = cSnap.exists() ? (cSnap.data()?.name as string | undefined) : undefined;
                     }
                 }
             }
 
-            // Guard 2: Whole-Debt Principal Lock Guard
-            if (linkedDebtData && !isRepayment && (linkedDebtData.amountSettled || 0) > 0.001) {
+            // Guard 2: Whole-Debt Principal Lock Guard (skip for contact-funded expenses handled by planContactFundedExpenseUpdate)
+            if (linkedDebtData && !isRepayment && !isContactFundedExpense(oldTx) && (linkedDebtData.amountSettled || 0) > 0.001) {
                 if (updates.amount !== undefined && Math.abs(newAmount - oldTx.amount) > 0.005) {
                     throw new Error('Cannot modify principal amount of a debt transaction that already has recorded settlement payments.');
                 }
@@ -771,11 +879,40 @@ export async function updateTransaction(
             }
 
             let newContactRef: DocumentReference | undefined;
-            const effectiveOldContactId = linkedDebtData?.contactId || oldTx.contactId;
+            const effectiveOldContactId = linkedDebtData?.contactId || oldTx.contactId || oldTx.paidByContactId;
             if (updates.contactId && updates.contactId !== effectiveOldContactId) {
                 newContactRef = doc(db, 'users', userId, 'contacts', updates.contactId);
                 await txn.get(newContactRef);
             }
+
+            let nextPaidByContactRef: DocumentReference | undefined;
+            let resolvedPaidByContactName: string | undefined;
+            if (isNextContactFunded && nextPaidByContactId) {
+                if (linkedDebtContactRef && nextPaidByContactId === effectiveOldContactId) {
+                    if (!linkedDebtContactExists) {
+                        throw new Error(`Selected contact (${updates.paidByContactName || oldTx.paidByContactName || nextPaidByContactId}) was not found.`);
+                    }
+                    nextPaidByContactRef = linkedDebtContactRef;
+                    resolvedPaidByContactName = linkedDebtContactName || updates.paidByContactName || oldTx.paidByContactName || 'Contact';
+                } else {
+                    nextPaidByContactRef = doc(db, 'users', userId, 'contacts', nextPaidByContactId);
+                    const nextPaidBySnap = await txn.get(nextPaidByContactRef);
+                    if (!nextPaidBySnap.exists()) {
+                        throw new Error(`Selected contact (${updates.paidByContactName || nextPaidByContactId}) was not found.`);
+                    }
+                    resolvedPaidByContactName = (nextPaidBySnap.data()?.name as string | undefined) || updates.paidByContactName || 'Contact';
+                }
+            }
+
+            const contactFundedPlan = planContactFundedExpenseUpdate({
+                oldTx: { ...oldTx, id: transactionId },
+                updates,
+                newType,
+                newAmount,
+                nextPaidByContactId,
+                resolvedPaidByContactName,
+                linkedDebt: linkedDebtData || null
+            });
 
             // Read all existing linked split debt records and deduplicated contact snapshots in Phase 1
             const oldSplitDebtRefs = new Map<string, DocumentReference>();
@@ -1065,6 +1202,58 @@ export async function updateTransaction(
                 if (splitPlan.shouldUpdateLinkedDebtIdsField) {
                     const finalLinkedIds = [...splitPlan.keptDebtRecordIds, ...createdDebtIds];
                     rawPayload.linkedDebtRecordIds = finalLinkedIds.length > 0 ? finalLinkedIds : deleteField();
+                }
+            }
+
+            // Apply contact-funded expense reconciliation plan (AGE-65 / #82)
+            if (contactFundedPlan.mode !== 'noop') {
+                if (contactFundedPlan.deleteAccountIdField) {
+                    rawPayload.accountId = deleteField();
+                }
+                if (contactFundedPlan.deletePaidByFields) {
+                    rawPayload.paidByContactId = deleteField();
+                    rawPayload.paidByContactName = deleteField();
+                }
+                if (contactFundedPlan.deleteDebtRecordIdField) {
+                    rawPayload.debtRecordId = deleteField();
+                }
+
+                if (contactFundedPlan.mode === 'stay_contact_funded' || contactFundedPlan.mode === 'flip_account_to_contact') {
+                    rawPayload.paidByContactId = nextPaidByContactId;
+                    rawPayload.paidByContactName = resolvedPaidByContactName;
+                    rawPayload.account = formatPaidByAccountLabel(resolvedPaidByContactName);
+                    delete rawPayload.debtType;
+                    delete rawPayload.contactId;
+                    delete rawPayload.contactName;
+                }
+
+                if (contactFundedPlan.debtAction === 'create' && contactFundedPlan.debtCreatePayload) {
+                    const newContactDebtRef = doc(collection(db, 'users', userId, 'debt_records'));
+                    const createData = contactFundedPlan.debtCreatePayload;
+                    txn.set(newContactDebtRef, cleanFirestoreData({
+                        ...createData,
+                        transactionId,
+                        date: createData.date ? toFirestoreTimestamp(createData.date) : Timestamp.now(),
+                        createdAt: Timestamp.now(),
+                        updatedAt: Timestamp.now()
+                    }));
+                    rawPayload.debtRecordId = newContactDebtRef.id;
+                } else if (contactFundedPlan.debtAction === 'update' && linkedDebtRef && contactFundedPlan.debtUpdates) {
+                    const upd = contactFundedPlan.debtUpdates;
+                    txn.update(linkedDebtRef, cleanFirestoreData({
+                        ...upd,
+                        ...(upd.date !== undefined ? { date: toFirestoreTimestamp(upd.date) } : {}),
+                        updatedAt: Timestamp.now()
+                    }));
+                } else if (contactFundedPlan.debtAction === 'delete' && linkedDebtRef) {
+                    txn.delete(linkedDebtRef);
+                }
+
+                for (const [cId, cDelta] of Object.entries(contactFundedPlan.contactDeltas)) {
+                    const targetRef = cId === nextPaidByContactId
+                        ? nextPaidByContactRef
+                        : (cId === effectiveOldContactId && linkedDebtContactExists ? linkedDebtContactRef : undefined);
+                    applyContactDelta(cId, targetRef, cDelta);
                 }
             }
 
@@ -1367,7 +1556,7 @@ export const deleteTransaction = async (userId: string, transactionId: string): 
                 const debtSnap = await txn.get(debtRef);
                 if (debtSnap.exists()) {
                     debtData = debtSnap.data() as DebtRecord;
-                    const cId = debtData.contactId || data.contactId;
+                    const cId = debtData.contactId || data.contactId || data.paidByContactId;
                     if (cId) {
                         debtContactRef = doc(db, 'users', userId, 'contacts', cId);
                         await txn.get(debtContactRef);

@@ -70,6 +70,8 @@ export interface TransactionLike {
     itemizedBreakdown?: Array<{ debtRecordId?: string; isReceivable?: boolean }>;
     contactId?: string;
     contactName?: string;
+    paidByContactId?: string;
+    paidByContactName?: string;
     debtType?: 'receivable' | 'payable';
     debtRecordId?: string;
     debtPaymentId?: string;
@@ -125,6 +127,7 @@ export interface DebtRecordLike {
     notes?: string;
     accountId?: string;
     accountName?: string;
+    isExpensePaidByContact?: boolean;
 }
 
 /**
@@ -1038,4 +1041,42 @@ export function planInvestmentLogDelete(
         ...(accountDelta ? { accountDelta } : {}),
         deleteTransactionIds
     };
+}
+
+/**
+ * @purpose Guards MCP simple transaction updates against mutating structural financial fields (`type`, `accountId`, `amount`)
+ *          on contact-funded expenses ("Paid by Someone", AGE-65 / #82), while permitting metadata, category, and date edits.
+ *
+ * @primitive ContactFundedExpenseGuard (Domain: EXP)
+ * @invariant 1. Allows metadata (`merchant`, `note`, `transactionDetails`), `category`, and `date` updates.
+ * @invariant 2. Rejects `type`, `accountId`, and `amount` mutations because full Account <-> Contact flips and payable debt
+ *               reconciliation must be executed in the Main App.
+ * @sideEffects Throws descriptive Error on prohibited field mutations; otherwise pure.
+ */
+export function assertSafeContactFundedExpenseUpdate(
+    oldTx: TransactionLike,
+    linkedDebt: DebtRecordLike | null | undefined,
+    updates: TransactionUpdatePayloadLike
+): void {
+    const isContactFunded = (oldTx.type === 'expense' && Boolean(oldTx.paidByContactId)) ||
+        Boolean(linkedDebt?.isExpensePaidByContact === true);
+    if (!isContactFunded) {
+        return;
+    }
+
+    if (updates.type !== undefined && updates.type !== oldTx.type) {
+        throw new Error(
+            'Cannot change the transaction type of a contact-funded ("Paid by Someone") expense via simple update. Edit it in the Main App instead.'
+        );
+    }
+    if (updates.accountId !== undefined && updates.accountId !== oldTx.accountId) {
+        throw new Error(
+            'Cannot change the funding account of a contact-funded ("Paid by Someone") expense via simple update. Flip between Contact and Account in the Main App instead.'
+        );
+    }
+    if (updates.amount !== undefined && Math.abs(updates.amount - oldTx.amount) > PRINCIPAL_DIFF_EPSILON) {
+        throw new Error(
+            'Cannot change the amount of a contact-funded ("Paid by Someone") expense via simple update because it must stay synchronized with its linked Accounts Payable record. Edit it in the Main App instead.'
+        );
+    }
 }
