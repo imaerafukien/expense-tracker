@@ -353,7 +353,8 @@ export function validateDraftRow(
                 transactionDetails: cleanTransactionDetails,
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
-                debtRecordId: context.isEditMode ? (row.debtRecordId || context.originalTransaction?.debtRecordId) : undefined,
+                debtRecordId: (context.isEditMode && !wasOrigContactFunded) ? (row.debtRecordId || context.originalTransaction?.debtRecordId) : undefined,
+                ...(wasOrigContactFunded ? { paidByContactId: undefined, paidByContactName: undefined } : {}),
                 ...(hasSplits || hadOriginalSplits ? { categorySplits: convertedSplits } : {})
             }
         };
@@ -469,6 +470,7 @@ export function validateDraftRow(
                     date: dateCheck.parsedDate!,
                     toAccount: undefined,
                     toAccountId: undefined,
+                    ...(wasOrigContactFunded ? { paidByContactId: undefined, paidByContactName: undefined } : {}),
                     categorySplits: convertedSplits,
                     ...feePayload
                 }
@@ -511,6 +513,7 @@ export function validateDraftRow(
                 transactionDetails: cleanTransactionDetails,
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
+                ...(wasOrigContactFunded ? { paidByContactId: undefined, paidByContactName: undefined } : {}),
                 ...(hadOriginalSplits ? { categorySplits: undefined } : {}),
                 ...feePayload
             }

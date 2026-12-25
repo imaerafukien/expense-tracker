@@ -422,10 +422,13 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
             if (a.parentAccountId) parentIdSet.add(a.parentAccountId);
         }
 
+        const isOldContactFunded = Boolean(oldTx.paidByContactId);
         const oldSourceId = (oldTxRaw.accountId as string) || '';
         const oldSourceName = (oldTxRaw.account as string) || '';
-        const oldSourceAcc = enrichedAccounts.find(a => a.id === oldSourceId) ||
-            (oldSourceName ? resolveAccountFromList(enrichedAccounts, oldSourceName).account : undefined);
+        const oldSourceAcc = isOldContactFunded
+            ? undefined
+            : (enrichedAccounts.find(a => a.id === oldSourceId) ||
+                (oldSourceName ? resolveAccountFromList(enrichedAccounts, oldSourceName).account : undefined));
 
         const oldDestId = (oldTxRaw.toAccountId as string) || '';
         const oldDestName = (oldTxRaw.toAccount as string) || '';
@@ -684,7 +687,7 @@ export async function handleUpdateTransaction(userId: string, args: UpdateTransa
 
         if (args.amount !== undefined) updates.amount = newAmount;
         if (args.type !== undefined) updates.type = newType;
-        if (newSourceAcc) {
+        if (args.accountId !== undefined && newSourceAcc) {
             updates.accountId = newSourceAcc.id;
             updates.account = newSourceAccName;
         }

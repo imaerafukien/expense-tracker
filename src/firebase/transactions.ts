@@ -785,9 +785,15 @@ export async function updateTransaction(
             // Merged values for new transaction state
             const newType = preparedSettlementUpdate ? preparedSettlementUpdate.canonicalTxType : (updates.type ?? oldTx.type);
             const newAmount = updates.amount ?? oldTx.amount;
-            const nextPaidByContactId = 'paidByContactId' in updates
-                ? (updates.paidByContactId || undefined)
-                : oldTx.paidByContactId;
+            const isTransitioningToNonContactCategory =
+                newType !== 'expense' ||
+                updates.category === 'Debt / Receivable' ||
+                updates.debtType !== undefined;
+            const nextPaidByContactId = isTransitioningToNonContactCategory
+                ? undefined
+                : ('paidByContactId' in updates
+                    ? (updates.paidByContactId || undefined)
+                    : oldTx.paidByContactId);
             const isNextContactFunded = newType === 'expense' && Boolean(nextPaidByContactId);
             const newAccountId = isNextContactFunded
                 ? undefined
@@ -1222,9 +1228,21 @@ export async function updateTransaction(
                     rawPayload.paidByContactId = nextPaidByContactId;
                     rawPayload.paidByContactName = resolvedPaidByContactName;
                     rawPayload.account = formatPaidByAccountLabel(resolvedPaidByContactName);
-                    delete rawPayload.debtType;
-                    delete rawPayload.contactId;
-                    delete rawPayload.contactName;
+                    if (oldTx.debtType !== undefined) {
+                        rawPayload.debtType = deleteField();
+                    } else {
+                        delete rawPayload.debtType;
+                    }
+                    if (oldTx.contactId !== undefined) {
+                        rawPayload.contactId = deleteField();
+                    } else {
+                        delete rawPayload.contactId;
+                    }
+                    if (oldTx.contactName !== undefined) {
+                        rawPayload.contactName = deleteField();
+                    } else {
+                        delete rawPayload.contactName;
+                    }
                 }
 
                 if (contactFundedPlan.debtAction === 'create' && contactFundedPlan.debtCreatePayload) {
@@ -1268,7 +1286,9 @@ export async function updateTransaction(
                         const revDelta = linkedDebtData.type === 'receivable' ? -oldTx.amount : oldTx.amount;
                         applyContactDelta(effectiveOldContactId, linkedDebtContactRef, revDelta);
                     }
-                    rawPayload.debtRecordId = deleteField();
+                    if (contactFundedPlan.debtAction !== 'create') {
+                        rawPayload.debtRecordId = deleteField();
+                    }
                     if (updates.category !== 'Debt / Receivable') {
                         rawPayload.debtType = deleteField();
                         rawPayload.contactId = deleteField();

@@ -63,7 +63,7 @@ export function formatPaidByAccountLabel(contactName?: string | null): string {
 export function normalizeInlinePaidByContactName(rawInput: string): string {
     return rawInput
         .trim()
-        .replace(/^paid\s+by\s+/i, '')
+        .replace(/^paid\s+by(?:\s+|$)/i, '')
         .replace(/\s+/g, ' ')
         .trim();
 }

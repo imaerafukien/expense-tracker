@@ -2306,10 +2306,18 @@ async function runTransactionsLifecycleTests() {
         const mockDb = createMockLifecycleFirestore();
         setTxDbForTesting(mockDb);
         const cfUserId = 'u_age65';
+        const accountsCol = mockDb.getCollection(`users/${cfUserId}/accounts`);
         const contactsCol = mockDb.getCollection(`users/${cfUserId}/contacts`);
         const debtsCol = mockDb.getCollection(`users/${cfUserId}/debt_records`);
         const txsCol = mockDb.getCollection(`users/${cfUserId}/transactions`);
 
+        // P2-2: Seed a leaf account whose name shares a token with 'Paid by Marven'
+        await accountsCol.doc('acc_marven').set({
+            userId: cfUserId,
+            name: 'Marven',
+            type: 'cash',
+            balance: 1000,
+        });
         await contactsCol.doc('c_marven').set({ name: 'Marven', currentBalance: -500 });
         await debtsCol.doc('d_cf_1').set({
             userId: cfUserId,
@@ -2370,7 +2378,7 @@ async function runTransactionsLifecycleTests() {
             blockedAmount = true;
         }
 
-        // Metadata/category/date edit allowed via handleUpdateTransaction
+        // Metadata/category/date edit allowed via handleUpdateTransaction (must NOT attach fuzzy-matched 'Marven' account)
         await handleUpdateTransaction(cfUserId, {
             transactionId: 'tx_cf_1',
             category: 'Food',
@@ -2378,22 +2386,32 @@ async function runTransactionsLifecycleTests() {
             date: '2026-06-02',
         });
         const updatedTx = (await txsCol.doc('tx_cf_1').get()).data();
+        const marvenAccAfterUpdate = (await accountsCol.doc('acc_marven').get()).data();
         const metadataAllowed = updatedTx?.category === 'Food' && updatedTx?.note === 'Updated memo';
+        const noFuzzyAccountAttached =
+            updatedTx?.accountId === undefined &&
+            updatedTx?.account === 'Paid by Marven' &&
+            marvenAccAfterUpdate?.balance === 1000;
 
-        // Delete reversal uses paidByContactId fallback when debtData.contactId is empty
+        // Delete reversal uses paidByContactId fallback when debtData.contactId is empty (zero mutation on 'Marven' leaf account)
         await handleDeleteTransaction(cfUserId, { transactionId: 'tx_cf_1', confirmed: true });
         const deletedTxExists = (await txsCol.doc('tx_cf_1').get()).exists;
         const deletedDebtExists = (await debtsCol.doc('d_cf_1').get()).exists;
         const marvenAfterDelete = (await contactsCol.doc('c_marven').get()).data();
-        const deleteFallbackOk = !deletedTxExists && !deletedDebtExists && marvenAfterDelete?.currentBalance === 0;
+        const marvenAccAfterDelete = (await accountsCol.doc('acc_marven').get()).data();
+        const deleteFallbackOk =
+            !deletedTxExists &&
+            !deletedDebtExists &&
+            marvenAfterDelete?.currentBalance === 0 &&
+            marvenAccAfterDelete?.balance === 1000;
 
-        const passed = blockedType && blockedAccount && blockedAmount && metadataAllowed && deleteFallbackOk;
+        const passed = blockedType && blockedAccount && blockedAmount && metadataAllowed && noFuzzyAccountAttached && deleteFallbackOk;
         results.push({
-            name: 'AGE-65: Contact-funded expense safe-update guard & paidByContactId delete reversal fallback',
+            name: 'AGE-65: Contact-funded expense safe-update guard, zero fuzzy account attachment, & paidByContactId delete reversal fallback',
             passed,
             details: passed
-                ? 'Verified type/accountId/amount blocked, metadata/category/date allowed, and delete reversal credits contact via paidByContactId fallback'
-                : `blockedType=${blockedType}, blockedAccount=${blockedAccount}, blockedAmount=${blockedAmount}, metadataAllowed=${metadataAllowed}, deleteFallbackOk=${deleteFallbackOk}`
+                ? 'Verified type/accountId/amount blocked, metadata/category/date allowed with zero fuzzy accountId/account or balance mutation, and delete reversal credits contact via paidByContactId fallback'
+                : `blockedType=${blockedType}, blockedAccount=${blockedAccount}, blockedAmount=${blockedAmount}, metadataAllowed=${metadataAllowed}, noFuzzyAccountAttached=${noFuzzyAccountAttached} (accountId=${String(updatedTx?.accountId)}, account=${String(updatedTx?.account)}, accBal=${String(marvenAccAfterUpdate?.balance)}), deleteFallbackOk=${deleteFallbackOk}`
         });
     } catch (err) {
         results.push({

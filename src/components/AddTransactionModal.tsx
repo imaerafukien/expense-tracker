@@ -628,7 +628,7 @@ export default function AddTransactionModal({
                     if (hasSettledSplit) {
                         return r;
                     }
-                } else if (!isRepaymentEdit && transactionToEdit?.debtRecordId && settledDebtById.has(transactionToEdit.debtRecordId)) {
+                } else if (!isRepaymentEdit && !isContactFundedExpense(transactionToEdit) && transactionToEdit?.debtRecordId && settledDebtById.has(transactionToEdit.debtRecordId)) {
                     return r;
                 }
             }
@@ -1374,7 +1374,7 @@ export default function AddTransactionModal({
                                                                 title={
                                                                     row.isSplitExpanded && hasSettledSplitDebt
                                                                         ? 'Cannot collapse splits while a linked split debt has recorded settlements.'
-                                                                        : !row.isSplitExpanded && isSettledWholeDebt
+                                                                        : !row.isSplitExpanded && isSettledWholeDebt && !isSettledContactFundedExpense
                                                                             ? 'Cannot split a debt transaction that already has recorded settlements.'
                                                                             : undefined
                                                                 }

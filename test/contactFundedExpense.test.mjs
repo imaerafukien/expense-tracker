@@ -69,6 +69,8 @@ test('1. Codec & Options: contact:<id> codec, name normalization, and buildAccou
     assert.equal(normalizeInlinePaidByContactName('Paid by  Marven'), 'Marven');
     assert.equal(normalizeInlinePaidByContactName('  PAID BY   Alice   Cruz  '), 'Alice Cruz');
     assert.equal(normalizeInlinePaidByContactName('Bob'), 'Bob');
+    assert.equal(normalizeInlinePaidByContactName('Paid by'), '');
+    assert.equal(normalizeInlinePaidByContactName('  Paid by  '), '');
 
     // Without includePaidByContacts, no contact options or header appear
     const withoutContacts = buildAccountSelectOptions(baseAccounts, {
@@ -685,6 +687,167 @@ test('3. Validation (validateDraftRow): contact-funded single/split, leaf guard,
     assert.strictEqual(flipBackRes.sanitizedData?.paidByContactId, undefined);
     assert.equal('paidByContactName' in flipBackRes.sanitizedData, true);
     assert.strictEqual(flipBackRes.sanitizedData?.paidByContactName, undefined);
+
+    // P1-1: Contact-Funded -> Transfer (1-to-1 & Split) emits paired undefined paidByContact* keys & transitions cleanly in planner
+    const unsettledLinkedDebt = {
+        ...settledDebt,
+        amountSettled: 0,
+        remainingAmount: 500,
+        status: 'pending',
+    };
+    const toTransferRes = validateDraftRow({
+        rowId: 'tx-cf-1',
+        type: 'transfer',
+        amount: '500',
+        category: 'Transfer',
+        categoryId: '',
+        account: 'GCash',
+        accountId: 'acc-gcash',
+        toAccount: 'BPI Savings',
+        toAccountId: 'acc-bpi',
+        merchant: '',
+        transactionDetails: '',
+        note: '',
+        date: '2026-06-01',
+        errors: {},
+    }, unsettledCtx);
+    assert.equal(toTransferRes.isValid, true, JSON.stringify(toTransferRes.errors));
+    assert.equal('paidByContactId' in toTransferRes.sanitizedData, true);
+    assert.strictEqual(toTransferRes.sanitizedData?.paidByContactId, undefined);
+    assert.equal('paidByContactName' in toTransferRes.sanitizedData, true);
+    assert.strictEqual(toTransferRes.sanitizedData?.paidByContactName, undefined);
+
+    const transferPlan = planContactFundedExpenseUpdate({
+        oldTx: origContactTx,
+        updates: toTransferRes.sanitizedData,
+        newType: toTransferRes.sanitizedData.type,
+        newAmount: toTransferRes.sanitizedData.amount,
+        nextPaidByContactId: 'paidByContactId' in toTransferRes.sanitizedData
+            ? (toTransferRes.sanitizedData.paidByContactId || undefined)
+            : origContactTx.paidByContactId,
+        resolvedPaidByContactName: toTransferRes.sanitizedData.paidByContactName,
+        linkedDebt: unsettledLinkedDebt,
+    });
+    assert.equal(transferPlan.mode, 'flip_contact_to_account');
+    assert.equal(transferPlan.debtAction, 'delete');
+    assert.equal(transferPlan.deletePaidByFields, true);
+    assert.equal(transferPlan.deleteDebtRecordIdField, true);
+    assert.deepEqual(transferPlan.contactDeltas, { 'c-marven': 500 });
+
+    const toSplitTransferRes = validateDraftRow({
+        rowId: 'tx-cf-1',
+        type: 'transfer',
+        amount: '500',
+        category: 'Transfer',
+        categoryId: '',
+        account: 'GCash',
+        accountId: 'acc-gcash',
+        toAccount: '',
+        toAccountId: '',
+        merchant: '',
+        transactionDetails: '',
+        note: '',
+        date: '2026-06-01',
+        errors: {},
+        isSplitExpanded: true,
+        splits: [
+            { id: 'st1', category: 'Transfer', amount: '500', toAccount: 'BPI Savings', toAccountId: 'acc-bpi' },
+        ],
+    }, unsettledCtx);
+    assert.equal(toSplitTransferRes.isValid, true, JSON.stringify(toSplitTransferRes.errors));
+    assert.equal('paidByContactId' in toSplitTransferRes.sanitizedData, true);
+    assert.strictEqual(toSplitTransferRes.sanitizedData?.paidByContactId, undefined);
+    assert.equal('paidByContactName' in toSplitTransferRes.sanitizedData, true);
+    assert.strictEqual(toSplitTransferRes.sanitizedData?.paidByContactName, undefined);
+
+    // P1-1: Contact-Funded -> Debt (Borrowed / payable) clears paidByContact* and omits contact-funded debtRecordId
+    const toDebtBorrowedRes = validateDraftRow({
+        rowId: 'tx-cf-1',
+        type: 'debt',
+        debtType: 'payable',
+        amount: '500',
+        category: 'Debt / Receivable',
+        categoryId: '',
+        contactId: 'c-alice',
+        contactName: 'Alice',
+        account: 'GCash',
+        accountId: 'acc-gcash',
+        toAccount: '',
+        toAccountId: '',
+        merchant: '',
+        transactionDetails: '',
+        note: '',
+        date: '2026-06-01',
+        errors: {},
+    }, unsettledCtx);
+    assert.equal(toDebtBorrowedRes.isValid, true, JSON.stringify(toDebtBorrowedRes.errors));
+    assert.equal(toDebtBorrowedRes.sanitizedData?.type, 'income');
+    assert.equal('paidByContactId' in toDebtBorrowedRes.sanitizedData, true);
+    assert.strictEqual(toDebtBorrowedRes.sanitizedData?.paidByContactId, undefined);
+    assert.equal('paidByContactName' in toDebtBorrowedRes.sanitizedData, true);
+    assert.strictEqual(toDebtBorrowedRes.sanitizedData?.paidByContactName, undefined);
+    assert.strictEqual(toDebtBorrowedRes.sanitizedData?.debtRecordId, undefined);
+
+    const debtBorrowedPlan = planContactFundedExpenseUpdate({
+        oldTx: origContactTx,
+        updates: toDebtBorrowedRes.sanitizedData,
+        newType: toDebtBorrowedRes.sanitizedData.type,
+        newAmount: toDebtBorrowedRes.sanitizedData.amount,
+        nextPaidByContactId: 'paidByContactId' in toDebtBorrowedRes.sanitizedData
+            ? (toDebtBorrowedRes.sanitizedData.paidByContactId || undefined)
+            : origContactTx.paidByContactId,
+        resolvedPaidByContactName: toDebtBorrowedRes.sanitizedData.paidByContactName,
+        linkedDebt: unsettledLinkedDebt,
+    });
+    assert.equal(debtBorrowedPlan.mode, 'flip_contact_to_account');
+    assert.equal(debtBorrowedPlan.debtAction, 'delete');
+    assert.equal(debtBorrowedPlan.deletePaidByFields, true);
+    assert.deepEqual(debtBorrowedPlan.contactDeltas, { 'c-marven': 500 });
+
+    // P1-1: Contact-Funded -> Debt (Lent / receivable, canonical type='expense') clears paidByContact* & debtRecordId (no hybrid zombie)
+    const toDebtLentRes = validateDraftRow({
+        rowId: 'tx-cf-1',
+        type: 'debt',
+        debtType: 'receivable',
+        amount: '500',
+        category: 'Debt / Receivable',
+        categoryId: '',
+        contactId: 'c-alice',
+        contactName: 'Alice',
+        account: 'GCash',
+        accountId: 'acc-gcash',
+        toAccount: '',
+        toAccountId: '',
+        merchant: '',
+        transactionDetails: '',
+        note: '',
+        date: '2026-06-01',
+        errors: {},
+    }, unsettledCtx);
+    assert.equal(toDebtLentRes.isValid, true, JSON.stringify(toDebtLentRes.errors));
+    assert.equal(toDebtLentRes.sanitizedData?.type, 'expense');
+    assert.equal('paidByContactId' in toDebtLentRes.sanitizedData, true);
+    assert.strictEqual(toDebtLentRes.sanitizedData?.paidByContactId, undefined);
+    assert.equal('paidByContactName' in toDebtLentRes.sanitizedData, true);
+    assert.strictEqual(toDebtLentRes.sanitizedData?.paidByContactName, undefined);
+    assert.strictEqual(toDebtLentRes.sanitizedData?.debtRecordId, undefined);
+
+    const debtLentPlan = planContactFundedExpenseUpdate({
+        oldTx: origContactTx,
+        updates: toDebtLentRes.sanitizedData,
+        newType: toDebtLentRes.sanitizedData.type,
+        newAmount: toDebtLentRes.sanitizedData.amount,
+        nextPaidByContactId: 'paidByContactId' in toDebtLentRes.sanitizedData
+            ? (toDebtLentRes.sanitizedData.paidByContactId || undefined)
+            : origContactTx.paidByContactId,
+        resolvedPaidByContactName: toDebtLentRes.sanitizedData.paidByContactName,
+        linkedDebt: unsettledLinkedDebt,
+    });
+    assert.equal(debtLentPlan.mode, 'flip_contact_to_account');
+    assert.equal(debtLentPlan.debtAction, 'delete');
+    assert.equal(debtLentPlan.deletePaidByFields, true);
+    assert.equal(debtLentPlan.deleteDebtRecordIdField, true);
+    assert.deepEqual(debtLentPlan.contactDeltas, { 'c-marven': 500 });
 });
 
 test('7. Legacy Fixtures L1, L2, L4 (explicit === undefined assertions)', () => {
@@ -888,6 +1051,25 @@ test('8a. Source Contracts (Persistence): debts.ts guard & transactions.ts paire
     assert.match(txSrc, /rawPayload\.paidByContactName\s*=\s*deleteField\(\)/, 'transactions.ts must clear paidByContactName via deleteField()');
     assert.match(txSrc, /rawPayload\.accountId\s*=\s*deleteField\(\)/, 'transactions.ts must clear accountId via deleteField() on Account->Contact flip');
     assert.match(txSrc, /data\.paidByContactId/, 'transactions.ts deleteTransaction must include data.paidByContactId fallback');
+    // P1-1 defense-in-depth in updateTransaction: force nextPaidByContactId = undefined on non-expense / Debt / Receivable transitions
+    assert.match(
+        txSrc,
+        /newType\s*!==\s*'expense'\s*\|\|\s*updates\.category\s*===\s*'Debt \/ Receivable'\s*\|\|\s*updates\.debtType\s*!==\s*undefined/,
+        'transactions.ts must force nextPaidByContactId = undefined when transitioning to non-expense or Debt / Receivable'
+    );
+    // P1-2: guard whole-debt debtRecordId deleteField() against contactFundedPlan.debtAction === 'create'
+    assert.match(
+        txSrc,
+        /if\s*\(\s*contactFundedPlan\.debtAction\s*!==\s*'create'\s*\)\s*\{\s*rawPayload\.debtRecordId\s*=\s*deleteField\(\);/,
+        'transactions.ts must guard whole-debt rawPayload.debtRecordId = deleteField() when contactFundedPlan.debtAction === create'
+    );
+    // P1-2: clear stale oldTx.debtType / contactId / contactName with deleteField() when transitioning to contact-funded
+    const cfApplyIdx = txSrc.indexOf("contactFundedPlan.mode === 'stay_contact_funded' || contactFundedPlan.mode === 'flip_account_to_contact'");
+    assert.ok(cfApplyIdx !== -1, 'Expected contact-funded apply block in transactions.ts');
+    const cfApplySlice = txSrc.slice(cfApplyIdx, cfApplyIdx + 1200);
+    assert.match(cfApplySlice, /rawPayload\.debtType\s*=\s*deleteField\(\)/, 'transactions.ts must clear stale debtType via deleteField() on transition to contact-funded');
+    assert.match(cfApplySlice, /rawPayload\.contactId\s*=\s*deleteField\(\)/, 'transactions.ts must clear stale contactId via deleteField() on transition to contact-funded');
+    assert.match(cfApplySlice, /rawPayload\.contactName\s*=\s*deleteField\(\)/, 'transactions.ts must clear stale contactName via deleteField() on transition to contact-funded');
 });
 
 test('8b. Source Contracts (UI Modal-Combobox Seam): Escape guard & handleCreatePaidByContactInline throw', () => {
@@ -907,4 +1089,19 @@ test('8b. Source Contracts (UI Modal-Combobox Seam): Escape guard & handleCreate
     const fnSlice = modalSrc.slice(fnStart, fnStart + 1400);
     assert.match(fnSlice, /throw\s+new\s+Error/, 'handleCreatePaidByContactInline must throw Error on validation/auth failures (never return undefined silently)');
     assert.match(fnSlice, /catch\s*\([^)]*\)\s*\{[^}]*throw\s+/, 'handleCreatePaidByContactInline must rethrow Firestore errors');
+
+    // P2-1: settled contact-funded expense must allow Split toggle and avoid whole-debt locked tooltip
+    const splitFnStart = modalSrc.indexOf('const handleToggleSplit = useCallback');
+    assert.ok(splitFnStart !== -1, 'Expected handleToggleSplit definition in AddTransactionModal.tsx');
+    const splitFnSlice = modalSrc.slice(splitFnStart, splitFnStart + 900);
+    assert.match(
+        splitFnSlice,
+        /!isContactFundedExpense\(transactionToEdit\)/,
+        'handleToggleSplit must exempt contact-funded expenses from whole-debt settlement lock'
+    );
+    assert.match(
+        modalSrc,
+        /!row\.isSplitExpanded\s*&&\s*isSettledWholeDebt\s*&&\s*!isSettledContactFundedExpense\s*\n\s*\?\s*'Cannot split a debt transaction that already has recorded settlements\.'/,
+        'Split toggle tooltip must not show whole-debt settlement lock text for settled contact-funded expenses'
+    );
 });
