@@ -24,6 +24,7 @@ import {
     type CategoryHierarchyRef
 } from './categoryTree.ts';
 import { isTransferFeeLeg } from './transferFeeLedger.ts';
+import { formatPaidByAccountLabel, isContactFundedExpense } from './contactFundedExpense.ts';
 import { mapLegacyItemizedBreakdownToSplits } from './receiptToSplitsMapper.ts';
 
 /**
@@ -74,7 +75,8 @@ export interface SoaLedgerRowProjection {
     categoryAncestorPath: string;  // Joined ancestor path (e.g. "Food & Dining > Restaurants" or "")
     categoryFullPath: string;      // Complete path (e.g. "Food & Dining > Restaurants > Coffee" or "Transportation")
     categoryColor?: string;        // Calibrated Primer swatch hex color
-    accountsLabel: string;         // e.g. "GCash", "BPI → GCash", "BPI → 3 accounts"
+    accountsLabel: string;         // e.g. "GCash", "BPI → GCash", "BPI → 3 accounts", "Paid by Marven"
+    isContactFunded: boolean;      // True if expense was paid by a counterparty contact (A/P)
     debitAmount: number | null;    // Populated for income (+account) and transfer (+destination)
     creditAmount: number | null;   // Populated for expense (-account) and transfer (-source)
     notes: string;                 // User memo / note or "—"
@@ -88,6 +90,7 @@ export interface SoaLedgerRowProjection {
         escrowBadgeLabel?: 'Escrow Deposit' | 'Pool Bill' | 'Escrow Refund';
         investmentBadgeLabel?: 'Contribution' | 'Dividend' | 'Withdrawal' | 'Inv. Fee' | 'Investment';
         transferFeeBadgeLabel?: 'Transfer Fee';
+        contactFundedBadgeLabel?: 'A/P';
     };
 }
 
@@ -114,6 +117,9 @@ function toTimestampMs(value: unknown): number | null {
  * @purpose Builds the Accounts label string for a transaction, handling 1-to-1 and 1-to-N transfer splits.
  */
 function resolveAccountsLabel(tx: Transaction): string {
+    if (isContactFundedExpense(tx)) {
+        return tx.account || formatPaidByAccountLabel(tx.paidByContactName);
+    }
     if (tx.type !== 'transfer') {
         return tx.account || 'Account';
     }
@@ -432,6 +438,9 @@ export function projectSoaLedgerRow(
 
     const transferFeeBadgeLabel: SoaLedgerRowProjection['badges']['transferFeeBadgeLabel'] =
         isTransferFeeLeg(tx) ? 'Transfer Fee' : undefined;
+    const isContactFunded = isContactFundedExpense(tx);
+    const contactFundedBadgeLabel: SoaLedgerRowProjection['badges']['contactFundedBadgeLabel'] =
+        isContactFunded ? 'A/P' : undefined;
 
     return {
         id: tx.id || String(rowIndex),
@@ -449,6 +458,7 @@ export function projectSoaLedgerRow(
         categoryFullPath,
         categoryColor,
         accountsLabel,
+        isContactFunded,
         debitAmount,
         creditAmount,
         notes: tx.note?.trim() || '—',
@@ -461,7 +471,8 @@ export function projectSoaLedgerRow(
             splitCount,
             escrowBadgeLabel,
             investmentBadgeLabel,
-            transferFeeBadgeLabel
+            transferFeeBadgeLabel,
+            contactFundedBadgeLabel
         }
     };
 }

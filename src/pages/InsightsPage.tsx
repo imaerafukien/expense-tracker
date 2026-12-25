@@ -88,6 +88,7 @@ export default function InsightsPage() {
             expenses,
             totalExpense: summary.operatingExpense,
             netIncome: summary.netSavings,
+            nonCashPayableExpenses: summary.nonCashPayableExpenses,
             savingsRate: summary.savingsRate,
             financingInflows: summary.financingInflows,
             financingOutflows: summary.financingOutflows,
@@ -382,7 +383,7 @@ export default function InsightsPage() {
                                     </tbody>
                                 </table>
 
-                                {(incomeStatement.financingInflows > 0 || incomeStatement.financingOutflows > 0) && (
+                                {(incomeStatement.nonCashPayableExpenses > 0 || incomeStatement.financingInflows > 0 || incomeStatement.financingOutflows > 0) && (
                                     <>
                                         <div className="statement-section-title" style={{ marginTop: '1.5rem' }}>
                                             <span>Financing & Balance Sheet Settlements (Non-Operating)</span>
@@ -390,6 +391,13 @@ export default function InsightsPage() {
                                         </div>
                                         <table className="statement-table">
                                             <tbody>
+                                                {incomeStatement.nonCashPayableExpenses > 0 && (
+                                                    <tr>
+                                                        <td>Non-Cash Expenses Paid by Contacts (A/P Add-Back)</td>
+                                                        <td className="pct-col">-</td>
+                                                        <td className="amount-col" style={{ color: '#34d399' }}>+{formatCurrency(incomeStatement.nonCashPayableExpenses)}</td>
+                                                    </tr>
+                                                )}
                                                 {incomeStatement.debtAdvancesOutflows > 0 && (
                                                     <tr>
                                                         <td>Debt Advances / Lending (Asset Outflow)</td>

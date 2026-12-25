@@ -15,6 +15,8 @@
  */
 
 import type { Account } from '../firebase/accounts';
+import type { Contact } from '../types/accounting';
+import { formatPaidByAccountLabel, formatPaidByContactOptionId } from './contactFundedExpense.ts';
 import { formatCurrency } from './formatters.ts';
 
 /**
@@ -164,6 +166,9 @@ export interface AccountSelectOptionsConfig {
     showBalances?: boolean;          // default false; formats sublabel as `TYPE • ₱X,XXX.XX`
     showSectionHeaders?: boolean;    // default true; hides top 'Liquid Assets'/'Liabilities' headers when false
     prependOptions?: AccountSelectOption[]; // optional leading options (e.g. '-- No Account Sync --')
+    paidByContacts?: Contact[];             // optional contacts for Expense "Paid by Someone (Contact / A/P)" section
+    includePaidByContacts?: boolean;        // default false; set true in Expense mode to append contact funding options
+    pinnedPaidByContact?: { id: string; name: string; category?: string } | null; // ensures archived contact remains selectable when editing
 }
 
 function pushAccountOption(
@@ -289,6 +294,54 @@ export function buildAccountSelectOptions(
         for (const acc of liabilityHierarchy.standaloneAccounts) {
             if ((acc as Account & { isGroupHeader?: boolean }).isGroupHeader) continue;
             pushAccountOption(options, acc, 0, true, config);
+        }
+    }
+
+    // 3. Paid by Someone (Contact / A/P) — Expense mode only
+    if (config.includePaidByContacts) {
+        const activeContacts = (config.paidByContacts || [])
+            .filter(c => Boolean(c.id) && !c.isArchived)
+            .slice()
+            .sort((a, b) => a.name.localeCompare(b.name));
+
+        const seenContactIds = new Set<string>();
+        const contactEntries: Array<{ id: string; name: string; category?: string }> = [];
+
+        if (config.pinnedPaidByContact?.id) {
+            seenContactIds.add(config.pinnedPaidByContact.id);
+            contactEntries.push({
+                id: config.pinnedPaidByContact.id,
+                name: config.pinnedPaidByContact.name,
+                category: config.pinnedPaidByContact.category,
+            });
+        }
+
+        for (const contact of activeContacts) {
+            if (!contact.id || seenContactIds.has(contact.id)) continue;
+            seenContactIds.add(contact.id);
+            contactEntries.push({
+                id: contact.id,
+                name: contact.name,
+                category: contact.category,
+            });
+        }
+
+        if (showSectionHeaders) {
+            options.push({
+                id: 'header-paid-by-contact',
+                label: '👤 Paid by Someone (Contact / A/P)',
+                isHeader: true,
+                depth: 0,
+            });
+        }
+
+        for (const entry of contactEntries) {
+            options.push({
+                id: formatPaidByContactOptionId(entry.id),
+                label: formatPaidByAccountLabel(entry.name),
+                sublabel: `${entry.category || 'Person'} • A/P`,
+                depth: 0,
+            });
         }
     }
 

@@ -33,6 +33,10 @@ import {
     type ValidationResult
 } from './transactionSanitizers.ts';
 import type { TransactionRow } from './transactionDraftHydration.ts';
+import {
+    formatPaidByAccountLabel,
+    isContactFundedExpense
+} from './contactFundedExpense.ts';
 
 /**
  * @purpose Context required by validateDraftRow to validate leaf accounts, categories, contacts, and debt headroom.
@@ -89,8 +93,27 @@ export function validateDraftRow(
         errors.date = dateCheck.error!;
     }
 
-    const selectedAcc = findMatchingAccount(context.accounts, row.accountId, row.account);
-    if (!row.account.trim() && !row.accountId.trim()) {
+    const isContactFundedRow = row.type === 'expense' && Boolean(row.paidByContactId && row.paidByContactId.trim().length > 0);
+    const matchedPaidByContact = isContactFundedRow
+        ? context.contacts.find((c) => c.id === row.paidByContactId)
+        : undefined;
+
+    const selectedAcc = isContactFundedRow
+        ? undefined
+        : findMatchingAccount(context.accounts, row.accountId, row.account);
+
+    if (isContactFundedRow) {
+        if (context.contacts.length > 0 && !matchedPaidByContact) {
+            const isPreservedOriginalContact = Boolean(
+                context.isEditMode &&
+                context.originalTransaction &&
+                context.originalTransaction.paidByContactId === row.paidByContactId
+            );
+            if (!isPreservedOriginalContact) {
+                errors.account = 'Please select a valid contact for "Paid by Someone".';
+            }
+        }
+    } else if (!row.account.trim() && !row.accountId.trim()) {
         errors.account = 'Account is required.';
     } else if (context.accounts.length > 0 && !selectedAcc) {
         errors.account = 'Please select a valid leaf account.';
@@ -98,8 +121,15 @@ export function validateDraftRow(
         errors.account = 'Parent group headers cannot be selected. Please choose a leaf account.';
     }
 
-    const cleanAccountName = selectedAcc?.name || sanitizeText(row.account);
-    const cleanAccountId = selectedAcc?.id || (row.accountId.trim() || undefined);
+    const resolvedPaidByContactName = isContactFundedRow
+        ? (matchedPaidByContact?.name || sanitizeText(row.paidByContactName || '', 100) || 'Contact')
+        : undefined;
+    const cleanAccountName = isContactFundedRow
+        ? formatPaidByAccountLabel(resolvedPaidByContactName)
+        : (selectedAcc?.name || sanitizeText(row.account));
+    const cleanAccountId = isContactFundedRow
+        ? undefined
+        : (selectedAcc?.id || (row.accountId.trim() || undefined));
     const cleanMerchant = sanitizeText(row.merchant, 100) || undefined;
     const cleanTransactionDetails = sanitizeText(row.transactionDetails, 255) || undefined;
     const cleanNote = sanitizeText(row.note, 255) || undefined;
@@ -163,6 +193,29 @@ export function validateDraftRow(
     }
 
     const orig = context.originalTransaction;
+    const wasOrigContactFunded = Boolean(context.isEditMode && orig && isContactFundedExpense(orig));
+    if (wasOrigContactFunded && orig) {
+        const linkedContactDebt = orig.debtRecordId
+            ? context.debtRecords.find((d) => d.id === orig.debtRecordId)
+            : undefined;
+        const settledAmount = linkedContactDebt?.amountSettled || 0;
+        if (settledAmount > 0.001) {
+            if (row.type !== 'expense') {
+                errors.type = 'Cannot change transaction type after settlements have been recorded. Revert settlements in Debt Tracker first.';
+            } else if (!isContactFundedRow) {
+                errors.account = 'Cannot switch a settled contact-funded expense back to an owned account. Revert settlements in Debt Tracker first.';
+            } else {
+                const origContactId = linkedContactDebt?.contactId || orig.paidByContactId;
+                if (row.paidByContactId !== origContactId) {
+                    errors.account = 'Cannot change who paid for this expense after settlements have been recorded. Revert settlements in Debt Tracker first.';
+                }
+            }
+            if (amountCheck.isValid && amountCheck.parsedAmount! < settledAmount - 0.005) {
+                errors.amount = `Amount cannot be less than the already settled amount (₱${settledAmount.toFixed(2)}).`;
+            }
+        }
+    }
+
     const hadOriginalSplits = Boolean(
         context.isEditMode &&
         !orig?.escrowEntryType &&
@@ -300,7 +353,8 @@ export function validateDraftRow(
                 transactionDetails: cleanTransactionDetails,
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
-                debtRecordId: context.isEditMode ? (row.debtRecordId || context.originalTransaction?.debtRecordId) : undefined,
+                debtRecordId: (context.isEditMode && !wasOrigContactFunded) ? (row.debtRecordId || context.originalTransaction?.debtRecordId) : undefined,
+                ...(wasOrigContactFunded ? { paidByContactId: undefined, paidByContactName: undefined } : {}),
                 ...(hasSplits || hadOriginalSplits ? { categorySplits: convertedSplits } : {})
             }
         };
@@ -416,6 +470,7 @@ export function validateDraftRow(
                     date: dateCheck.parsedDate!,
                     toAccount: undefined,
                     toAccountId: undefined,
+                    ...(wasOrigContactFunded ? { paidByContactId: undefined, paidByContactName: undefined } : {}),
                     categorySplits: convertedSplits,
                     ...feePayload
                 }
@@ -458,6 +513,7 @@ export function validateDraftRow(
                 transactionDetails: cleanTransactionDetails,
                 note: cleanNote,
                 date: dateCheck.parsedDate!,
+                ...(wasOrigContactFunded ? { paidByContactId: undefined, paidByContactName: undefined } : {}),
                 ...(hadOriginalSplits ? { categorySplits: undefined } : {}),
                 ...feePayload
             }
@@ -531,6 +587,10 @@ export function validateDraftRow(
             }
 
             const isReceivableSplit = txDirection === 'expense' && split.isReceivable;
+            if (isContactFundedRow && isReceivableSplit) {
+                splitHasError = true;
+                errors.splits = 'Contact-funded ("Paid by Someone") expenses cannot include "Paid for someone" receivable splits.';
+            }
             if (!split.category.trim() && !isReceivableSplit) {
                 splitHasError = true;
             }
@@ -612,7 +672,18 @@ export function validateDraftRow(
             category: finalCategory,
             categoryId: finalCategoryId,
             account: cleanAccountName,
-            accountId: cleanAccountId,
+            ...(isContactFundedRow
+                ? {
+                    accountId: undefined,
+                    paidByContactId: row.paidByContactId!.trim(),
+                    paidByContactName: resolvedPaidByContactName,
+                }
+                : {
+                    accountId: cleanAccountId,
+                    ...(wasOrigContactFunded
+                        ? { paidByContactId: undefined, paidByContactName: undefined }
+                        : {}),
+                }),
             merchant: cleanMerchant,
             transactionDetails: cleanTransactionDetails,
             note: cleanNote,

@@ -522,6 +522,12 @@
     max-width: 100%;
 }
 
+.account-badge.is-contact-funded {
+    background: rgba(245, 158, 11, 0.1);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: #fbbf24;
+}
+
 .category-badge {
     display: inline-flex;
     align-items: center;

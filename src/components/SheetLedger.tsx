@@ -353,6 +353,14 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
                                                             {row.badges.debtBadgeLabel}
                                                         </span>
                                                     )}
+                                                    {row.badges.contactFundedBadgeLabel && (
+                                                        <span
+                                                            className="itemized-chip debt-chip contact-funded-chip"
+                                                            title={tx.paidByContactName ? `Expense paid by ${tx.paidByContactName} (Accounts Payable)` : 'Expense paid by contact (Accounts Payable)'}
+                                                        >
+                                                            {row.badges.contactFundedBadgeLabel}
+                                                        </span>
+                                                    )}
                                                     {row.badges.splitReceivableCount > 0 && (() => {
                                                         const isPayableSplit = tx.debtType === 'payable' ||
                                                             (row.splitSubRows.some((s) => s.isReceivable) && row.splitSubRows.filter((s) => s.isReceivable).every((s) => s.debtType === 'payable'));
@@ -437,7 +445,10 @@ export const SheetLedger: React.FC<SheetLedgerProps> = ({
 
                                             {/* 6. Accounts */}
                                             <td className="col-account">
-                                                <span className="account-badge" title={row.accountsLabel}>
+                                                <span
+                                                    className={`account-badge ${row.isContactFunded ? 'is-contact-funded' : ''}`}
+                                                    title={row.accountsLabel}
+                                                >
                                                     {row.accountsLabel}
                                                 </span>
                                             </td>

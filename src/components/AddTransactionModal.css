@@ -662,6 +662,49 @@
     }
 }
 
+/* Hint strip below Debt -> Borrowed row offering 1-click switch to Expense (Paid by Contact) (AGE-65 / #82) */
+.debt-borrowed-expense-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 0.5rem 0.75rem;
+    margin-top: -0.15rem;
+    margin-bottom: 0.35rem;
+    border-radius: 0.5rem;
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.25);
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.debt-borrowed-expense-hint-text {
+    min-width: 0;
+    line-height: 1.35;
+}
+
+.btn-switch-contact-expense {
+    flex-shrink: 0;
+    padding: 0.3rem 0.65rem;
+    border-radius: 0.4rem;
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    background: rgba(245, 158, 11, 0.14);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-switch-contact-expense:hover {
+    background: rgba(245, 158, 11, 0.24);
+    border-color: rgba(245, 158, 11, 0.65);
+}
+
 @media (max-width: 540px) {
     .modal-overlay {
         padding: 0.5rem 0.5rem 4.75rem;
@@ -687,6 +730,19 @@
         gap: 0.5rem;
         padding: 0.75rem;
         padding-top: 1.85rem;
+    }
+
+    .debt-borrowed-expense-hint {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.45rem;
+        padding: 0.55rem 0.65rem;
+    }
+
+    .btn-switch-contact-expense {
+        width: 100%;
+        text-align: center;
+        white-space: normal;
     }
 
     .batch-table.is-edit-mode .batch-tx-row {

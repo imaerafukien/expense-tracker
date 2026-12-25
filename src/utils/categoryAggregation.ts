@@ -17,6 +17,7 @@
 
 import type { Transaction } from '../firebase/transactions';
 import { isDebtRepaymentTransaction } from '../firebase/helpers.ts';
+import { isContactFundedExpense } from './contactFundedExpense.ts';
 import { isEscrowFinancingTransaction, getEscrowBillOffsetAmount } from './escrowAccounting.ts';
 
 /**
@@ -229,6 +230,7 @@ export interface TransactionCashFlowClassification {
     isOperating: boolean;
     operatingIncome: number;
     operatingExpense: number;
+    nonCashPayableExpense: number;
     incomeBreakdown: CategoryAmount[];
     expenseBreakdown: CategoryAmount[];
     financing: {
@@ -263,6 +265,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
             isOperating: false,
             operatingIncome: 0,
             operatingExpense: 0,
+            nonCashPayableExpense: 0,
             incomeBreakdown: [],
             expenseBreakdown: [],
             financing
@@ -279,6 +282,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
             isOperating: false,
             operatingIncome: 0,
             operatingExpense: 0,
+            nonCashPayableExpense: 0,
             incomeBreakdown: [],
             expenseBreakdown: [],
             financing
@@ -295,6 +299,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
             isOperating: false,
             operatingIncome: 0,
             operatingExpense: 0,
+            nonCashPayableExpense: 0,
             incomeBreakdown: [],
             expenseBreakdown: [],
             financing
@@ -311,6 +316,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
             isOperating: false,
             operatingIncome: 0,
             operatingExpense: 0,
+            nonCashPayableExpense: 0,
             incomeBreakdown: [],
             expenseBreakdown: [],
             financing
@@ -327,6 +333,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
             isOperating: false,
             operatingIncome: 0,
             operatingExpense: 0,
+            nonCashPayableExpense: 0,
             incomeBreakdown: [],
             expenseBreakdown: [],
             financing
@@ -340,6 +347,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
             isOperating: true,
             operatingIncome,
             operatingExpense: 0,
+            nonCashPayableExpense: 0,
             incomeBreakdown,
             expenseBreakdown: [],
             financing
@@ -349,6 +357,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
     if (tx.type === 'expense') {
         const nonOpOffset = roundCashFlow(getReceivableSplitAmount(tx) + getEscrowBillOffsetAmount(tx));
         const operatingExpense = Math.max(0, roundCashFlow(tx.amount - nonOpOffset));
+        const nonCashPayableExpense = isContactFundedExpense(tx) ? operatingExpense : 0;
         if (nonOpOffset > 0) {
             financing.debtAdvancesOutflow = roundCashFlow(financing.debtAdvancesOutflow + nonOpOffset);
         }
@@ -357,6 +366,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
             isOperating: true,
             operatingIncome: 0,
             operatingExpense,
+            nonCashPayableExpense,
             incomeBreakdown: [],
             expenseBreakdown,
             financing
@@ -367,6 +377,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
         isOperating: false,
         operatingIncome: 0,
         operatingExpense: 0,
+        nonCashPayableExpense: 0,
         incomeBreakdown: [],
         expenseBreakdown: [],
         financing
@@ -379,6 +390,7 @@ export function classifyTransactionCashFlow(tx: Transaction): TransactionCashFlo
 export interface OperatingCashFlowSummary {
     operatingIncome: number;
     operatingExpense: number;
+    nonCashPayableExpenses: number;
     netSavings: number;
     savingsRate: number;
     financingInflows: number;
@@ -404,6 +416,7 @@ export interface OperatingCashFlowSummary {
 export function summarizeOperatingCashFlow(transactions: Transaction[]): OperatingCashFlowSummary {
     let operatingIncome = 0;
     let operatingExpense = 0;
+    let nonCashPayableExpenses = 0;
     let debtCollectionsInflows = 0;
     let debtRepaymentsOutflows = 0;
     let debtBorrowingsInflows = 0;
@@ -417,6 +430,7 @@ export function summarizeOperatingCashFlow(transactions: Transaction[]): Operati
         const classified = classifyTransactionCashFlow(tx);
         operatingIncome += classified.operatingIncome;
         operatingExpense += classified.operatingExpense;
+        nonCashPayableExpenses += classified.nonCashPayableExpense;
         debtCollectionsInflows += classified.financing.debtCollectionsInflow;
         debtRepaymentsOutflows += classified.financing.debtRepaymentsOutflow;
         debtBorrowingsInflows += classified.financing.debtBorrowingsInflow;
@@ -442,6 +456,7 @@ export function summarizeOperatingCashFlow(transactions: Transaction[]): Operati
 
     operatingIncome = roundCashFlow(operatingIncome);
     operatingExpense = roundCashFlow(operatingExpense);
+    nonCashPayableExpenses = roundCashFlow(nonCashPayableExpenses);
     debtCollectionsInflows = roundCashFlow(debtCollectionsInflows);
     debtRepaymentsOutflows = roundCashFlow(debtRepaymentsOutflows);
     debtBorrowingsInflows = roundCashFlow(debtBorrowingsInflows);
@@ -453,11 +468,12 @@ export function summarizeOperatingCashFlow(transactions: Transaction[]): Operati
     const savingsRate = operatingIncome > 0 ? (netSavings / operatingIncome) * 100 : 0;
     const financingInflows = roundCashFlow(debtCollectionsInflows + investmentWithdrawalsInflows + debtBorrowingsInflows);
     const financingOutflows = roundCashFlow(debtRepaymentsOutflows + investmentContributionsOutflows + debtAdvancesOutflows);
-    const netCashFlow = roundCashFlow(netSavings + financingInflows - financingOutflows);
+    const netCashFlow = roundCashFlow(netSavings + nonCashPayableExpenses + financingInflows - financingOutflows);
 
     return {
         operatingIncome,
         operatingExpense,
+        nonCashPayableExpenses,
         netSavings,
         savingsRate,
         financingInflows,

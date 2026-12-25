@@ -459,6 +459,79 @@ test('GetDebtSummarySchema validates default receivable type', () => {
     assert.strictEqual(valid.limit, 5);
 });
 
+test('AGE-65: aggregateSpendingSummary includes contact-funded single/split expenses, excludes Debt Repayment & Debt / Receivable, and respects accountId filter', () => {
+    const txs: RawTransactionDoc[] = [
+        {
+            id: 'tx_cf_single',
+            userId: 'u1',
+            type: 'expense',
+            amount: 500,
+            category: 'Transportation',
+            account: 'Paid by Marven',
+            paidByContactId: 'c_marven',
+            paidByContactName: 'Marven',
+            date: new Date('2026-06-01T00:00:00Z'),
+        },
+        {
+            id: 'tx_cf_split',
+            userId: 'u1',
+            type: 'expense',
+            amount: 300,
+            category: 'Food',
+            account: 'Paid by Marven',
+            paidByContactId: 'c_marven',
+            paidByContactName: 'Marven',
+            date: new Date('2026-06-02T00:00:00Z'),
+            categorySplits: [
+                { category: 'Food', amount: 200, isReceivable: false },
+                { category: 'Coffee', amount: 100, isReceivable: false },
+            ],
+        },
+        {
+            id: 'tx_acc_expense',
+            userId: 'u1',
+            type: 'expense',
+            amount: 250,
+            category: 'Groceries',
+            account: 'GCash',
+            accountId: 'acc_gcash',
+            date: new Date('2026-06-03T00:00:00Z'),
+        },
+        {
+            id: 'tx_debt_repayment',
+            userId: 'u1',
+            type: 'expense',
+            amount: 500,
+            category: 'Debt Repayment',
+            account: 'GCash',
+            accountId: 'acc_gcash',
+            debtPaymentId: 'pay_1',
+            debtType: 'payable',
+            date: new Date('2026-06-05T00:00:00Z'),
+        },
+        {
+            id: 'tx_whole_debt',
+            userId: 'u1',
+            type: 'expense',
+            amount: 1000,
+            category: 'Debt / Receivable',
+            account: 'GCash',
+            accountId: 'acc_gcash',
+            debtType: 'receivable',
+            date: new Date('2026-06-06T00:00:00Z'),
+        },
+    ];
+
+    const tf = resolveTimeframe('custom', { startDate: '2026-06-01', endDate: '2026-06-30', timeZone: 'Asia/Manila' });
+    const allSummary = aggregateSpendingSummary(txs, false, { timeframe: tf });
+    assert.strictEqual(allSummary.totalExpense, 1050, 'Should sum 500 + 300 + 250 = 1050 and exclude Debt Repayment & Debt / Receivable');
+    assert.strictEqual(allSummary.transactionCount, 3);
+
+    const gcashOnly = aggregateSpendingSummary(txs, false, { timeframe: tf, accountId: 'acc_gcash' });
+    assert.strictEqual(gcashOnly.totalExpense, 250, 'Account filter must exclude contact-funded expenses (accountId undefined)');
+    assert.strictEqual(gcashOnly.transactionCount, 1);
+});
+
 // -----------------------------------------------------------------------------
 // SUMMARY
 // -----------------------------------------------------------------------------

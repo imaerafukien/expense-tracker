@@ -11,6 +11,7 @@
  */
 
 import { Timestamp, FieldValue } from 'firebase-admin/firestore';
+import { assertSafeContactFundedExpenseUpdate } from '../tools/transactionReversalHelpers.js';
 import {
     GetTransactionsSchema,
     UpdateTransactionSchema,
@@ -2291,6 +2292,130 @@ async function runTransactionsLifecycleTests() {
     } catch (err) {
         results.push({
             name: 'AGE-54-R1: Display-name normalization, whole-debt type guard, split transfer toAccountId & leaf default',
+            passed: false,
+            details: `Exception: ${String(err)}`
+        });
+    } finally {
+        resetTxDbForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // AGE-65: Contact-Funded Expense Safe Update Guard & Delete Reversal Fallback
+    // -------------------------------------------------------------------------
+    try {
+        const mockDb = createMockLifecycleFirestore();
+        setTxDbForTesting(mockDb);
+        const cfUserId = 'u_age65';
+        const accountsCol = mockDb.getCollection(`users/${cfUserId}/accounts`);
+        const contactsCol = mockDb.getCollection(`users/${cfUserId}/contacts`);
+        const debtsCol = mockDb.getCollection(`users/${cfUserId}/debt_records`);
+        const txsCol = mockDb.getCollection(`users/${cfUserId}/transactions`);
+
+        // P2-2: Seed a leaf account whose name shares a token with 'Paid by Marven'
+        await accountsCol.doc('acc_marven').set({
+            userId: cfUserId,
+            name: 'Marven',
+            type: 'cash',
+            balance: 1000,
+        });
+        await contactsCol.doc('c_marven').set({ name: 'Marven', currentBalance: -500 });
+        await debtsCol.doc('d_cf_1').set({
+            userId: cfUserId,
+            contactId: '', // force fallback to tx.paidByContactId on delete
+            contactName: 'Marven',
+            transactionId: 'tx_cf_1',
+            isExpensePaidByContact: true,
+            type: 'payable',
+            amount: 500,
+            amountSettled: 0,
+            remainingAmount: 500,
+            status: 'pending',
+        });
+        await txsCol.doc('tx_cf_1').set({
+            userId: cfUserId,
+            type: 'expense',
+            amount: 500,
+            category: 'Transportation',
+            account: 'Paid by Marven',
+            paidByContactId: 'c_marven',
+            paidByContactName: 'Marven',
+            debtRecordId: 'd_cf_1',
+            date: new Date('2026-06-01T00:00:00Z'),
+        });
+
+        // 1. Pure guard unit checks
+        const cfTxLike = {
+            type: 'expense' as const,
+            amount: 500,
+            account: 'Paid by Marven',
+            paidByContactId: 'c_marven',
+            paidByContactName: 'Marven',
+            debtRecordId: 'd_cf_1',
+        };
+        const cfDebtLike = {
+            contactId: 'c_marven',
+            type: 'payable' as const,
+            amount: 500,
+            amountSettled: 0,
+            isExpensePaidByContact: true,
+        };
+        let blockedType = false;
+        try {
+            assertSafeContactFundedExpenseUpdate(cfTxLike, cfDebtLike, { type: 'income' });
+        } catch {
+            blockedType = true;
+        }
+        let blockedAccount = false;
+        try {
+            assertSafeContactFundedExpenseUpdate(cfTxLike, cfDebtLike, { accountId: 'acc_gcash' });
+        } catch {
+            blockedAccount = true;
+        }
+        let blockedAmount = false;
+        try {
+            assertSafeContactFundedExpenseUpdate(cfTxLike, cfDebtLike, { amount: 600 });
+        } catch {
+            blockedAmount = true;
+        }
+
+        // Metadata/category/date edit allowed via handleUpdateTransaction (must NOT attach fuzzy-matched 'Marven' account)
+        await handleUpdateTransaction(cfUserId, {
+            transactionId: 'tx_cf_1',
+            category: 'Food',
+            notes: 'Updated memo',
+            date: '2026-06-02',
+        });
+        const updatedTx = (await txsCol.doc('tx_cf_1').get()).data();
+        const marvenAccAfterUpdate = (await accountsCol.doc('acc_marven').get()).data();
+        const metadataAllowed = updatedTx?.category === 'Food' && updatedTx?.note === 'Updated memo';
+        const noFuzzyAccountAttached =
+            updatedTx?.accountId === undefined &&
+            updatedTx?.account === 'Paid by Marven' &&
+            marvenAccAfterUpdate?.balance === 1000;
+
+        // Delete reversal uses paidByContactId fallback when debtData.contactId is empty (zero mutation on 'Marven' leaf account)
+        await handleDeleteTransaction(cfUserId, { transactionId: 'tx_cf_1', confirmed: true });
+        const deletedTxExists = (await txsCol.doc('tx_cf_1').get()).exists;
+        const deletedDebtExists = (await debtsCol.doc('d_cf_1').get()).exists;
+        const marvenAfterDelete = (await contactsCol.doc('c_marven').get()).data();
+        const marvenAccAfterDelete = (await accountsCol.doc('acc_marven').get()).data();
+        const deleteFallbackOk =
+            !deletedTxExists &&
+            !deletedDebtExists &&
+            marvenAfterDelete?.currentBalance === 0 &&
+            marvenAccAfterDelete?.balance === 1000;
+
+        const passed = blockedType && blockedAccount && blockedAmount && metadataAllowed && noFuzzyAccountAttached && deleteFallbackOk;
+        results.push({
+            name: 'AGE-65: Contact-funded expense safe-update guard, zero fuzzy account attachment, & paidByContactId delete reversal fallback',
+            passed,
+            details: passed
+                ? 'Verified type/accountId/amount blocked, metadata/category/date allowed with zero fuzzy accountId/account or balance mutation, and delete reversal credits contact via paidByContactId fallback'
+                : `blockedType=${blockedType}, blockedAccount=${blockedAccount}, blockedAmount=${blockedAmount}, metadataAllowed=${metadataAllowed}, noFuzzyAccountAttached=${noFuzzyAccountAttached} (accountId=${String(updatedTx?.accountId)}, account=${String(updatedTx?.account)}, accBal=${String(marvenAccAfterUpdate?.balance)}), deleteFallbackOk=${deleteFallbackOk}`
+        });
+    } catch (err) {
+        results.push({
+            name: 'AGE-65: Contact-funded expense safe-update guard & paidByContactId delete reversal fallback',
             passed: false,
             details: `Exception: ${String(err)}`
         });

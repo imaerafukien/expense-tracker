@@ -50,7 +50,8 @@ const VALIDATORS_EXPORTS_BY_MODULE = {
         'isDraftRowUntouched',
         'sanitizeDuplicateTransactionDraft',
         'hydrateTransactionDraftRows',
-        'transitionDraftRowType'
+        'transitionDraftRowType',
+        'switchBorrowedDebtToContactExpense'
     ],
     'receiptSplitValidation.ts': [
         'createInitialSplitsForRow',
@@ -119,7 +120,7 @@ test('Test 1: Direct Sub-Module Strip-Types Importability', async () => {
 test('Test 2: validators.ts Barrel Export Identity Parity', async () => {
     const validatorsBarrel = await import('../src/utils/validators.ts');
     const expectedKeys = Object.values(VALIDATORS_EXPORTS_BY_MODULE).flat().sort();
-    assert.equal(expectedKeys.length, 24, 'Expected 24 runtime exports on validators.ts');
+    assert.equal(expectedKeys.length, 25, 'Expected 25 runtime exports on validators.ts');
 
     const actualKeys = Object.keys(validatorsBarrel).sort();
     assert.deepEqual(actualKeys, expectedKeys);
